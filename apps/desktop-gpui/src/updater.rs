@@ -91,10 +91,22 @@ pub struct Updater {
     pub releases: Option<serde_json::Value>,
     pub releases_loading: bool,
     pub releases_msg: String,
-    /// Versión que ya se intentó instalar sola en esta ejecución. Si ese intento falló, no se
-    /// reintenta solo cada minuto: queda el aviso para hacerlo a mano.
-    pub auto_attempted: Option<String>,
+    /// Intentos de instalación automática de una versión en esta ejecución. Si uno falla (por
+    /// ejemplo, se cortó la red mientras bajaba), se reintenta pasado `AUTO_RETRY_AFTER`,
+    /// hasta `MAX_AUTO_ATTEMPTS`; después queda el aviso para hacerlo a mano.
+    pub auto_attempted: Option<AutoAttempt>,
 }
+
+#[derive(Clone, Debug)]
+pub struct AutoAttempt {
+    pub version: String,
+    pub count: u32,
+    pub at: std::time::Instant,
+}
+
+/// Intentos automáticos por versión y espera entre uno y otro.
+pub const MAX_AUTO_ATTEMPTS: u32 = 3;
+pub const AUTO_RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
 impl Default for Updater {
     fn default() -> Self {
@@ -125,18 +137,19 @@ impl Updater {
 /// ¿Se instala sola la versión `candidate`? Solo con el tilde «Instalar actualizaciones
 /// automáticamente», sin sesiones abiertas en este equipo (alguien lo controla, o hay
 /// pestañas de escritorio remoto o SSH abiertas), si no es la versión que ya volvió atrás
-/// sola (`skipped`) y si no se intentó ya en esta ejecución.
+/// sola (`skipped`) y respetando los reintentos: `attempts` intentos previos de esta misma
+/// versión, el último hace `since_last`.
 pub fn should_auto_install(
     enabled: bool,
     sessions_open: usize,
     candidate: &str,
     skipped: Option<&str>,
-    already_attempted: Option<&str>,
+    attempts: u32,
+    since_last: Option<Duration>,
 ) -> bool {
-    enabled
-        && sessions_open == 0
-        && skipped != Some(candidate)
-        && already_attempted != Some(candidate)
+    let retry_ok = attempts == 0
+        || (attempts < MAX_AUTO_ATTEMPTS && since_last.is_some_and(|d| d >= AUTO_RETRY_AFTER));
+    enabled && sessions_open == 0 && skipped != Some(candidate) && retry_ok
 }
 
 // ---------------------------------------------------------------------------
@@ -928,6 +941,7 @@ impl Client {
             let new_exe = match res {
                 Ok(p) => p,
                 Err(e) => {
+                    agentdesk_protocol::telemetry::tlog("updater", format!("la descarga falló: {e}"));
                     this.update(cx, |this, cx| {
                         this.updater.state = UpdateState::Failed(e);
                         cx.notify();
@@ -957,6 +971,7 @@ impl Client {
                     cx.notify();
                 }
                 Err(InstallError::Other(e)) => {
+                    agentdesk_protocol::telemetry::tlog("updater", format!("la instalación falló: {e}"));
                     this.updater.state = UpdateState::Failed(e);
                     cx.notify();
                 }
@@ -1192,20 +1207,28 @@ impl Client {
             return;
         }
         let busy = self.open_session_count();
+        let (attempts, since_last) = match &self.updater.auto_attempted {
+            Some(a) if a.version == version => (a.count, Some(a.at.elapsed())),
+            _ => (0, None),
+        };
         if !should_auto_install(
             self.cfg.auto_install_updates,
             busy,
             &version,
             skipped_version().as_deref(),
-            self.updater.auto_attempted.as_deref(),
+            attempts,
+            since_last,
         ) {
             return;
         }
         agentdesk_protocol::telemetry::tlog(
             "updater",
-            format!("instalación automática: {CURRENT_VERSION} → {version} (sin sesiones abiertas)"),
+            format!(
+                "instalación automática: {CURRENT_VERSION} → {version} (sin sesiones abiertas, intento {})",
+                attempts + 1
+            ),
         );
-        self.updater.auto_attempted = Some(version);
+        self.updater.auto_attempted = Some(AutoAttempt { version, count: attempts + 1, at: std::time::Instant::now() });
         self.start_update(cx);
     }
 
@@ -1692,25 +1715,31 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn auto_install_only_when_enabled_and_idle() {
-        // Tilde activado, sin sesiones: se instala.
-        assert!(should_auto_install(true, 0, "0.3.2", None, None));
+        let min = |m: u64| Some(Duration::from_secs(m * 60));
+        // Tilde activado, sin sesiones, primer intento: se instala.
+        assert!(should_auto_install(true, 0, "0.3.2", None, 0, None));
         // Tilde desactivado: nunca sola.
-        assert!(!should_auto_install(false, 0, "0.3.2", None, None));
+        assert!(!should_auto_install(false, 0, "0.3.2", None, 0, None));
         // Con sesiones abiertas (entrante, pestañas, terminal): espera.
-        assert!(!should_auto_install(true, 1, "0.3.2", None, None));
-        assert!(!should_auto_install(true, 3, "0.3.2", None, None));
-        assert!(!should_auto_install(false, 2, "0.3.2", None, None));
+        assert!(!should_auto_install(true, 1, "0.3.2", None, 0, None));
+        assert!(!should_auto_install(true, 3, "0.3.2", None, 0, None));
+        assert!(!should_auto_install(false, 2, "0.3.2", None, 0, None));
         // La versión que ya volvió atrás sola no se reinstala.
-        assert!(!should_auto_install(true, 0, "0.3.2", Some("0.3.2"), None));
+        assert!(!should_auto_install(true, 0, "0.3.2", Some("0.3.2"), 0, None));
         // Otra versión que la que volvió atrás sí.
-        assert!(should_auto_install(true, 0, "0.3.3", Some("0.3.2"), None));
-        // Ya se intentó en esta ejecución (falló): no se reintenta cada minuto.
-        assert!(!should_auto_install(true, 0, "0.3.2", None, Some("0.3.2")));
-        // Salió otra versión después del intento fallido: se prueba esa.
-        assert!(should_auto_install(true, 0, "0.3.3", None, Some("0.3.2")));
+        assert!(should_auto_install(true, 0, "0.3.3", Some("0.3.2"), 0, None));
+        // Un intento falló hace poco (p. ej. se cortó la red): no se reintenta cada minuto...
+        assert!(!should_auto_install(true, 0, "0.3.2", None, 1, min(1)));
+        // ...sí pasado AUTO_RETRY_AFTER...
+        assert!(should_auto_install(true, 0, "0.3.2", None, 1, min(10)));
+        assert!(should_auto_install(true, 0, "0.3.2", None, 2, min(30)));
+        // ...y nunca más de MAX_AUTO_ATTEMPTS veces: queda el botón.
+        assert!(!should_auto_install(true, 0, "0.3.2", None, MAX_AUTO_ATTEMPTS, min(60)));
+        // Un reintento también espera a que no haya sesiones.
+        assert!(!should_auto_install(true, 1, "0.3.2", None, 1, min(30)));
         // Betas: misma regla.
-        assert!(should_auto_install(true, 0, "0.3.2-beta.1", None, None));
-        assert!(!should_auto_install(true, 1, "0.3.2-beta.1", None, None));
+        assert!(should_auto_install(true, 0, "0.3.2-beta.1", None, 0, None));
+        assert!(!should_auto_install(true, 1, "0.3.2-beta.1", None, 0, None));
     }
 
     #[::core::prelude::v1::test]
