@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.12 — 2026-12-08
+
+- Las notificaciones muestran el nombre con que tenés agendado el equipo y su ID, en vez del nombre de host que reporta el equipo. Lo mismo en Informes.
+
 ## 0.3.11 — 2026-12-08
 
 - Con varias máquinas abiertas, la barra de tareas de Windows muestra una miniatura por sesión: un clic la trae al frente y la X la desconecta.
