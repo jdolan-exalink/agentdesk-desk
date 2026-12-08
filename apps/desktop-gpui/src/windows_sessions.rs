@@ -58,19 +58,12 @@ impl Client {
                     return;
                 };
                 match result {
-                    Ok(sessions) if sessions.is_empty()
-                        && !this.cfg.windows_session_users.contains_key(&device_id.to_string()) =>
-                    {
-                        let picker = this.windows_session_picker.take().unwrap();
-                        this.begin_managed_connection(
-                            picker.request,
-                            picker.allow_control,
-                            false,
-                            cx,
-                        );
-                    }
+                    // Juan (2026-12-08): siempre preguntar consola o sesión antes de conectar,
+                    // aunque no haya sesiones RDP abiertas.
                     Ok(sessions) => {
-                        if sessions.is_empty() {
+                        if sessions.is_empty()
+                            && this.cfg.windows_session_users.contains_key(&device_id.to_string())
+                        {
                             picker.error = Some("La sesión recordada ya no está disponible.".into());
                         }
                         picker.sessions = Some(sessions);
@@ -207,6 +200,18 @@ impl Client {
                         .when(picker.sessions.is_some() || picker.error.is_some(), |d| {
                             d.child(targets)
                         })
+                        .when(
+                            picker.error.is_none()
+                                && picker.sessions.as_ref().is_some_and(|s| s.is_empty()),
+                            |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(p.muted))
+                                        .child("No hay sesiones RDP abiertas en este equipo."),
+                                )
+                            },
+                        )
                         .child(
                             div().flex().justify_end().child(
                                 subtle_button("Cancelar", "windows-session-cancel", p)
