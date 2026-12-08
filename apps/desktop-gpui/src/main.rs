@@ -26,6 +26,7 @@ mod scripts_ui;
 mod shell;
 mod sso_ui;
 mod ssh;
+mod sftp_files;
 mod ssh_term;
 mod theme;
 mod tickets_ui;
@@ -753,6 +754,8 @@ pub struct Client {
     pub agent_install_group_drop: bool,
     /// Servidores que ya existían al abrir el popup (para detectar el nuevo).
     pub agent_install_known: Vec<Uuid>,
+    /// «Archivos» en un servidor Linux: la próxima terminal SSH a ese equipo abre el explorador.
+    pub ssh_open_files: Option<(Uuid, std::time::Instant)>,
     pub agent_assign_id_in: Entity<InputState>,
     pub ai_chat_session_id: Option<Uuid>,
     pub ai_chat_sessions: Vec<AiChatSessionSummaryDto>,
@@ -1100,6 +1103,7 @@ impl Client {
             agent_install_group: None,
             agent_install_group_drop: false,
             agent_install_known: Vec::new(),
+            ssh_open_files: None,
             agent_assign_id_in: mk(window, cx, "ID de un servidor ya instalado (ej. AD-106562)", "", false),
             ai_chat_session_id: None,
             ai_chat_sessions: Vec::new(),
@@ -1991,6 +1995,10 @@ impl Client {
             .find(|d| d.kind == "server" && !d.os_name.to_ascii_lowercase().starts_with("windows") && normalize_conn_code(&d.public_code) == norm)
             .cloned()
         {
+            // «Archivos» desde Recientes: terminal SSH + explorador por SFTP.
+            if self.pending_viewer_panel.take() == Some("files") {
+                self.ssh_open_files = Some((d.id, Instant::now()));
+            }
             self.ssh_connect(d.id, cx);
             return;
         }
@@ -2360,6 +2368,8 @@ impl Client {
         let windows = device.is_some_and(|d| d.os_name.to_ascii_lowercase().starts_with("windows"));
         if !windows && device.is_some_and(|d| d.kind == "server") {
             let _ = label;
+            // «Archivos» en un servidor Linux: terminal SSH + explorador por SFTP.
+            self.ssh_open_files = (initial_panel == Some("files")).then(|| (device_id, std::time::Instant::now()));
             self.ssh_connect(device_id, cx);
             return;
         }
@@ -2704,6 +2714,12 @@ impl Client {
 
     /// Abre la terminal SSH de un servidor Linux como pestaña de la ventana de conexiones.
     pub fn open_ssh_tab(&mut self, launch: crate::ssh_term::SshLaunch, cx: &mut Context<Self>) {
+        let mut launch = launch;
+        if let Some((id, at)) = self.ssh_open_files.take() {
+            if id == launch.device_id && at.elapsed() < Duration::from_secs(600) {
+                launch.open_files = true;
+            }
+        }
         let primary = cx
             .windows()
             .into_iter()
@@ -8029,6 +8045,7 @@ fn main() {
                 persist_key: None,
                 client: None,
                 initial_services: Vec::new(),
+                open_files: false,
             };
             session_tabs::open_session_window(true, None, "SSH demo".into(), cx, move |window, cx| {
                 vec![session_tabs::Tab::Ssh(cx.new(|cx| crate::ssh_term::SshTerm::new(launch, window, cx)))]

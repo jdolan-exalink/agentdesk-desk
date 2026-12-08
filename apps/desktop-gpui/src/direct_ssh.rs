@@ -171,6 +171,14 @@ impl Client {
                     .child(
                         div().invisible().group_hover("dssh-row", |s| s.visible()).flex().items_center().gap(px(2.))
                             .child(
+                                icon_btn_sm(SharedString::from(format!("dssh-files-{id}")), IconName::FolderUp, "Archivos (SFTP)", false, p).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_direct_ssh_files(id, cx);
+                                    }),
+                                ),
+                            )
+                            .child(
                                 icon_btn_sm(SharedString::from(format!("dssh-svc-{id}")), IconName::Globe, "Servicios web / proxy", !e.services.is_empty(), p).on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();

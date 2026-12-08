@@ -331,6 +331,7 @@ impl Client {
             persist_key: None,
             client: Some(cx.entity().downgrade()),
             initial_services: Vec::new(),
+            open_files: false,
         };
         // El diálogo se cierra ya y la contraseña de la cuenta no queda en memoria del formulario.
         self.ssh_prompt = None;
@@ -435,6 +436,7 @@ impl Client {
             persist_key,
             client: Some(cx.entity().downgrade()),
             initial_services: Vec::new(),
+            open_files: false,
         };
         if user.is_empty() {
             self.open_ssh_tab(launch, cx);
@@ -479,6 +481,12 @@ impl Client {
     }
 
     /// Igual, volviendo a la sesión persistente `persist_key` (al reabrir las pestañas).
+    /// Abre una conexión SSH directa guardada y, al entrar, el explorador de archivos (SFTP).
+    pub fn open_direct_ssh_files(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.ssh_open_files = Some((id, std::time::Instant::now()));
+        self.open_direct_ssh_with(id, None, cx);
+    }
+
     pub fn open_direct_ssh_with(&mut self, id: Uuid, persist_key: Option<String>, cx: &mut Context<Self>) {
         let Some(e) = self.cfg.direct_ssh.iter().find(|e| e.id == id).cloned() else { return };
         let addr = if e.host.contains(':') && !e.host.starts_with('[') {
@@ -511,6 +519,7 @@ impl Client {
             persist_key,
             client: Some(cx.entity().downgrade()),
             initial_services: e.services.iter().map(crate::service_proxy::ServiceItem::from).collect(),
+            open_files: false,
         };
         self.open_ssh_tab(launch, cx);
     }

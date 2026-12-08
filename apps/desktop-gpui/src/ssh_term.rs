@@ -63,6 +63,8 @@ pub struct SshLaunch {
     pub client: Option<WeakEntity<crate::Client>>,
     /// Servicios iniciales cargados antes de abrir la pestaña (para SSH directo sin leer `Client` en `new`).
     pub initial_services: Vec<crate::service_proxy::ServiceItem>,
+    /// Abrir el explorador de archivos (SFTP) apenas entre la sesión.
+    pub open_files: bool,
 }
 
 /// Clave nueva para la sesión persistente de una pestaña.
@@ -109,6 +111,8 @@ enum Cmd {
     Resize(u16, u16),
     /// Cortar; `true` además termina la sesión persistente del servidor.
     Close(bool),
+    /// Abrir un canal con el subsistema SFTP en esta conexión (para el explorador de archivos).
+    OpenSftp(tokio::sync::oneshot::Sender<Result<crate::sftp_files::SftpStream, String>>),
 }
 
 enum Ev {
@@ -211,6 +215,8 @@ pub struct SshTerm {
     services_status: String,
     services_needs_pw: bool,
     services_busy: bool,
+    /// Ventana del explorador de archivos (SFTP) de este servidor.
+    files_win: Option<WindowHandle<crate::file_browser::FileBrowser>>,
 }
 
 impl SshTerm {
@@ -256,6 +262,7 @@ impl SshTerm {
             services_status: String::new(),
             services_needs_pw: false,
             services_busy: false,
+            files_win: None,
         };
         s.want_focus = true;
         if s.launch.user.trim().is_empty() {
@@ -735,6 +742,9 @@ impl SshTerm {
                                 this.phase = Phase::Live;
                                 this.want_focus = true;
                                 this.status.clear();
+                                if std::mem::take(&mut this.launch.open_files) {
+                                    this.open_files(cx);
+                                }
                             }
                             Ev::Data(d) => {
                                 this.parser.advance(&mut this.term, &d);
@@ -778,6 +788,70 @@ impl SshTerm {
                 if !alive {
                     break;
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// Abre (o trae al frente) el explorador de dos paneles contra este servidor: usa la
+    /// misma conexión SSH (canal SFTP), así no pide de nuevo usuario ni contraseña.
+    fn open_files(&mut self, cx: &mut Context<Self>) {
+        use crate::file_browser::{FileBrowser, FsCmd, TransferBook};
+        if let Some(h) = self.files_win.as_ref() {
+            if h.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                return;
+            }
+        }
+        let sender = self.listener.0.clone();
+        let opener: crate::sftp_files::Opener = Arc::new(move || {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = sender.lock().unwrap().send(Cmd::OpenSftp(tx));
+            Box::pin(async move { rx.await.unwrap_or_else(|_| Err("La sesión SSH no está conectada (esperá a que se reconecte)".into())) })
+        });
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<FsCmd>();
+        let (ev_tx, ev_rx) = std::sync::mpsc::channel();
+        crate::host::runtime().spawn(crate::sftp_files::run(opener, cmd_rx, ev_tx));
+        let label = if self.launch.user.is_empty() {
+            self.launch.hostname.clone()
+        } else {
+            format!("{}@{}", self.launch.user, self.launch.hostname)
+        };
+        let dark = self.launch.dark;
+        let title = format!("Archivos · {label} — AgentDesk");
+        let opened = cx.open_window(
+            WindowOptions {
+                icon: crate::ui::window_icon(),
+                app_id: crate::ui::window_app_id(),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(160.), px(110.)),
+                    size: size(px(1180.), px(720.)),
+                })),
+                titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| FileBrowser::new(dark, label, cmd_tx, None, TransferBook::default(), window, cx)),
+        );
+        let Ok(handle) = opened else { return };
+        self.files_win = Some(handle);
+        // Eventos del motor SFTP → ventana (como el visor con el motor de la sesión).
+        cx.spawn(async move |_, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let mut evs = Vec::new();
+            while let Ok(ev) = ev_rx.try_recv() {
+                evs.push(ev);
+            }
+            let alive = handle
+                .update(cx, |b, _, cx| {
+                    for ev in &evs {
+                        b.on_fs_event(ev, cx);
+                    }
+                    if b.book.running() > 0 {
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+            if !alive {
+                break;
             }
         })
         .detach();
@@ -1294,6 +1368,15 @@ async fn run_ssh(
             c = cmds.recv() => match c {
                 Some(Cmd::Data(b)) => { ch.data(&b[..]).await?; }
                 Some(Cmd::Resize(c, r)) => { let _ = ch.window_change(c as u32, r as u32, 0, 0).await; }
+                Some(Cmd::OpenSftp(reply)) => {
+                    let r = async {
+                        let sc = session.channel_open_session().await.map_err(|e| format!("SFTP: {e}"))?;
+                        sc.request_subsystem(true, "sftp").await.map_err(|e| format!("SFTP: {e}"))?;
+                        Ok::<crate::sftp_files::SftpStream, String>(Box::new(sc.into_stream()))
+                    }
+                    .await;
+                    let _ = reply.send(r);
+                }
                 Some(Cmd::Close(kill)) => {
                     if kill {
                         if let Some(k) = l.persist_key.as_deref().filter(|k| !k.is_empty()) {
@@ -1487,6 +1570,12 @@ impl Render for SshTerm {
                             }
                             cx.notify();
                         })),
+                )
+            })
+            .when(self.phase == Phase::Live, |d| {
+                d.child(
+                    icon_btn_sm("ssh-files", IconName::FolderUp, "Archivos (subir y bajar por SFTP)", false, p)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_files(cx))),
                 )
             })
             .child(icon_btn_sm("ssh-copy", IconName::Copy, "Copiar selección", false, p).on_click(cx.listener(|this, _, _, cx| {
@@ -1875,6 +1964,7 @@ mod tests {
                 persist_key: None,
                 client: None,
                 initial_services: Vec::new(),
+                open_files: false,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();
@@ -1938,6 +2028,7 @@ mod tests {
             persist_key: Some(key.into()),
             client: None,
             initial_services: Vec::new(),
+            open_files: false,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
