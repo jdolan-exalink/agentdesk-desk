@@ -754,12 +754,14 @@ async fn run_agent(
                                                 let relay_url = format!(
                                                     "{ws_base}{relay_path}?role=host&token={host_relay_token}"
                                                 );
+                                                let running_as_service = cli.service;
                                                 tokio::spawn(async move {
                                                     if let Err(e) = run_host_session(
                                                         relay_url,
                                                         allow_control,
                                                         effective_fps,
                                                         effective_quality,
+                                                        running_as_service,
                                                         stop_rx,
                                                     )
                                                     .await
@@ -996,6 +998,7 @@ async fn run_host_session(
     allow_control: bool,
     initial_fps: u8,
     initial_quality: u8,
+    running_as_service: bool,
     mut stop_rx: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let t_sess = std::time::Instant::now();
@@ -1308,7 +1311,11 @@ async fn run_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SpecialKey { combo })) => {
                         if allow_control {
-                            inject_special_combo(&combo);
+                            if combo == "Ctrl+Alt+Del" && running_as_service {
+                                agentdesk_capture::win::send_secure_attention(false);
+                            } else {
+                                inject_special_combo(&combo);
+                            }
                         }
                     }
                     Ok(DataPacket::Control(ControlMessage::RequestHardwareResources)) => {

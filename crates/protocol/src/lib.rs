@@ -437,6 +437,18 @@ impl DataPacket {
 // Agent Control WebSocket Messages (/ws/agent)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WindowsSessionKey {
+    pub id: u32,
+    pub logon_time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsSession {
+    pub key: WindowsSessionKey,
+    pub username: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerToAgentMessage {
@@ -457,6 +469,8 @@ pub enum ServerToAgentMessage {
         /// y el servidor no le manda estas sesiones.
         #[serde(default)]
         require_consent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows_session: Option<WindowsSessionKey>,
     },
     TerminateSession {
         session_id: Uuid,
@@ -514,6 +528,9 @@ pub enum ServerToAgentMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentToServerMessage {
+    WindowsSessions {
+        sessions: Vec<WindowsSession>,
+    },
     Heartbeat {
         screen_width: i32,
         screen_height: i32,

@@ -32,7 +32,8 @@ param(
     [switch]$SkipLinux,
     [switch]$Beta,
     [int]$BetaN = 1,
-    [string]$Server = 'root@192.168.99.8'
+    [string]$Server = 'root@192.168.99.8',
+    [string]$OutputRoot
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -61,8 +62,10 @@ function Restore-Cargo {
         $script:CargoBackup = $null
     }
 }
-$Out = Join-Path $Root "target\release-$V"
+if (-not $OutputRoot) { $OutputRoot = Join-Path $Root 'target' }
+$Out = Join-Path $OutputRoot "release-$V"
 New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path -LiteralPath $Out).Path
 $Chan = if ($Beta) { 'beta' } else { 'estable' }
 Write-Host "== AgentDesk cliente $V ($Chan) -> $Out"
 
@@ -84,7 +87,7 @@ Copy-Item target\release\agentdesk-quicksupport.exe "$Out\agentdesk-quicksupport
 if (-not $SkipLinux) {
     $env:MSYS_NO_PATHCONV = '1'
     # Agente para servidores Linux: binario estático (musl) para cualquier distro x86_64.
-    docker run --rm -v "${Root}:/src" -v agentdesk-cargo-cache:/usr/local/cargo/registry -v agentdesk-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src rust:1-bookworm sh -c "apt-get update -qq >/dev/null && apt-get install -y -qq musl-tools >/dev/null && rustup target add x86_64-unknown-linux-musl >/dev/null 2>&1 && cargo build --release --target x86_64-unknown-linux-musl -p agentdesk-agent && cp /target/x86_64-unknown-linux-musl/release/agentdesk-agent /src/target/release-$V/agentdesk-agent-v$V-linux-x64"
+    docker run --rm -v "${Root}:/src" -v "${Out}:/out" -v agentdesk-cargo-cache:/usr/local/cargo/registry -v agentdesk-linux-target:/target -e CARGO_TARGET_DIR=/target -w /src rust:1-bookworm sh -c "apt-get update -qq >/dev/null && apt-get install -y -qq musl-tools >/dev/null && rustup target add x86_64-unknown-linux-musl >/dev/null 2>&1 && cargo build --release --target x86_64-unknown-linux-musl -p agentdesk-agent && cp /target/x86_64-unknown-linux-musl/release/agentdesk-agent /out/agentdesk-agent-v$V-linux-x64"
     $linuxExit = $LASTEXITCODE
     Restore-Cargo
     if ($linuxExit -ne 0) { throw 'build del agente Linux falló' }
@@ -98,7 +101,7 @@ if ($LASTEXITCODE -ne 0) { throw 'firma del manifiesto falló' }
 # macOS y Linux: los dmg/AppImage se compilan en sus máquinas y se dejan en
 # target\release-V-unix (AgentDesk-vV-arm64.dmg, AgentDesk-QuickSupport-vV-arm64.dmg,
 # agentdesk-V-x86_64.AppImage). Si están, se firman sus manifiestos y se publican juntos.
-$Unix = Join-Path $Root "target\release-$V-unix"
+$Unix = Join-Path $OutputRoot "release-$V-unix"
 $unixFiles = @()
 $unixSigned = @(
     @{ File = "AgentDesk-v$V-arm64.dmg"; Product = 'desktop-macos-arm64' },
@@ -129,11 +132,15 @@ $agent += ($unixFiles | ForEach-Object { "`"`$D\$_`" " }) -join ''
 $deploy = @"
 # AgentDesk cliente ${V}: sube exes + agente + manifiesto a $Server y los publica (con respaldo).
 `$ErrorActionPreference = 'Stop'
+`$PSNativeCommandUseErrorActionPreference = `$true
 `$R = '$Server'
 `$D = '$Out'
-ssh `$R 'mkdir -p /root/agentdesk-client-$V-staging'
-scp "`$D\agentdesk-desktop-v$V-x64.exe" "`$D\agentdesk-host-v$V-x64.exe" "`$D\agentdesk-quicksupport-v$V-x64.exe" "`$D\agentdesk-setup-v$V-x64.exe" "`$D\agentdesk-desktop-update.json" $agent"`$D\deploy-remote.sh" "`${R}:/root/agentdesk-client-$V-staging/"
-ssh `$R "sed -i 's/\r`$//' /root/agentdesk-client-$V-staging/deploy-remote.sh && bash /root/agentdesk-client-$V-staging/deploy-remote.sh"
+ssh.exe -o BatchMode=yes `$R 'mkdir -p /root/agentdesk-client-$V-staging'
+if (`$LASTEXITCODE -ne 0) { throw 'No se pudo preparar el directorio remoto.' }
+scp.exe -q -o BatchMode=yes "`$D\agentdesk-desktop-v$V-x64.exe" "`$D\agentdesk-host-v$V-x64.exe" "`$D\agentdesk-quicksupport-v$V-x64.exe" "`$D\agentdesk-setup-v$V-x64.exe" "`$D\agentdesk-desktop-update.json" $agent"`$D\deploy-remote.sh" "`${R}:/root/agentdesk-client-$V-staging/"
+if (`$LASTEXITCODE -ne 0) { throw 'No se pudieron subir los paquetes.' }
+ssh.exe -o BatchMode=yes `$R "sed -i 's/\r`$//' /root/agentdesk-client-$V-staging/deploy-remote.sh && bash /root/agentdesk-client-$V-staging/deploy-remote.sh"
+if (`$LASTEXITCODE -ne 0) { throw 'El despliegue remoto falló.' }
 "@
 Set-Content -Path "$Out\deploy.ps1" -Value $deploy -Encoding UTF8
 

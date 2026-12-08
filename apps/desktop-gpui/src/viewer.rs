@@ -1,5 +1,6 @@
 use crate::file_browser::{progress_bar, FileBrowser, FsCmd, TransferBook, TransferState};
 use crate::host::{now_ms, runtime};
+use crate::remote_keys;
 use agentdesk_transport::fs::{FsEngine, FsEvent, FsRole};
 use crate::theme::{render_hardware_resources, Palette, DARK, LIGHT};
 use agentdesk_capture::win::{
@@ -49,6 +50,7 @@ pub enum ReconnectTarget {
         label: String,
         allow_control: bool,
         consent: bool,
+        windows_session: Option<agentdesk_protocol::WindowsSessionKey>,
     },
 }
 
@@ -174,6 +176,10 @@ pub struct RemoteSession {
     label: SharedString,
     os_name: String,
     allow_control: bool,
+    /// Teclado del remoto: modificadores y teclas que dejamos apretados allá.
+    kb: remote_keys::RemoteKeyboard,
+    /// El visor tiene el teclado (ventana activa, foco en la pantalla remota y control).
+    kb_active: bool,
     server_url: String,
     auth_token: Option<String>,
     device_id: Option<Uuid>,
@@ -920,6 +926,12 @@ impl RemoteSession {
             label: launch.label.into(),
             os_name: launch.os_name,
             allow_control: launch.allow_control,
+            kb: {
+                let mut kb = remote_keys::RemoteKeyboard::new(cfg!(target_os = "macos"));
+                kb.swap_ctrl_cmd = SWAP_CTRL_CMD.load(std::sync::atomic::Ordering::Relaxed);
+                kb
+            },
+            kb_active: false,
             server_url: launch.server_url,
             auth_token: launch.auth_token,
             device_id: launch.device_id,
@@ -1199,6 +1211,7 @@ impl RemoteSession {
     }
 
     pub(crate) fn drain_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_keyboard_focus(window);
         let mut latest_frame: Option<(u32, u32, Vec<u8>, f32)> = None;
         let mut changed = false;
 
@@ -1533,6 +1546,12 @@ impl RemoteSession {
     }
 
     pub fn finish_session(&mut self, reboot_arm: bool) {
+        if !self.closed {
+            let events = self.kb.release_all();
+            self.send_inputs(events);
+            crate::keyboard_grab::clear_target(self.session_id);
+            self.kb_active = false;
+        }
         self.closed = true;
         self.manual_disconnect = true;
         self.close_file_browser = true;
@@ -1837,49 +1856,150 @@ impl RemoteSession {
     }
 }
 
-fn map_gpui_key_to_vk(key: &str) -> Option<u16> {
-    match key.to_ascii_lowercase().as_str() {
-        "enter" => Some(0x0D),
-        "tab" => Some(0x09),
-        "backspace" => Some(0x08),
-        "escape" => Some(0x1B),
-        "space" => Some(0x20),
-        "delete" => Some(0x2E),
-        "insert" => Some(0x2D),
-        "home" => Some(0x24),
-        "end" => Some(0x23),
-        "pageup" => Some(0x21),
-        "pagedown" => Some(0x22),
-        "left" => Some(0x25),
-        "up" => Some(0x26),
-        "right" => Some(0x27),
-        "down" => Some(0x28),
-        "shift" => Some(0x10),
-        "control" => Some(0x11),
-        "alt" => Some(0x12),
-        "f1" => Some(0x70),
-        "f2" => Some(0x71),
-        "f3" => Some(0x72),
-        "f4" => Some(0x73),
-        "f5" => Some(0x74),
-        "f6" => Some(0x75),
-        "f7" => Some(0x76),
-        "f8" => Some(0x77),
-        "f9" => Some(0x78),
-        "f10" => Some(0x79),
-        "f11" => Some(0x7A),
-        "f12" => Some(0x7B),
-        s if s.len() == 1 => {
-            let b = s.as_bytes()[0];
-            if b.is_ascii_lowercase() {
-                Some((b - b'a' + 0x41) as u16)
-            } else if b.is_ascii_digit() {
-                Some(b as u16)
+fn mods_of(m: &Modifiers) -> remote_keys::Mods {
+    remote_keys::Mods { control: m.control, alt: m.alt, shift: m.shift, platform: m.platform }
+}
+
+impl RemoteSession {
+    fn send_inputs(&self, events: Vec<InputEvent>) {
+        for e in events {
+            let _ = self.out_tx.send(DataPacket::Input(e));
+        }
+    }
+
+    /// Suelta en el remoto todo lo que quedó apretado y recuerda si el visor tiene el teclado.
+    fn update_keyboard_focus(&mut self, window: &Window) {
+        let active = self.allow_control
+            && !self.closed
+            && window.is_window_active()
+            && self.focus_handle.is_focused(window);
+        if self.kb_active && !active {
+            let events = self.kb.release_all();
+            self.send_inputs(events);
+        }
+        if active != self.kb_active {
+            self.kb_active = active;
+            #[cfg(target_os = "linux")]
+            crate::keyboard_grab::set_window_grab(window, active);
+            if active {
+                crate::keyboard_grab::set_target(Some(crate::keyboard_grab::GrabTarget {
+                    session_id: self.session_id,
+                    tx: self.out_tx.clone(),
+                    swap_ctrl_cmd: self.kb.swap_ctrl_cmd,
+                }));
             } else {
-                None
+                crate::keyboard_grab::clear_target(self.session_id);
             }
         }
-        _ => None,
+    }
+
+    fn set_swap_ctrl_cmd(&mut self, on: bool) {
+        let events = self.kb.release_all();
+        self.send_inputs(events);
+        self.kb.swap_ctrl_cmd = on;
+        SWAP_CTRL_CMD.store(on, std::sync::atomic::Ordering::Relaxed);
+        // Que el capturador de atajos del sistema tome el cambio.
+        if self.kb_active {
+            self.kb_active = false;
+            crate::keyboard_grab::clear_target(self.session_id);
+        }
+    }
+
+    /// Escribe el texto del portapapeles local en el remoto como si se tipeara (pantallas de
+    /// inicio de sesión, BIOS, consolas donde pegar no anda).
+    fn type_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            self.status_line = "El portapapeles no tiene texto".into();
+            return;
+        };
+        const MAX: usize = 4000;
+        let n = text.chars().count();
+        let text: String = text.chars().take(MAX).collect();
+        let events = self.kb.text(&text);
+        self.send_inputs(events);
+        self.status_line = if n > MAX {
+            format!("Se escribieron los primeros {MAX} caracteres del portapapeles")
+        } else {
+            format!("Se escribieron {n} caracteres del portapapeles")
+        };
+    }
+
+    fn send_chord(&mut self, vks: &[u16]) {
+        self.send_inputs(remote_keys::RemoteKeyboard::chord(vks));
+    }
+}
+
+/// Recordar "Intercambiar Ctrl ⇄ Cmd" para las próximas sesiones de esta ejecución.
+static SWAP_CTRL_CMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl EntityInputHandler for RemoteSession {
+    fn text_for_range(
+        &mut self,
+        _range: std::ops::Range<usize>,
+        _adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if !self.allow_control || text.is_empty() {
+            return;
+        }
+        let events = self.kb.text(text);
+        self.send_inputs(events);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        _new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // Composición en curso (tecla muerta o IME): se manda recién el texto final.
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 
@@ -2075,66 +2195,39 @@ impl Render for RemoteSession {
                                     ));
                                 }
                             }))
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| {
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                // Shortcuts (Ctrl+C, Ctrl+V, Alt+F4, Win+E...): GPUI does not send
-                                // key-down for the modifiers themselves and letters were never sent
-                                // as key-down, so the remote only got "C up". Replay the whole
-                                // chord as virtual keys instead of typing a character.
-                                let m = &ev.keystroke.modifiers;
-                                if m.control || m.alt || m.platform {
-                                    if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                        if !matches!(vk, 0x10 | 0x11 | 0x12) {
-                                            let mut mods: Vec<u16> = Vec::new();
-                                            if m.control { mods.push(0x11); }
-                                            if m.alt { mods.push(0x12); }
-                                            if m.shift { mods.push(0x10); }
-                                            if m.platform { mods.push(0x5B); }
-                                            let key = |vk: u16, pressed: bool| DataPacket::Input(InputEvent::Key { vk, pressed });
-                                            for &k in &mods {
-                                                let _ = this.out_tx.send(key(k, true));
-                                            }
-                                            let _ = this.out_tx.send(key(vk, true));
-                                            let _ = this.out_tx.send(key(vk, false));
-                                            for &k in mods.iter().rev() {
-                                                let _ = this.out_tx.send(key(k, false));
-                                            }
-                                            return;
-                                        }
-                                    }
-                                }
-                                if !ev.is_held {
-                                    if let Some(kc) = &ev.keystroke.key_char {
-                                        for ch in kc.chars() {
-                                            if !ch.is_control() {
-                                                let _ = this.out_tx.send(DataPacket::Input(
-                                                    InputEvent::UnicodeChar { ch },
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    if vk < 0x30 {
-                                        let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                            vk,
-                                            pressed: true,
-                                        }));
-                                    }
+                                let k = &ev.keystroke;
+                                let (events, handled) = this.kb.key_down(
+                                    &k.key,
+                                    mods_of(&k.modifiers),
+                                    k.key_char.as_deref(),
+                                    ev.prefer_character_input,
+                                );
+                                this.send_inputs(events);
+                                // Texto: sigue hasta el canal de escritura de la ventana (acentos,
+                                // AltGr, IME) y llega por `replace_text_in_range`. El resto fue al
+                                // remoto y no tiene que actuar también acá (F10 abría el menú del
+                                // sistema, Alt+F4 cerraba el visor...).
+                                if handled {
+                                    cx.stop_propagation();
                                 }
                             }))
                             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                        vk,
-                                        pressed: false,
-                                    }));
+                                let events = this.kb.key_up(&ev.keystroke.key);
+                                this.send_inputs(events);
+                            }))
+                            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, _| {
+                                if !this.allow_control || !this.focus_handle.is_focused(window) {
+                                    return;
                                 }
+                                let events = this.kb.modifiers_changed(mods_of(&ev.modifiers));
+                                this.send_inputs(events);
                             }))
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.send_dropped_files(paths.paths(), cx);
@@ -2153,11 +2246,20 @@ impl Render for RemoteSession {
                                 }
                                 let fdims = self.frame_dims;
                                 let bounds_paint = self.viewport_bounds.clone();
+                                let input_focus = self.focus_handle.clone();
+                                let input_entity = cx.entity();
                                 canvas(
                                     move |bounds, _, _| {
                                         bounds_paint.set(bounds);
                                     },
-                                    move |bounds, (), window, _| {
+                                    move |bounds, (), window, cx| {
+                                        // Canal de escritura: el texto (con acentos, AltGr o IME)
+                                        // llega a `replace_text_in_range` y se manda al remoto.
+                                        window.handle_input(
+                                            &input_focus,
+                                            ElementInputHandler::new(bounds, input_entity.clone()),
+                                            cx,
+                                        );
                                         if all_strokes.is_empty() {
                                             return;
                                         }
@@ -3170,14 +3272,57 @@ impl RemoteSession {
             }
             "kbd" => {
                 card = card.child(menu_head("Enviar atajo", p));
-                for (combo, icon, text, hint) in [
-                    ("Alt+Tab", IconName::Layers, "Alt+Tab", "Alt Tab"),
-                    ("Ctrl+Shift+Esc", IconName::Activity, "Administrador de tareas", "Ctrl Shift Esc"),
-                    ("Win", IconName::AppWindow, "Tecla Windows", "Win"),
-                ] {
+                // Atajos que el equipo local se queda (o que no existen en este teclado).
+                // `Special` los resuelve el host según su sistema; `Chord` son teclas
+                // virtuales (Win = Cmd en Mac).
+                enum Shortcut {
+                    Special(&'static str),
+                    Chord(&'static [u16]),
+                    TypeClipboard,
+                }
+                let remote_mac = remote_keys::is_mac_os_name(&self.os_name);
+                let remote_linux = remote_keys::is_linux_os_name(&self.os_name);
+                let items: Vec<(&'static str, IconName, &'static str, &'static str, Shortcut)> = if remote_linux {
+                    // Linux: Super = tecla Windows. Los atajos son los de GNOME y KDE.
+                    vec![
+                        ("super", IconName::AppWindow, "Tecla Super (actividades)", "Super", Shortcut::Special("Win")),
+                        ("lock", IconName::Lock, "Bloquear sesión", "Super L", Shortcut::Special("Lock")),
+                        ("term", IconName::SquareTerminal, "Abrir terminal", "Ctrl Alt T", Shortcut::Chord(&[0x11, 0x12, 0x54])),
+                        ("run", IconName::Search, "Ejecutar comando", "Alt F2", Shortcut::Chord(&[0x12, 0x71])),
+                        ("tab", IconName::Layers, "Cambiar de ventana", "Alt Tab", Shortcut::Special("Alt+Tab")),
+                        ("cad", IconName::Activity, "Ctrl+Alt+Supr (cerrar sesión)", "Ctrl Alt Supr", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("prt", IconName::Camera, "Captura de pantalla", "Impr Pant", Shortcut::Chord(&[0x2C])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                } else if remote_mac {
+                    vec![
+                        ("cad", IconName::Activity, "Forzar salida de apps", "⌘ ⌥ Esc", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("lock", IconName::Lock, "Bloquear pantalla", "⌃ ⌘ Q", Shortcut::Special("Lock")),
+                        ("spot", IconName::Search, "Spotlight", "⌘ Espacio", Shortcut::Chord(&[0x5B, 0x20])),
+                        ("tab", IconName::Layers, "Cambiar de app", "⌘ Tab", Shortcut::Special("Alt+Tab")),
+                        ("shot", IconName::Camera, "Captura de pantalla", "⌘ ⇧ 4", Shortcut::Chord(&[0x5B, 0x10, 0x34])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                } else {
+                    vec![
+                        ("cad", IconName::Activity, "Ctrl+Alt+Supr", "Ctrl Alt Supr", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("lock", IconName::Lock, "Bloquear equipo", "Win L", Shortcut::Special("Lock")),
+                        ("taskmgr", IconName::Activity, "Administrador de tareas", "Ctrl Shift Esc", Shortcut::Special("Ctrl+Shift+Esc")),
+                        ("win", IconName::AppWindow, "Tecla Windows", "Win", Shortcut::Special("Win")),
+                        ("run", IconName::SquareTerminal, "Ejecutar", "Win R", Shortcut::Chord(&[0x5B, 0x52])),
+                        ("desk", IconName::Frame, "Mostrar escritorio", "Win D", Shortcut::Chord(&[0x5B, 0x44])),
+                        ("explorer", IconName::Folder, "Explorador", "Win E", Shortcut::Chord(&[0x5B, 0x45])),
+                        ("tab", IconName::Layers, "Alt+Tab", "Alt Tab", Shortcut::Special("Alt+Tab")),
+                        ("ctab", IconName::Layers, "Ctrl + Alt + Tab", "Ctrl Alt Tab", Shortcut::Special("Ctrl+Alt+Tab")),
+                        ("prt", IconName::Camera, "Impr Pant", "Impr Pant", Shortcut::Chord(&[0x2C])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                };
+                for (key, icon, text, hint, action) in items {
+                    let action = std::rc::Rc::new(action);
                     card = card.child(
                         menu_item(
-                            SharedString::from(format!("tb-key-{combo}")),
+                            SharedString::from(format!("tb-key-{key}")),
                             icon,
                             text,
                             Some(hint.into()),
@@ -3186,7 +3331,13 @@ impl RemoteSession {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.allow_control {
-                                this.send_control(ControlMessage::SpecialKey { combo: combo.into() });
+                                match &*action {
+                                    Shortcut::Special(combo) => {
+                                        this.send_control(ControlMessage::SpecialKey { combo: (*combo).into() })
+                                    }
+                                    Shortcut::Chord(vks) => this.send_chord(vks),
+                                    Shortcut::TypeClipboard => this.type_clipboard(cx),
+                                }
                             } else {
                                 this.status_line = "Activá el modo control para enviar atajos".into();
                             }
@@ -3195,6 +3346,23 @@ impl RemoteSession {
                         })),
                     );
                 }
+                card = card.child(menu_head("Teclado", p));
+                let swap = self.kb.swap_ctrl_cmd;
+                card = card.child(
+                    menu_item(
+                        "tb-kbd-swap",
+                        IconName::ArrowLeftRight,
+                        "Intercambiar Ctrl ⇄ Cmd",
+                        Some(if cfg!(target_os = "macos") { "Cmd = Ctrl" } else { "Ctrl = Cmd" }.into()),
+                        swap,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_swap_ctrl_cmd(!swap);
+                        this.ui.pop = None;
+                        cx.notify();
+                    })),
+                );
                 card = card.child(menu_head("Modo", p));
                 let granted = self.ui.granted_control;
                 card = card

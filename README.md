@@ -52,9 +52,23 @@ systemd con `agentdesk-desktop-gpui --install` (o desde Ajustes, vía Polkit).
 **macOS** (en desarrollo) — ScreenCaptureKit y VideoToolbox; necesita las
 Command Line Tools de Xcode. Paquete: `installers/macos/build-macos-release.sh`.
 
-Release completo (exes con versión, agente Linux y manifiesto firmado del
-actualizador): `installers\release\make-release.ps1`. La versión sale de
-`Cargo.toml` y las notas de `CHANGELOG.md`.
+Desde Windows, PowerShell 7.4 o posterior compila y publica el cliente para
+Windows x64, macOS Apple Silicon y Linux x64 con un solo comando. Lee la versión
+de `Cargo.toml` y las notas de `CHANGELOG.md`.
+
+```powershell
+pwsh -File installers/release/publish-release.ps1 -Channel stable
+pwsh -File installers/release/publish-release.ps1 -Channel beta -BetaN 2
+```
+
+Usa el Mac de Jarvis y CachyOS por SSH, y publica en el servidor de AgentDesk.
+Podés cambiar los destinos con `-MacHost`, `-LinuxHost` y `-Server`.
+CachyOS necesita Docker o Podman. Si Docker requiere privilegios, el comando
+abre una terminal SSH para que ingreses la contraseña de `sudo` en CachyOS.
+La firma usa la clave de publicación de AgentDesk de esta cuenta de Windows.
+Con `-ArtifactsOnly` podés generar y revisar los paquetes sin publicarlos.
+`installers\release\make-release.ps1` sigue disponible para empaquetar
+artefactos ya compilados.
 
 Los exes de Windows también se compilan en GitHub Actions
 (`.github/workflows/build-windows.yml`) en cada tag `v*`, para firmarlos con
