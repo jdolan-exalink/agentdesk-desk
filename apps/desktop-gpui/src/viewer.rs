@@ -3279,7 +3279,20 @@ impl RemoteSession {
                     TypeClipboard,
                 }
                 let remote_mac = remote_keys::is_mac_os_name(&self.os_name);
-                let items: Vec<(&'static str, IconName, &'static str, &'static str, Shortcut)> = if remote_mac {
+                let remote_linux = remote_keys::is_linux_os_name(&self.os_name);
+                let items: Vec<(&'static str, IconName, &'static str, &'static str, Shortcut)> = if remote_linux {
+                    // Linux: Super = tecla Windows. Los atajos son los de GNOME y KDE.
+                    vec![
+                        ("super", IconName::AppWindow, "Tecla Super (actividades)", "Super", Shortcut::Special("Win")),
+                        ("lock", IconName::Lock, "Bloquear sesión", "Super L", Shortcut::Special("Lock")),
+                        ("term", IconName::SquareTerminal, "Abrir terminal", "Ctrl Alt T", Shortcut::Chord(&[0x11, 0x12, 0x54])),
+                        ("run", IconName::Search, "Ejecutar comando", "Alt F2", Shortcut::Chord(&[0x12, 0x71])),
+                        ("tab", IconName::Layers, "Cambiar de ventana", "Alt Tab", Shortcut::Special("Alt+Tab")),
+                        ("cad", IconName::Activity, "Ctrl+Alt+Supr (cerrar sesión)", "Ctrl Alt Supr", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("prt", IconName::Camera, "Captura de pantalla", "Impr Pant", Shortcut::Chord(&[0x2C])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                } else if remote_mac {
                     vec![
                         ("cad", IconName::Activity, "Forzar salida de apps", "⌘ ⌥ Esc", Shortcut::Special("Ctrl+Alt+Del")),
                         ("lock", IconName::Lock, "Bloquear pantalla", "⌃ ⌘ Q", Shortcut::Special("Lock")),

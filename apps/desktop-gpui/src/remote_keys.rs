@@ -318,6 +318,17 @@ pub fn is_mac_os_name(os_name: &str) -> bool {
     o.contains("mac") || o.contains("darwin") || o.contains("os x")
 }
 
+/// ¿El equipo remoto es Linux? (`os_name` lo informa el host: "Linux", "Ubuntu 24.04", "CachyOS"...)
+pub fn is_linux_os_name(os_name: &str) -> bool {
+    let o = os_name.to_ascii_lowercase();
+    [
+        "linux", "ubuntu", "debian", "fedora", "arch", "cachyos", "mint", "manjaro", "suse", "rhel",
+        "centos", "rocky", "alma", "pop!_os", "elementary", "kali", "nixos", "endeavour", "zorin",
+    ]
+    .iter()
+    .any(|d| o.contains(d))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

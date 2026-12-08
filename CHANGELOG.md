@@ -4,8 +4,14 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.3.9 — 2026-12-03
+## 0.3.9 — 2026-12-08
 
+- Teclado del control remoto como en TeamViewer: F1 a F12, Win y Cmd (solas o combinadas), AltGr, acentos y Ctrl/Shift/Alt mantenidos (Ctrl+clic, Shift+flechas) llegan al equipo remoto.
+- Mientras la pantalla remota tiene el foco, los atajos del sistema (Win+E, Alt+Tab, Cmd+Tab, Cmd+Espacio) van al remoto y no al equipo propio. En Mac pide permiso de Accesibilidad.
+- Ctrl+Alt+Supr real en Windows con el servicio instalado, y opción «Bloquear equipo» en Windows, Mac y Linux.
+- Controlando una Mac, Cmd funciona como modificador de verdad. Opción «Intercambiar Ctrl ⇄ Cmd» entre Mac y Windows.
+- Menú de atajos según el sistema remoto (Windows, Mac o Linux) y «Escribir el portapapeles» para pantallas de inicio de sesión.
+- Linux como equipo remoto: F13–F24, teclas multimedia y bloqueo de sesión.
 - En Windows multisesión, elegí la consola local o el usuario de una sesión RDP abierta. La autorización aparece solo en la sesión elegida.
 - AgentDesk recuerda el último usuario RDP elegido por equipo y lo destaca cuando hay una coincidencia única.
 
