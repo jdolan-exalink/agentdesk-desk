@@ -7,6 +7,7 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 ## 0.3.14 — 2026-12-08
 
 - Ahora podés subir y bajar archivos con los servidores Linux desde el explorador de archivos, igual que con los otros equipos. Usá el botón Archivos del servidor o el de la terminal SSH. También funciona con los equipos SSH directo y no vuelve a pedir la contraseña.
+- Conectar a un equipo Windows vuelve a ir directo a la consola. Para entrar a una sesión RDP abierta, usá "Elegir sesión de Windows (RDP)…" en el menú Conectar.
 
 ## 0.3.13 — 2026-12-08
 
