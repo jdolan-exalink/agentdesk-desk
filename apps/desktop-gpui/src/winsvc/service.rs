@@ -297,12 +297,24 @@ async fn handle_request(
             if !with_state(|st| st.in_session) {
                 return PipeStatus { error: Some("No hay una sesión remota en curso".into()), ..snapshot() };
             }
-            let _ = tokio::task::spawn_blocking(|| {
-                agentdesk_capture::win::ensure_software_sas_policy();
+            let policy = tokio::task::spawn_blocking(|| {
+                let policy = agentdesk_capture::win::ensure_software_sas_policy();
                 agentdesk_capture::win::send_secure_attention(false);
+                policy
             })
-            .await;
-            svc_log("Ctrl+Alt+Supr enviado por el servicio");
+            .await
+            .ok()
+            .flatten();
+            svc_log(&format!(
+                "Ctrl+Alt+Supr enviado por el servicio (SoftwareSASGeneration={policy:?}, sesión pedido={client_session:?}, consola={:?})",
+                super::console_session_id()
+            ));
+            if policy.is_some_and(|v| v & 1 == 0) {
+                return PipeStatus {
+                    error: Some("La directiva SoftwareSASGeneration (GPO) no permite Ctrl+Alt+Supr por software".into()),
+                    ..snapshot()
+                };
+            }
             PipeStatus { message: Some("ok".into()), ..snapshot() }
         }
         PipeRequest::Rotate => {
