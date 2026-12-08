@@ -11,6 +11,7 @@ mod windows_sessions;
 mod direct_ssh;
 mod direct_rdp;
 mod rdp_addr;
+mod rdp_channels;
 mod rdp_engine;
 mod rdp_view;
 mod term_auth;
@@ -735,6 +736,9 @@ pub struct Client {
     pub drdp_pw_in: Entity<InputState>,
     pub drdp_status: String,
     pub drdp_fullscreen: bool,
+    pub drdp_clipboard: bool,
+    pub drdp_share: bool,
+    pub drdp_folder_in: Entity<InputState>,
     /// Lo que las pestañas RDP piden guardar (contraseña recordada, huella del certificado).
     pub direct_rdp_save_tx: tokio::sync::mpsc::UnboundedSender<crate::rdp_view::RdpSave>,
     /// Proxy de servicios agendados por equipo y túneles activos.
@@ -1102,6 +1106,9 @@ impl Client {
             drdp_pw_in: mk(window, cx, "Contraseña (opcional, se guarda cifrada)", "", true),
             drdp_status: String::new(),
             drdp_fullscreen: false,
+            drdp_clipboard: true,
+            drdp_share: true,
+            drdp_folder_in: mk(window, cx, "Carpeta compartida (vacía: Descargas\\AgentDesk)", "", false),
             direct_rdp_save_tx: drdp_tx,
             active_tunnels: Vec::new(),
             service_popup: None,
@@ -8118,6 +8125,8 @@ fn main() {
                 password: std::env::var("AGENTDESK_RDP_DEMO_PW").ok(),
                 known_fingerprint: None,
                 fullscreen: false,
+                clipboard: true,
+                shared_folder: Some(crate::rdp_channels::shared_folder_path(None)),
                 dark: true,
                 save_tx,
             };
@@ -8655,8 +8664,8 @@ impl Client {
                 crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new() },
             ];
             self.cfg.direct_rdp = vec![
-                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None },
-                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None, clipboard: true, share_folder: true, shared_folder: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None, clipboard: true, share_folder: false, shared_folder: None },
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {

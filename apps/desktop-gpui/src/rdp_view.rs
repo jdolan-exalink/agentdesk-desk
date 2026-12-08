@@ -40,6 +40,10 @@ pub struct RdpLaunch {
     pub password: Option<String>,
     pub known_fingerprint: Option<String>,
     pub fullscreen: bool,
+    /// Portapapeles compartido (texto, imágenes y archivos).
+    pub clipboard: bool,
+    /// Carpeta de esta PC que se ve en el remoto como unidad (`None`: no se comparte).
+    pub shared_folder: Option<std::path::PathBuf>,
     pub dark: bool,
     pub save_tx: tokio::sync::mpsc::UnboundedSender<RdpSave>,
 }
@@ -75,6 +79,8 @@ pub struct RdpView {
     save_on_connect: bool,
     went_fullscreen: bool,
     login_error: Option<String>,
+    /// Aviso corto en la barra (carpeta compartida, archivos enviados…).
+    notice: Option<(String, Instant)>,
 }
 
 impl RdpView {
@@ -111,6 +117,7 @@ impl RdpView {
             save_on_connect: false,
             went_fullscreen: false,
             login_error: None,
+            notice: None,
             launch,
         };
         // Al perder el foco se suelta todo en el remoto (que no quede Alt o Ctrl apretado).
@@ -196,6 +203,9 @@ impl RdpView {
             height,
             known_fingerprint: self.launch.known_fingerprint.clone(),
             client_name: client_name(),
+            clipboard: self.launch.clipboard,
+            shared_folder: self.launch.shared_folder.clone().filter(|d| std::fs::create_dir_all(d).is_ok()),
+            share_name: "AgentDesk".into(),
         };
         let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
         self.cmd = Some(rdp_engine::spawn(params, etx));
@@ -260,6 +270,9 @@ impl RdpView {
                         let _ = window.drop_image(old);
                     }
                 }
+            }
+            RdpEvent::Notice(msg) => {
+                self.notice = Some((msg, Instant::now()));
             }
             RdpEvent::Closed(reason) => {
                 self.cmd = None;
@@ -390,6 +403,50 @@ impl RdpView {
         self.send_ops(ops);
     }
 
+    /// Elige archivos de esta PC y los copia a la carpeta compartida (en el remoto quedan en
+    /// \\tsclient\AgentDesk).
+    fn send_files(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.launch.shared_folder.clone() else { return };
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Enviar".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let mut n = 0usize;
+                    for src in paths {
+                        let Some(name) = src.file_name() else { continue };
+                        std::fs::copy(&src, dir.join(name)).map_err(|e| format!("{}: {e}", src.display()))?;
+                        n += 1;
+                    }
+                    Ok::<usize, String>(n)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let msg = match res {
+                    Ok(1) => "Archivo copiado: en el equipo remoto está en \\\\tsclient\\AgentDesk.".to_string(),
+                    Ok(n) => format!("{n} archivos copiados: en el equipo remoto están en \\\\tsclient\\AgentDesk."),
+                    Err(e) => format!("No se pudo copiar: {e}"),
+                };
+                this.notice = Some((msg, Instant::now()));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_shared_folder(&mut self) {
+        let Some(dir) = self.launch.shared_folder.clone() else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(windows)]
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+
     fn render_login(&mut self, p: Palette, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let remember = self.remember;
         div()
@@ -456,6 +513,16 @@ impl RdpView {
 }
 
 /// Nombre de este equipo para el servidor RDP (máx. 15 caracteres, como NetBIOS).
+fn clip_hint() -> &'static str {
+    if cfg!(windows) {
+        "Portapapeles compartido: copiá y pegá texto, imágenes y archivos entre esta PC y el equipo (Ctrl+C / Ctrl+V)."
+    } else if cfg!(target_os = "macos") {
+        "Portapapeles compartido: copiá y pegá texto entre esta Mac y el equipo. Para archivos usá la carpeta compartida."
+    } else {
+        "Portapapeles compartido: copiá y pegá texto e imágenes entre esta PC y el equipo. Para archivos usá la carpeta compartida."
+    }
+}
+
 fn client_name() -> String {
     let n = hostname_guess();
     let n: String = n.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(15).collect();
@@ -513,6 +580,11 @@ impl Render for RdpView {
             window.focus(&self.focus, cx);
         }
         let live = self.phase == Phase::Live;
+        if self.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(12)) {
+            self.notice = None;
+        }
+        let notice = self.notice.as_ref().map(|(m, _)| m.clone());
+        let has_notice = notice.is_some();
         let status: Option<(IconName, String)> = match &self.phase {
             Phase::Connecting => Some((IconName::LoaderCircle, format!("Conectando a {}…", self.launch.title))),
             Phase::Ended(None) => Some((IconName::CircleCheck, "La sesión terminó.".into())),
@@ -544,7 +616,38 @@ impl Render for RdpView {
                 d.child(div().text_xs().text_color(rgb(0x8C95A8)).child(format!("{}×{}", self.dims.0, self.dims.1)))
             })
             .child(div().flex_1())
-            .when(live, |d| d.child(div().text_xs().text_color(rgb(0x8C95A8)).child("Ctrl+Alt+Fin = Ctrl+Alt+Supr")))
+            .when_some(notice, |d, msg| {
+                d.child(div().max_w(px(420.)).truncate().text_xs().text_color(rgb(0xF5C451)).child(msg))
+            })
+            .when(live && !has_notice, |d| d.child(div().text_xs().text_color(rgb(0x8C95A8)).child("Ctrl+Alt+Fin = Ctrl+Alt+Supr")))
+            .when(self.launch.clipboard, |d| {
+                d.child(
+                    div()
+                        .id("rdp-clip")
+                        .flex()
+                        .items_center()
+                        .px(px(4.))
+                        .text_color(rgb(0x8C95A8))
+                        .child(Icon::new(IconName::ClipboardCopy).size(px(14.)))
+                        .tooltip(tip(clip_hint())),
+                )
+            })
+            .when(self.launch.shared_folder.is_some(), |d| {
+                d.child(
+                    icon_btn_sm("rdp-send", IconName::Upload, "Enviar archivos al equipo (quedan en \\\\tsclient\\AgentDesk)", false, p)
+                        .on_click(cx.listener(|this, _, _, cx| this.send_files(cx))),
+                )
+                .child(
+                    icon_btn_sm(
+                        "rdp-folder",
+                        IconName::FolderOpen,
+                        "Carpeta compartida: en el equipo remoto es la unidad «AgentDesk» de Este equipo (\\\\tsclient\\AgentDesk). Lo que copies ahí aparece en esta carpeta.",
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, _| this.open_shared_folder())),
+                )
+            })
             .when(live, |d| {
                 d.child(icon_btn_sm("rdp-cad", IconName::Keyboard, "Enviar Ctrl+Alt+Supr", false, p).on_click(cx.listener(
                     |this, _, window, cx| {
