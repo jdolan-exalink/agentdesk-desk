@@ -24,28 +24,82 @@ use windows::Win32::System::Threading::{
 /// Lo marca `session_ui::run`: este proceso es el ayudante de SYSTEM.
 pub static IN_SESSION_HELPER: AtomicBool = AtomicBool::new(false);
 
-/// `AgentDesk.exe --drag-probe`: imprime lo arrastrado como JSON y sale.
+fn strings(v: Vec<std::path::PathBuf>) -> Vec<String> {
+    v.into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+/// `AgentDesk.exe --drag-probe`: imprime `{"ok":[rutas]}` o `{"err":"motivo"}` y sale.
 pub fn run_cli() {
-    let paths: Vec<String> = agentdesk_capture::shell_drag::dragged_selection()
-        .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    println!("{}", serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into()));
+    let out = match agentdesk_capture::shell_drag::dragged_selection_diag() {
+        Ok(p) => serde_json::json!({ "ok": strings(p) }),
+        Err(e) => serde_json::json!({ "err": e }),
+    };
+    println!("{out}");
+}
+
+/// `AgentDesk.exe --clip-probe`: imprime los archivos copiados (`null` = portapapeles ocupado).
+pub fn run_clip_cli() {
+    let out = agentdesk_capture::win::try_read_clipboard_paths().map(strings);
+    println!("{}", serde_json::to_string(&out).unwrap_or_else(|_| "null".into()));
+}
+
+fn log(msg: &str) {
+    super::service::svc_log(&format!("[archivos {}] {msg}", std::process::id()));
 }
 
 /// Rutas de lo que se está arrastrando en este equipo (vacío si no se pudo saber).
 pub fn dragged_selection() -> Vec<String> {
-    if !IN_SESSION_HELPER.load(Ordering::Relaxed) {
-        return agentdesk_capture::shell_drag::dragged_selection()
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-    }
-    match probe_as_user() {
-        Ok(out) => serde_json::from_str(out.trim()).unwrap_or_default(),
+    let res = if IN_SESSION_HELPER.load(Ordering::Relaxed) {
+        probe_as_user("--drag-probe").and_then(|out| {
+            let v: serde_json::Value = serde_json::from_str(out.trim()).map_err(|e| format!("salida inválida ({e}): {out:?}"))?;
+            if let Some(e) = v.get("err").and_then(|e| e.as_str()) {
+                return Err(e.to_string());
+            }
+            Ok(serde_json::from_value(v.get("ok").cloned().unwrap_or_default()).unwrap_or_default())
+        })
+    } else {
+        agentdesk_capture::shell_drag::dragged_selection_diag().map(strings)
+    };
+    match res {
+        Ok(paths) => {
+            log(&format!("arrastre hacia el visor: {} elemento(s)", paths.len()));
+            paths
+        }
         Err(e) => {
-            super::service::svc_log(&format!("drag probe: {e}"));
+            log(&format!("arrastre hacia el visor: no se pudo saber qué se arrastraba: {e}"));
             Vec::new()
+        }
+    }
+}
+
+/// Archivos copiados en este equipo. Como SYSTEM, Explorer no le entrega la lista (CF_HDROP
+/// se genera a pedido desde el proceso del usuario), así que el ayudante la pide con el usuario
+/// de la sesión. `None` = portapapeles ocupado: se reintenta.
+pub fn clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+    if !IN_SESSION_HELPER.load(Ordering::Relaxed) {
+        return agentdesk_capture::win::try_read_clipboard_paths();
+    }
+    let has_files = unsafe {
+        windows::Win32::System::DataExchange::IsClipboardFormatAvailable(15 /* CF_HDROP */).is_ok()
+    };
+    if !has_files {
+        return Some(Vec::new());
+    }
+    match probe_as_user("--clip-probe") {
+        Ok(out) => match serde_json::from_str::<Option<Vec<String>>>(out.trim()) {
+            Ok(Some(v)) => {
+                log(&format!("portapapeles: {} archivo(s)/carpeta(s) copiados", v.len()));
+                Some(v.into_iter().map(std::path::PathBuf::from).collect())
+            }
+            Ok(None) => None,
+            Err(e) => {
+                log(&format!("portapapeles: salida inválida ({e}): {out:?}"));
+                Some(Vec::new())
+            }
+        },
+        Err(e) => {
+            log(&format!("portapapeles: no se pudo leer con el usuario: {e}; se intenta directo"));
+            agentdesk_capture::win::try_read_clipboard_paths()
         }
     }
 }
@@ -65,7 +119,7 @@ impl Drop for Handle {
     }
 }
 
-fn probe_as_user() -> Result<String, String> {
+fn probe_as_user(flag: &str) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     unsafe {
         let mut session = 0u32;
@@ -102,7 +156,7 @@ fn probe_as_user() -> Result<String, String> {
         };
         let exe_s = exe.to_string_lossy().to_string();
         let app = wide(&exe_s);
-        let mut cmd = wide(&format!("\"{exe_s}\" --drag-probe"));
+        let mut cmd = wide(&format!("\"{exe_s}\" {flag}"));
         let cwd = exe.parent().map(|p| wide(&p.to_string_lossy())).unwrap_or_else(|| wide("C:\\"));
         let mut pi = PROCESS_INFORMATION::default();
         let created = CreateProcessAsUserW(
