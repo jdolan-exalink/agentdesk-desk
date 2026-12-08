@@ -757,6 +757,8 @@ async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Arrastrar del remoto al local: la consulta al Explorador corre aparte.
+    let (drag_tx, mut drag_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     let mut pending_print_jobs: std::collections::VecDeque<(Uuid, Option<String>)> = std::collections::VecDeque::new();
     let mut uploads: HashMap<Uuid, PendingHostUpload> = HashMap::new();
     let mut udp_ch: Option<P2pUdpChannel> = None;
@@ -981,6 +983,9 @@ async fn run_incoming_host_session(
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
+            Some(paths) = drag_rx.recv() => {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::DragSelection { paths })).await;
+            }
             incoming = tunnel.recv_packet() => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
@@ -1131,6 +1136,28 @@ async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == "fs2" => {
                         fs.accept_hello();
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::DRAG_OUT_ACTION => {
+                        if allow_control && !control_paused {
+                            // Arrastre que el técnico sacó del visor: cancelarlo acá (Esc) y
+                            // contestar qué se arrastraba.
+                            for pressed in [true, false] {
+                                let _ = injector.inject(&agentdesk_protocol::InputEvent::Key { vk: 0x1B, pressed });
+                            }
+                            let tx = drag_tx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                #[cfg(windows)]
+                                let paths: Vec<String> = agentdesk_capture::shell_drag::dragged_selection()
+                                    .into_iter()
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .collect();
+                                #[cfg(not(windows))]
+                                let paths: Vec<String> = Vec::new();
+                                let _ = tx.send(paths);
+                            });
+                        } else {
+                            let _ = drag_tx.send(Vec::new());
+                        }
                     }
                     Ok(DataPacket::Control(m)) if agentdesk_transport::fs::FsEngine::is_fs_message(&m) => {
                         fs.handle(m);

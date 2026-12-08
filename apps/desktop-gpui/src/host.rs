@@ -912,6 +912,9 @@ pub(crate) async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Arrastrar del remoto al local: la consulta al Explorador corre aparte (puede lanzar un
+    // proceso con el usuario de la sesión) y la respuesta vuelve por acá.
+    let (drag_tx, mut drag_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     let mut pending_print_jobs: std::collections::VecDeque<(Uuid, Option<String>)> =
         std::collections::VecDeque::new();
     let mut uploads: HashMap<Uuid, PendingHostUpload> = HashMap::new();
@@ -1139,6 +1142,9 @@ pub(crate) async fn run_incoming_host_session(
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
+            Some(paths) = drag_rx.recv() => {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::DragSelection { paths })).await;
+            }
             incoming = tunnel.recv_packet() => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
@@ -1289,6 +1295,22 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == "fs2" => {
                         fs.accept_hello();
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::DRAG_OUT_ACTION => {
+                        if allow_control && !control_paused {
+                            // El técnico sacó del visor un arrastre empezado acá: se cancela el
+                            // arrastre local (Esc con el botón todavía apretado) y se le contesta
+                            // qué se estaba arrastrando, para copiarlo donde lo suelte.
+                            for pressed in [true, false] {
+                                let _ = injector.inject(&agentdesk_protocol::InputEvent::Key { vk: 0x1B, pressed });
+                            }
+                            let tx = drag_tx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let _ = tx.send(dragged_selection());
+                            });
+                        } else {
+                            let _ = drag_tx.send(Vec::new());
+                        }
                     }
                     Ok(DataPacket::Control(m)) if agentdesk_transport::fs::FsEngine::is_fs_message(&m) => {
                         fs.handle(m);
@@ -1672,5 +1694,17 @@ mod consent_tests {
             assert!(pending_consent().is_none());
             assert!(!answer_consent(Uuid::from_u128(3), true), "un pedido vencido no se puede aceptar");
         });
+    }
+}
+
+/// Rutas de lo que se está arrastrando en este equipo (arrastrar del remoto al local).
+fn dragged_selection() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        crate::winsvc::drag_probe::dragged_selection()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }

@@ -6,6 +6,8 @@ pub mod hostdiag;
 mod overlay;
 pub mod printing;
 pub mod remote_pointer;
+#[cfg(windows)]
+pub mod shell_drag;
 pub mod stream;
 pub mod whiteboard;
 

@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 #[cfg(windows)]
+pub mod drag_probe;
+#[cfg(windows)]
 pub mod helper;
 #[cfg(windows)]
 pub mod install;
