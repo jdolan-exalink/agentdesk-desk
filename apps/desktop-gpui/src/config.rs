@@ -92,6 +92,9 @@ pub struct DesktopConfig {
     /// Conexiones SSH directas (sin agente: este equipo se conecta a host:puerto).
     #[serde(default)]
     pub direct_ssh: Vec<DirectSsh>,
+    /// Conexiones RDP directas (sin agente: este equipo abre el cliente RDP contra host:puerto).
+    #[serde(default)]
+    pub direct_rdp: Vec<DirectRdp>,
     /// Tilde «Recibir versiones beta»: este equipo baja las betas además de las estables.
     #[serde(default)]
     pub beta_updates: bool,
@@ -165,6 +168,37 @@ impl DirectSsh {
     }
 }
 
+/// Conexión RDP directa guardada (Escritorio remoto de Windows, sin agente; se abre en el
+/// cliente RDP integrado). La contraseña
+/// va aparte, cifrada (`device_passwords` con la clave `rdp:<id>`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DirectRdp {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub host: String,
+    #[serde(default = "default_rdp_port")]
+    pub port: u16,
+    /// `usuario`, `DOMINIO\usuario` o `usuario@dominio`. Vacío: lo pide el cliente RDP.
+    #[serde(default)]
+    pub user: String,
+    /// Abrir a pantalla completa (si no, en la pestaña con la resolución de la ventana).
+    #[serde(default)]
+    pub fullscreen: bool,
+    /// Huella SHA-256 del certificado del equipo, fijada en la primera conexión (TOFU).
+    #[serde(default)]
+    pub cert_fingerprint: Option<String>,
+}
+
+fn default_rdp_port() -> u16 {
+    3389
+}
+
+impl DirectRdp {
+    pub fn secret_key(&self) -> String {
+        format!("rdp:{}", self.id)
+    }
+}
+
 impl Default for DesktopConfig {
     fn default() -> Self {
         let server_url = "https://agentdesk.dolan.com.ar".to_string();
@@ -189,6 +223,7 @@ impl Default for DesktopConfig {
             last_local_device_id: None,
             ssh_open_mode: Default::default(),
             direct_ssh: Vec::new(),
+            direct_rdp: Vec::new(),
             beta_updates: false,
             auto_install_updates: true,
         }

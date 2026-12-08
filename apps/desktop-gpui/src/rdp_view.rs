@@ -1,0 +1,700 @@
+//! Pestaña de Escritorio remoto RDP integrada (conexiones «RDP directo», sin agente).
+//! La imagen y la entrada van por `rdp_engine` (IronRDP); el teclado se traduce con el
+//! mismo modelo que el visor de AgentDesk (`remote_keys`), así se comporta igual.
+
+use crate::rdp_engine::{self, RdpCmd, RdpEvent, RdpParams};
+use crate::remote_keys;
+use crate::theme::{Palette, DARK, LIGHT};
+use crate::ui::*;
+use agentdesk_protocol::InputEvent;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use ironrdp_input::{MouseButton as RdpButton, Operation, WheelRotations};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Lo que la pestaña le avisa a la ventana principal para guardar.
+pub enum RdpSave {
+    /// Usuario y contraseña que entraron bien con «Recordar».
+    Password { id: Uuid, user: String, password: String },
+    /// Huella del certificado de un equipo nuevo (se fija para la próxima).
+    Fingerprint { id: Uuid, fp: String },
+}
+
+/// Datos para abrir la pestaña.
+#[derive(Clone)]
+pub struct RdpLaunch {
+    pub entry_id: Uuid,
+    pub title: String,
+    pub host: String,
+    pub port: u16,
+    /// Como se guardó: `usuario`, `DOMINIO\usuario` o `usuario@dominio`.
+    pub user: String,
+    pub password: Option<String>,
+    pub known_fingerprint: Option<String>,
+    pub fullscreen: bool,
+    pub dark: bool,
+    pub save_tx: tokio::sync::mpsc::UnboundedSender<RdpSave>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Phase {
+    /// Faltan usuario o contraseña: formulario.
+    Login,
+    Connecting,
+    Live,
+    Ended(Option<String>),
+}
+
+pub struct RdpView {
+    launch: RdpLaunch,
+    phase: Phase,
+    cmd: Option<tokio::sync::mpsc::UnboundedSender<RdpCmd>>,
+    /// Sesión actual (las viejas que siguen mandando eventos se ignoran).
+    gen: u64,
+    frame: Option<Arc<RenderImage>>,
+    dims: (u16, u16),
+    focus: FocusHandle,
+    want_focus: bool,
+    kb: remote_keys::RemoteKeyboard,
+    viewport: Rc<Cell<Bounds<Pixels>>>,
+    last_move: Instant,
+    closed: bool,
+    user_in: Entity<InputState>,
+    pw_in: Entity<InputState>,
+    remember: bool,
+    /// Usuario y contraseña de esta conexión (para reconectar y para «Recordar»).
+    creds: Option<(String, String)>,
+    save_on_connect: bool,
+    went_fullscreen: bool,
+    login_error: Option<String>,
+}
+
+impl RdpView {
+    pub fn new(launch: RdpLaunch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let user = launch.user.clone();
+        let user_in = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Usuario, DOMINIO\\usuario o usuario@dominio");
+            if !user.is_empty() {
+                st = st.default_value(user.clone());
+            }
+            st
+        });
+        let pw_in = cx.new(|cx| InputState::new(window, cx).placeholder("Contraseña").masked(true));
+        let creds = match (&launch.password, user.is_empty()) {
+            (Some(pw), false) => Some((user.clone(), pw.clone())),
+            _ => None,
+        };
+        let mut this = Self {
+            phase: Phase::Login,
+            cmd: None,
+            gen: 0,
+            frame: None,
+            dims: (0, 0),
+            focus: cx.focus_handle(),
+            want_focus: true,
+            kb: remote_keys::RemoteKeyboard::new(cfg!(target_os = "macos")),
+            viewport: Rc::new(Cell::new(Bounds::default())),
+            last_move: Instant::now(),
+            closed: false,
+            user_in,
+            pw_in,
+            remember: true,
+            creds,
+            save_on_connect: false,
+            went_fullscreen: false,
+            login_error: None,
+            launch,
+        };
+        // Al perder el foco se suelta todo en el remoto (que no quede Alt o Ctrl apretado).
+        let focus = this.focus.clone();
+        cx.on_blur(&focus, window, |this, _, _| {
+            if this.phase == Phase::Live {
+                this.release_all();
+            }
+        })
+        .detach();
+        if this.creds.is_some() {
+            this.connect(window, cx);
+        }
+        this
+    }
+
+    pub fn label(&self) -> String {
+        format!("{} (RDP)", self.launch.title)
+    }
+    pub fn is_live(&self) -> bool {
+        self.phase == Phase::Live
+    }
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+    pub fn palette(&self) -> Palette {
+        if self.launch.dark { DARK } else { LIGHT }
+    }
+    pub fn entry_id(&self) -> Uuid {
+        self.launch.entry_id
+    }
+    pub fn finish(&mut self) {
+        if let Some(tx) = self.cmd.take() {
+            let _ = tx.send(RdpCmd::Close);
+        }
+        self.closed = true;
+    }
+
+    /// Tamaño del escritorio remoto: el del área visible de la pestaña (o la pantalla entera).
+    fn desired_size(&self, window: &Window, cx: &App) -> (u16, u16) {
+        let vb = self.viewport.get();
+        let (mut w, mut h) = if self.launch.fullscreen {
+            let s = window.display(cx).map(|d| d.bounds().size);
+            match s {
+                Some(s) => (f32::from(s.width), f32::from(s.height)),
+                None => (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)),
+            }
+        } else if vb.size.width > px(100.) {
+            (f32::from(vb.size.width), f32::from(vb.size.height))
+        } else {
+            let v = window.viewport_size();
+            (f32::from(v.width), f32::from(v.height) - 40.)
+        };
+        let scale = window.scale_factor().max(1.0);
+        w *= scale;
+        h *= scale;
+        let w = (w as u32).clamp(800, 3840) & !1;
+        let h = (h as u32).clamp(600, 2160) & !1;
+        (w as u16, h as u16)
+    }
+
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((user, password)) = self.creds.clone() else {
+            self.phase = Phase::Login;
+            cx.notify();
+            return;
+        };
+        if let Some(tx) = self.cmd.take() {
+            let _ = tx.send(RdpCmd::Close);
+        }
+        let (domain, plain_user) = match crate::rdp_addr::split_domain(&user) {
+            (Some(d), u) => (Some(d.to_string()), u.to_string()),
+            (None, u) => (None, u.to_string()),
+        };
+        let (width, height) = self.desired_size(window, cx);
+        let params = RdpParams {
+            host: self.launch.host.clone(),
+            port: self.launch.port,
+            user: plain_user,
+            domain,
+            password,
+            width,
+            height,
+            known_fingerprint: self.launch.known_fingerprint.clone(),
+            client_name: client_name(),
+        };
+        let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
+        self.cmd = Some(rdp_engine::spawn(params, etx));
+        self.gen += 1;
+        let gen = self.gen;
+        self.phase = Phase::Connecting;
+        self.kb = remote_keys::RemoteKeyboard::new(cfg!(target_os = "macos"));
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(ev) = erx.recv().await {
+                // Junta los cuadros que se acumularon: solo interesa el último.
+                let mut batch = vec![ev];
+                while let Ok(more) = erx.try_recv() {
+                    batch.push(more);
+                }
+                let alive = this
+                    .update_in(cx, |this, window, cx| {
+                        if this.gen != gen {
+                            return false;
+                        }
+                        for ev in batch {
+                            this.on_event(ev, window, cx);
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_event(&mut self, ev: RdpEvent, window: &mut Window, _cx: &mut Context<Self>) {
+        match ev {
+            RdpEvent::NewFingerprint(fp) => {
+                self.launch.known_fingerprint = Some(fp.clone());
+                let _ = self.launch.save_tx.send(RdpSave::Fingerprint { id: self.launch.entry_id, fp });
+            }
+            RdpEvent::Connected { width, height } => {
+                self.dims = (width, height);
+                self.phase = Phase::Live;
+                self.want_focus = true;
+                if self.save_on_connect {
+                    self.save_on_connect = false;
+                    if let Some((user, password)) = self.creds.clone() {
+                        let _ = self.launch.save_tx.send(RdpSave::Password { id: self.launch.entry_id, user, password });
+                    }
+                }
+                if self.launch.fullscreen && !self.went_fullscreen && !window.is_fullscreen() {
+                    self.went_fullscreen = true;
+                    window.toggle_fullscreen();
+                }
+            }
+            RdpEvent::Frame { width, height, bgra } => {
+                self.dims = (width, height);
+                if let Some(buf) = image::RgbaImage::from_raw(width as u32, height as u32, bgra) {
+                    let next = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                    if let Some(old) = self.frame.replace(next) {
+                        let _ = window.drop_image(old);
+                    }
+                }
+            }
+            RdpEvent::Closed(reason) => {
+                self.cmd = None;
+                self.phase = Phase::Ended(reason);
+            }
+        }
+    }
+
+    fn send_ops(&self, ops: Vec<Operation>) {
+        if ops.is_empty() || self.phase != Phase::Live {
+            return;
+        }
+        if let Some(tx) = &self.cmd {
+            let _ = tx.send(RdpCmd::Input(ops));
+        }
+    }
+
+    /// Eventos del modelo de teclado del visor → operaciones RDP.
+    fn send_keys(&self, events: Vec<InputEvent>) {
+        let mut ops = Vec::new();
+        for e in events {
+            match e {
+                InputEvent::Key { vk, pressed } => {
+                    if let Some(sc) = rdp_engine::vk_to_scancode(vk) {
+                        ops.push(if pressed { Operation::KeyPressed(sc) } else { Operation::KeyReleased(sc) });
+                    }
+                }
+                InputEvent::UnicodeChar { ch } => {
+                    if ch == '\n' || ch == '\r' {
+                        let sc = rdp_engine::vk_to_scancode(0x0D).expect("Enter");
+                        ops.push(Operation::KeyPressed(sc));
+                        ops.push(Operation::KeyReleased(sc));
+                    } else {
+                        ops.push(Operation::UnicodeKeyPressed(ch));
+                        ops.push(Operation::UnicodeKeyReleased(ch));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.send_ops(ops);
+    }
+
+    /// Posición de la ventana → coordenadas del escritorio remoto (la imagen va centrada y
+    /// escalada sin deformar).
+    fn remote_pos(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
+        let b = self.viewport.get();
+        let (fw, fh) = (self.dims.0.max(1) as f32, self.dims.1.max(1) as f32);
+        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+        if bw < 2. || bh < 2. {
+            return None;
+        }
+        let scale = (bw / fw).min(bh / fh);
+        let ox = f32::from(b.origin.x) + (bw - fw * scale) / 2.;
+        let oy = f32::from(b.origin.y) + (bh - fh * scale) / 2.;
+        let x = ((f32::from(pos.x) - ox) / scale).clamp(0., fw - 1.);
+        let y = ((f32::from(pos.y) - oy) / scale).clamp(0., fh - 1.);
+        Some((x as u16, y as u16))
+    }
+
+    fn mouse_move(&mut self, pos: Point<Pixels>, force: bool) {
+        if !force && self.last_move.elapsed() < Duration::from_millis(8) {
+            return;
+        }
+        if let Some((x, y)) = self.remote_pos(pos) {
+            self.last_move = Instant::now();
+            self.send_ops(vec![rdp_engine::mouse_move(x, y)]);
+        }
+    }
+
+    fn mouse_button(&mut self, pos: Point<Pixels>, button: MouseButton, pressed: bool) {
+        let b = match button {
+            MouseButton::Left => RdpButton::Left,
+            MouseButton::Right => RdpButton::Right,
+            MouseButton::Middle => RdpButton::Middle,
+            MouseButton::Navigate(NavigationDirection::Back) => RdpButton::X1,
+            MouseButton::Navigate(NavigationDirection::Forward) => RdpButton::X2,
+        };
+        let mut ops = Vec::new();
+        if let Some((x, y)) = self.remote_pos(pos) {
+            ops.push(rdp_engine::mouse_move(x, y));
+        }
+        ops.push(if pressed { Operation::MouseButtonPressed(b) } else { Operation::MouseButtonReleased(b) });
+        self.send_ops(ops);
+    }
+
+    fn submit_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let user = self.user_in.read(cx).value().trim().replace('/', "\\");
+        let pw = self.pw_in.read(cx).value().to_string();
+        if user.is_empty() || !crate::rdp_addr::valid_rdp_user(&user) {
+            self.login_error = Some("Escribí un usuario válido (usuario, DOMINIO\\usuario o usuario@dominio).".into());
+            cx.notify();
+            return;
+        }
+        if pw.is_empty() {
+            self.login_error = Some("Escribí la contraseña.".into());
+            cx.notify();
+            return;
+        }
+        self.login_error = None;
+        self.creds = Some((user, pw));
+        self.save_on_connect = self.remember;
+        self.connect(window, cx);
+    }
+
+    fn release_all(&mut self) {
+        let ev = self.kb.release_all();
+        self.send_keys(ev);
+        if let Some(tx) = &self.cmd {
+            let _ = tx.send(RdpCmd::ReleaseAll);
+        }
+    }
+
+    /// Ctrl+Alt+Supr dentro de la sesión remota.
+    fn send_cad(&mut self) {
+        let keys = [0x11u16, 0x12, 0x2E];
+        let mut ops = Vec::new();
+        for vk in keys {
+            if let Some(sc) = rdp_engine::vk_to_scancode(vk) {
+                ops.push(Operation::KeyPressed(sc));
+            }
+        }
+        for vk in keys.iter().rev() {
+            if let Some(sc) = rdp_engine::vk_to_scancode(*vk) {
+                ops.push(Operation::KeyReleased(sc));
+            }
+        }
+        self.send_ops(ops);
+    }
+
+    fn render_login(&mut self, p: Palette, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let remember = self.remember;
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x090B0E))
+            .child(
+                floating(p)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .w(px(380.))
+                    .p(px(20.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(crate::os_icons::os_logo("windows").size(px(20.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_base().font_semibold().child(self.launch.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(MONO)
+                                            .text_color(rgb(p.faint))
+                                            .child(crate::rdp_addr::address(&self.launch.host, self.launch.port)),
+                                    ),
+                            ),
+                    )
+                    .child(Input::new(&self.user_in).prefix(Icon::new(IconName::User).size(px(15.))))
+                    .child(Input::new(&self.pw_in).mask_toggle().prefix(Icon::new(IconName::Lock).size(px(15.))))
+                    .child(
+                        div()
+                            .id("rdp-remember")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(rgb(p.muted))
+                            .child(Icon::new(if remember { IconName::SquareCheck } else { IconName::Square }).size(px(14.)))
+                            .child("Recordar en esta PC (cifrada)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remember = !this.remember;
+                                cx.notify();
+                            })),
+                    )
+                    .when_some(error, |d, e| d.child(div().text_xs().text_color(rgb(p.warning)).child(e)))
+                    .child(
+                        div().flex().justify_end().child(
+                            primary_btn("rdp-login", Some(IconName::LogIn), "Conectar", p)
+                                .on_click(cx.listener(|this, _, window, cx| this.submit_login(window, cx))),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// Nombre de este equipo para el servidor RDP (máx. 15 caracteres, como NetBIOS).
+fn client_name() -> String {
+    let n = hostname_guess();
+    let n: String = n.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(15).collect();
+    if n.is_empty() { "AgentDesk".into() } else { n }
+}
+
+fn hostname_guess() -> String {
+    hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn mods_of(m: &Modifiers) -> remote_keys::Mods {
+    remote_keys::Mods { control: m.control, alt: m.alt, shift: m.shift, platform: m.platform }
+}
+
+impl EntityInputHandler for RdpView {
+    fn text_for_range(&mut self, _r: std::ops::Range<usize>, _a: &mut Option<std::ops::Range<usize>>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<String> {
+        None
+    }
+    fn selected_text_range(&mut self, _i: bool, _w: &mut Window, _cx: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+    fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _w: &mut Window, _cx: &mut Context<Self>) {}
+    fn replace_text_in_range(&mut self, _r: Option<std::ops::Range<usize>>, text: &str, _w: &mut Window, _cx: &mut Context<Self>) {
+        if text.is_empty() || self.phase != Phase::Live {
+            return;
+        }
+        let ev = self.kb.text(text);
+        self.send_keys(ev);
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _r: Option<std::ops::Range<usize>>,
+        _t: &str,
+        _s: Option<std::ops::Range<usize>>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+    fn bounds_for_range(&mut self, _r: std::ops::Range<usize>, b: Bounds<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        Some(b)
+    }
+    fn character_index_for_point(&mut self, _p: Point<Pixels>, _w: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for RdpView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        if self.want_focus && self.phase == Phase::Live {
+            self.want_focus = false;
+            window.focus(&self.focus, cx);
+        }
+        let live = self.phase == Phase::Live;
+        let status: Option<(IconName, String)> = match &self.phase {
+            Phase::Connecting => Some((IconName::LoaderCircle, format!("Conectando a {}…", self.launch.title))),
+            Phase::Ended(None) => Some((IconName::CircleCheck, "La sesión terminó.".into())),
+            Phase::Ended(Some(e)) => Some((IconName::TriangleAlert, e.clone())),
+            _ => None,
+        };
+
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(40.))
+            .px(px(12.))
+            .bg(rgb(0x0B0E14))
+            .border_b_1()
+            .border_color(rgb(0x1E2430))
+            .text_color(rgb(0xE9ECF2))
+            .child(crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
+            .child(div().text_sm().font_semibold().child(self.launch.title.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x8C95A8))
+                    .font_family(MONO)
+                    .child(crate::rdp_addr::address(&self.launch.host, self.launch.port)),
+            )
+            .when(live, |d| {
+                d.child(div().text_xs().text_color(rgb(0x8C95A8)).child(format!("{}×{}", self.dims.0, self.dims.1)))
+            })
+            .child(div().flex_1())
+            .when(live, |d| d.child(div().text_xs().text_color(rgb(0x8C95A8)).child("Ctrl+Alt+Fin = Ctrl+Alt+Supr")))
+            .when(live, |d| {
+                d.child(icon_btn_sm("rdp-cad", IconName::Keyboard, "Enviar Ctrl+Alt+Supr", false, p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.send_cad();
+                        window.focus(&this.focus, cx);
+                    },
+                )))
+            })
+            .child(
+                icon_btn_sm("rdp-fit", IconName::Scaling, "Reconectar con la resolución de esta ventana", false, p).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.connect(window, cx);
+                    }),
+                ),
+            )
+            .child(
+                icon_btn_sm("rdp-fs", IconName::Expand, "Pantalla completa", window.is_fullscreen(), p)
+                    .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
+            );
+
+        if self.phase == Phase::Login {
+            let err = self.login_error.clone();
+            let body = self.render_login(p, err, cx);
+            return div().flex().flex_col().size_full().bg(rgb(0x090B0E)).child(header).child(body);
+        }
+
+        let bounds_cell = self.viewport.clone();
+        let input_focus = self.focus.clone();
+        let input_entity = cx.entity();
+        let viewport = div()
+            .id("rdp-viewport")
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x090B0E))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| this.mouse_move(ev.position, false)))
+            .on_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.mouse_button(ev.position, ev.button, true);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, _| this.mouse_button(ev.position, ev.button, false)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, _| this.mouse_button(ev.position, ev.button, false)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, _| this.mouse_button(ev.position, ev.button, false)))
+            // Soltar fuera del área (arrastres que terminan afuera) también suelta en el remoto.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, _| this.mouse_button(ev.position, ev.button, false)))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, _| {
+                let (dx, dy) = match ev.delta {
+                    ScrollDelta::Lines(pt) => (pt.x * 120., pt.y * 120.),
+                    ScrollDelta::Pixels(pt) => (f32::from(pt.x) * 2., f32::from(pt.y) * 2.),
+                };
+                let mut ops = Vec::new();
+                if dy.abs() >= 1. {
+                    ops.push(Operation::WheelRotations(WheelRotations { is_vertical: true, rotation_units: dy.clamp(-720., 720.) as i16 }));
+                }
+                if dx.abs() >= 1. {
+                    ops.push(Operation::WheelRotations(WheelRotations { is_vertical: false, rotation_units: (-dx).clamp(-720., 720.) as i16 }));
+                }
+                this.send_ops(ops);
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if this.phase != Phase::Live {
+                    return;
+                }
+                let k = &ev.keystroke;
+                // Ctrl+Alt+Fin = Ctrl+Alt+Supr (como en Escritorio remoto).
+                if k.key == "end" && k.modifiers.control && k.modifiers.alt && !k.modifiers.platform {
+                    this.send_cad();
+                    cx.stop_propagation();
+                    return;
+                }
+                let (events, handled) = this.kb.key_down(&k.key, mods_of(&k.modifiers), k.key_char.as_deref(), ev.prefer_character_input);
+                this.send_keys(events);
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
+                if this.phase != Phase::Live {
+                    return;
+                }
+                let events = this.kb.key_up(&ev.keystroke.key);
+                this.send_keys(events);
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, _| {
+                if this.phase != Phase::Live || !this.focus.is_focused(window) {
+                    return;
+                }
+                let events = this.kb.modifiers_changed(mods_of(&ev.modifiers));
+                this.send_keys(events);
+            }))
+            .when_some(self.frame.clone(), |d, frame| d.child(img(ImageSource::Render(frame)).size_full().object_fit(ObjectFit::Contain)))
+            .child(
+                canvas(
+                    move |bounds, _, _| bounds_cell.set(bounds),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_entity.clone()), cx);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .when_some(status, |d, (icon, msg)| {
+                let ended = matches!(self.phase, Phase::Ended(_));
+                let auth_failed = matches!(&self.phase, Phase::Ended(Some(e)) if e.contains("contraseña"));
+                d.child(
+                    div().absolute().inset_0().flex().items_center().justify_center().bg(rgba(0x090B0ECC)).child(
+                        floating(p)
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(12.))
+                            .max_w(px(520.))
+                            .p(px(20.))
+                            .child(Icon::new(icon).size(px(22.)).text_color(rgb(if ended { p.warning } else { crate::direct_rdp::RDP_COLOR })))
+                            .child(div().text_sm().text_center().child(msg))
+                            .when(ended, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .when(auth_failed, |d| {
+                                            d.child(ghost_btn("rdp-relogin", Some(IconName::KeyRound), "Otra contraseña", p).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.creds = None;
+                                                    this.phase = Phase::Login;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        })
+                                        .child(primary_btn("rdp-reconnect", Some(IconName::RefreshCw), "Reconectar", p).on_click(
+                                            cx.listener(|this, _, window, cx| this.connect(window, cx)),
+                                        )),
+                                )
+                            }),
+                    ),
+                )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(0x090B0E))
+            .child(header)
+            .child(viewport)
+    }
+}
+

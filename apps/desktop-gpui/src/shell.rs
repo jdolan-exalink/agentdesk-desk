@@ -544,6 +544,12 @@ impl Client {
                                 this.open_direct_ssh_dialog(None, window, cx);
                             },
                         )))
+                        .child(item("plus-drdp", IconName::AppWindow, "Conexión RDP directa").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.plus_menu_open = false;
+                                this.open_direct_rdp_dialog(None, window, cx);
+                            },
+                        )))
                         .child(item("plus-contact", IconName::UserPlus, "Agregar contacto").on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.plus_menu_open = false;
@@ -1983,6 +1989,23 @@ impl Client {
             );
         }
         for r in self.direct_ssh_rows(0., p, cx) {
+            col = col.child(r);
+        }
+
+        // Conexiones RDP directas (Escritorio remoto de Windows sin agente).
+        col = col.child(sec(
+            "RDP directo",
+            Some(
+                icon_btn_sm("grp-drdp-add", IconName::Plus, "Nueva conexión RDP directa", false, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_direct_rdp_dialog(None, window, cx))),
+            ),
+        ));
+        if self.cfg.direct_rdp.is_empty() {
+            col = col.child(
+                div().px(px(10.)).py_1().text_xs().text_color(rgb(p.faint)).child("Windows sin agente: Escritorio remoto con usuario guardado."),
+            );
+        }
+        for r in self.direct_rdp_rows(0., p, cx) {
             col = col.child(r);
         }
 
@@ -3649,6 +3672,13 @@ impl Client {
                                 })),
                         )
                         .child(
+                            item("add-hub-rdp", IconName::AppWindow, crate::direct_rdp::RDP_COLOR, "RDP directo", "Escritorio remoto de Windows, sin agente")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_hub = None;
+                                    this.open_direct_rdp_dialog(None, window, cx);
+                                })),
+                        )
+                        .child(
                             item("add-hub-group", IconName::FolderPlus, 0xF5A524, "Grupo", "Carpeta para ordenar equipos")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.add_hub = None;
@@ -4263,6 +4293,61 @@ impl Client {
                     );
                 }
                 for r in self.direct_ssh_rows(52., p, cx) {
+                    tree = tree.child(r);
+                }
+            }
+        }
+
+        // Carpeta «RDP directo»: equipos Windows sin agente (Escritorio remoto a host:puerto).
+        {
+            let collapsed = self.cfg.tree_collapsed.iter().any(|k| k == "drdp");
+            tree = tree.child(
+                div()
+                    .id("tree-g-drdp")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(36.))
+                    .px(px(8.))
+                    .ml(px(18.))
+                    .mt(px(2.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.raised)))
+                    .child(
+                        Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                            .size(px(14.))
+                            .text_color(rgb(p.faint)),
+                    )
+                    .child(crate::os_icons::os_logo("windows").size(px(18.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
+                    .child(div().text_sm().font_semibold().child("RDP directo"))
+                    .child(div().flex_1())
+                    .child(
+                        icon_btn_sm("tree-drdp-add", IconName::Plus, "Nueva conexión RDP directa", false, p).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_direct_rdp_dialog(None, window, cx);
+                            },
+                        )),
+                    )
+                    .child(div().text_xs().text_color(rgb(p.faint)).child(self.cfg.direct_rdp.len().to_string()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == "drdp") {
+                            this.cfg.tree_collapsed.remove(i);
+                        } else {
+                            this.cfg.tree_collapsed.push("drdp".into());
+                        }
+                        let _ = this.cfg.save(&this.config_path);
+                        cx.notify();
+                    })),
+            );
+            if !collapsed {
+                if self.cfg.direct_rdp.is_empty() {
+                    tree = tree.child(
+                        div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child("Windows sin agente: + para agregar host y usuario"),
+                    );
+                }
+                for r in self.direct_rdp_rows(52., p, cx) {
                     tree = tree.child(r);
                 }
             }
