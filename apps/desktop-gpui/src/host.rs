@@ -1,6 +1,6 @@
 use agentdesk_capture::win::{
     clipboard_sequence_number, current_process_private_mb, enumerate_monitors,
-    inject_special_combo, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    inject_special_combo, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
     write_clipboard_text, WallpaperBlackoutGuard, WindowsCapturer,
 };
 use agentdesk_capture::{
@@ -828,6 +828,26 @@ struct PendingHostUpload {
     data: Vec<u8>,
 }
 
+/// Ctrl+Alt+Supr real. Windows solo acepta el generado por software si viene de un
+/// servicio: se le pide al servicio de AgentDesk (que corre en la sesión 0) y, si no está o
+/// es una versión vieja, se intenta acá (ayudante SYSTEM) y si no, Administrador de tareas.
+fn send_ctrl_alt_del() {
+    std::thread::spawn(|| {
+        #[cfg(windows)]
+        if crate::winsvc::service_installed() {
+            match crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::SecureAttention) {
+                Ok(st) if st.error.is_none() => return,
+                Ok(st) => agentdesk_protocol::telemetry::tlog(
+                    "host",
+                    format!("Ctrl+Alt+Supr por el servicio: {}", st.error.unwrap_or_default()),
+                ),
+                Err(e) => agentdesk_protocol::telemetry::tlog("host", format!("Ctrl+Alt+Supr por el servicio: {e}")),
+            }
+        }
+        inject_special_combo("Ctrl+Alt+Del");
+    });
+}
+
 pub(crate) async fn run_incoming_host_session(
     relay_url: String,
     allow_control: bool,
@@ -838,6 +858,8 @@ pub(crate) async fn run_incoming_host_session(
 ) -> anyhow::Result<()> {
     let t_sess = std::time::Instant::now();
     agentdesk_protocol::telemetry::tlog("host", "incoming session: connecting to relay");
+    // La distribución de teclado del técnico ("Layout:…") vuelve a la del usuario al terminar.
+    let _layout_guard = agentdesk_capture::KeyboardLayoutGuard;
     let mut tunnel = match RelayTunnel::connect(&relay_url, false).await {
         Ok(t) => t,
         Err(e) => {
@@ -912,6 +934,9 @@ pub(crate) async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Arrastrar del remoto al local: la consulta al Explorador corre aparte (puede lanzar un
+    // proceso con el usuario de la sesión) y la respuesta vuelve por acá.
+    let (drag_tx, mut drag_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     let mut pending_print_jobs: std::collections::VecDeque<(Uuid, Option<String>)> =
         std::collections::VecDeque::new();
     let mut uploads: HashMap<Uuid, PendingHostUpload> = HashMap::new();
@@ -999,13 +1024,17 @@ pub(crate) async fn run_incoming_host_session(
             }
             _ = clip_tick.tick() => {
                 let seq = clipboard_sequence_number();
-                if seq != last_clip_seq {
+                // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                if let Some(paths) = paths {
                     last_clip_seq = seq;
-                    let files = read_clipboard_files();
-                    if !files.is_empty() && fs.peer_ready && allow_control {
-                        // Copia en streaming con progreso en el visor, sin límite de 64 MB.
-                        fs.push(Uuid::new_v4(), files, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                    } else if !files.is_empty() {
+                    if !paths.is_empty() && fs.peer_ready && allow_control {
+                        // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                        fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                    } else if !paths.is_empty() {
+                        // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                        let files = agentdesk_capture::legacy_clipboard_files(&paths);
                         if let Ok(n) = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await {
                             if n > 0 {
                                 let _ = host_ev_tx.send(HostEvent::IncomingToast(format!("Archivo(s) copiados al portapapeles remoto ({n})")));
@@ -1135,6 +1164,9 @@ pub(crate) async fn run_incoming_host_session(
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
+            Some(paths) = drag_rx.recv() => {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::DragSelection { paths })).await;
+            }
             incoming = tunnel.recv_packet() => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
@@ -1231,7 +1263,11 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SpecialKey { combo })) => {
                         if allow_control && !control_paused {
-                            inject_special_combo(&combo);
+                            if combo == "Ctrl+Alt+Del" {
+                                send_ctrl_alt_del();
+                            } else {
+                                inject_special_combo(&combo);
+                            }
                         }
                     }
                     Ok(DataPacket::Control(ControlMessage::RequestHardwareResources)) => {
@@ -1285,6 +1321,22 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == "fs2" => {
                         fs.accept_hello();
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::DRAG_OUT_ACTION => {
+                        if allow_control && !control_paused {
+                            // El técnico sacó del visor un arrastre empezado acá: se cancela el
+                            // arrastre local (Esc con el botón todavía apretado) y se le contesta
+                            // qué se estaba arrastrando, para copiarlo donde lo suelte.
+                            for pressed in [true, false] {
+                                let _ = injector.inject(&agentdesk_protocol::InputEvent::Key { vk: 0x1B, pressed });
+                            }
+                            let tx = drag_tx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let _ = tx.send(dragged_selection());
+                            });
+                        } else {
+                            let _ = drag_tx.send(Vec::new());
+                        }
                     }
                     Ok(DataPacket::Control(m)) if agentdesk_transport::fs::FsEngine::is_fs_message(&m) => {
                         fs.handle(m);
@@ -1668,5 +1720,17 @@ mod consent_tests {
             assert!(pending_consent().is_none());
             assert!(!answer_consent(Uuid::from_u128(3), true), "un pedido vencido no se puede aceptar");
         });
+    }
+}
+
+/// Rutas de lo que se está arrastrando en este equipo (arrastrar del remoto al local).
+fn dragged_selection() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        crate::winsvc::drag_probe::dragged_selection()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }

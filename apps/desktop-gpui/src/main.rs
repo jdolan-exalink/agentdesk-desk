@@ -31,6 +31,7 @@ mod owner_claim;
 mod peer_trust;
 mod quick_menu;
 mod keyboard_grab;
+mod local_layout;
 mod remote_keys;
 mod reports_ui;
 mod rmm_views;
@@ -7937,6 +7938,10 @@ fn main() {
         }
         if args.iter().any(|a| a == "--session-helper") {
             winsvc::session_ui::run();
+            return;
+        }
+        if args.iter().any(|a| a == "--drag-probe") {
+            winsvc::drag_probe::run_cli();
             return;
         }
         if args.iter().any(|a| a == "--install") {

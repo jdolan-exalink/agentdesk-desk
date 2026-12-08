@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 #[cfg(windows)]
+pub mod drag_probe;
+#[cfg(windows)]
 pub mod helper;
 #[cfg(windows)]
 pub mod install;
@@ -140,6 +142,9 @@ pub enum PipeRequest {
     Update,
     /// La persona frente al equipo aceptó o rechazó el pedido de conexión `pending_consent`.
     Consent { session_id: Uuid, accept: bool },
+    /// Ctrl+Alt+Supr real para la sesión en curso (lo genera el servicio: Windows no lo
+    /// acepta de otros procesos).
+    SecureAttention,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

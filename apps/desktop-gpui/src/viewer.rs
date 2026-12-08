@@ -4,7 +4,7 @@ use crate::remote_keys;
 use agentdesk_transport::fs::{FsEngine, FsEvent, FsRole};
 use crate::theme::{render_hardware_resources, Palette, DARK, LIGHT};
 use agentdesk_capture::win::{
-    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    clipboard_sequence_number, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
     write_clipboard_text,
 };
 use agentdesk_capture::{
@@ -85,6 +85,27 @@ pub struct ViewerLaunch {
     pub initial_panel: Option<String>,
     pub on_ended: Sender<ViewerEndedNotice>,
     pub client: Option<WeakEntity<crate::Client>>,
+}
+
+/// Arrastre empezado en el equipo remoto que salió de la ventana del visor (Windows).
+#[derive(Debug)]
+enum DragOut {
+    /// El puntero salió del visor con el botón apretado: preguntarle al host qué arrastra.
+    Left,
+    /// Se soltó afuera; la carpeta local bajo el puntero (Explorador o escritorio), si hay.
+    Dropped(Option<PathBuf>),
+}
+
+/// Qué hacer con un arrastre remoto soltado: carpeta destino (si se copia) y aviso.
+fn drag_out_outcome(paths: &[String], dest: &Option<PathBuf>) -> (Option<PathBuf>, String) {
+    match dest {
+        None => (None, "Para copiar archivos del remoto, soltalos sobre una carpeta del Explorador o el escritorio".into()),
+        Some(_) if paths.is_empty() => (
+            None,
+            "No se pudo saber qué archivos se arrastraban: arrastrá desde el Explorador de Windows o usá copiar y pegar".into(),
+        ),
+        Some(d) => (Some(d.clone()), format!("Copiando {} elemento(s) del remoto a {}", paths.len(), d.display())),
+    }
 }
 
 enum TunnelEvent {
@@ -180,6 +201,10 @@ pub struct RemoteSession {
     kb: remote_keys::RemoteKeyboard,
     /// El visor tiene el teclado (ventana activa, foco en la pantalla remota y control).
     kb_active: bool,
+    /// Distribución de teclado ya informada al remoto y cuándo se miró por última vez.
+    layout_sent: Option<String>,
+    layout_checked: Instant,
+    layout_sent_at: Instant,
     server_url: String,
     auth_token: Option<String>,
     device_id: Option<Uuid>,
@@ -195,6 +220,11 @@ pub struct RemoteSession {
     out_tx: tokio_mpsc::UnboundedSender<DataPacket>,
     file_tx: tokio_mpsc::UnboundedSender<(Vec<PathBuf>, FileDropTarget)>,
     fs_cmd_tx: tokio_mpsc::UnboundedSender<FsCmd>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    drag_tx: tokio_mpsc::UnboundedSender<DragOut>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Hay un hilo mirando si el arrastre sale del visor.
+    drag_watch: Arc<std::sync::atomic::AtomicBool>,
     /// None = esperando saludo del host; Some(true) = explorador v2 disponible.
     fs_ready: Option<bool>,
     fs_book: TransferBook,
@@ -320,6 +350,7 @@ impl RemoteSession {
         let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<DataPacket>();
         let (file_tx, mut file_rx) = tokio_mpsc::unbounded_channel::<(Vec<PathBuf>, FileDropTarget)>();
         let (fs_cmd_tx, mut fs_cmd_rx) = tokio_mpsc::unbounded_channel::<FsCmd>();
+        let (drag_tx, mut drag_rx) = tokio_mpsc::unbounded_channel::<DragOut>();
         let file_tx_legacy = file_tx.clone();
         let (ev_tx, ev_rx) = mpsc::channel::<TunnelEvent>();
         let ws_url = launch.ws_url.clone();
@@ -565,6 +596,10 @@ impl RemoteSession {
                     delay_secs: None,
                 }))
                 .await;
+            // Arrastrar del remoto al local: respuesta del host y dónde se soltó.
+            let mut drag_active = false;
+            let mut drag_paths: Option<Vec<String>> = None;
+            let mut drag_drop: Option<(Option<PathBuf>, Instant)> = None;
             let mut tick_n = 0u32;
             let mut last_vf_seq = 0u64;
             let mut last_kf_req = Instant::now() - Duration::from_secs(2);
@@ -604,13 +639,25 @@ impl RemoteSession {
                         }
                     }
                     _ = clip_tick.tick() => {
+                        // Host viejo o no Windows: nunca contesta qué se arrastraba.
+                        if drag_active && drag_paths.is_none() && drag_drop.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
+                            drag_active = false;
+                            let _ = ev_tx.send(TunnelEvent::FileAck(
+                                "El equipo remoto no permite arrastrar archivos hacia afuera (requiere AgentDesk 0.3.10 en Windows): usá copiar y pegar".into(),
+                            ));
+                        }
                         let seq = clipboard_sequence_number();
-                        if seq != last_clip_seq {
+                        // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                        // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                        let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                        if let Some(paths) = paths {
                             last_clip_seq = seq;
-                            let files = read_clipboard_files();
-                            if !files.is_empty() && fs.peer_ready {
-                                fs.push(Uuid::new_v4(), files, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                            } else if !files.is_empty() {
+                            if !paths.is_empty() && fs.peer_ready {
+                                // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                                fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                            } else if !paths.is_empty() {
+                                // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                                let files = agentdesk_capture::legacy_clipboard_files(&paths);
                                 if let Ok(n) = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await {
                                     if n > 0 {
                                         let _ = ev_tx.send(TunnelEvent::Clipboard(format!("{n} archivo(s) listos para pegar")));
@@ -622,6 +669,36 @@ impl RemoteSession {
                                     let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::ClipboardText { text: txt })).await;
                                 }
                             }
+                        }
+                    }
+                    Some(cmd) = drag_rx.recv() => {
+                        match cmd {
+                            DragOut::Left => {
+                                drag_active = true;
+                                drag_paths = None;
+                                drag_drop = None;
+                                let _ = tunnel
+                                    .send_packet(&DataPacket::Control(ControlMessage::SessionAction {
+                                        action: agentdesk_protocol::DRAG_OUT_ACTION.into(),
+                                        target_user: None,
+                                        delay_secs: None,
+                                    }))
+                                    .await;
+                                let _ = ev_tx.send(TunnelEvent::FileAck("Soltá sobre una carpeta o el escritorio para copiar ahí".into()));
+                            }
+                            DragOut::Dropped(dest) => {
+                                if drag_active {
+                                    drag_drop = Some((dest, Instant::now()));
+                                }
+                            }
+                        }
+                        if let (true, Some(paths), Some((dest, _))) = (drag_active, &drag_paths, &drag_drop) {
+                            let (to, msg) = drag_out_outcome(paths, dest);
+                            if let Some(to) = to {
+                                fs.pull(Uuid::new_v4(), paths.clone(), to, agentdesk_protocol::FsConflict::KeepBoth);
+                            }
+                            let _ = ev_tx.send(TunnelEvent::FileAck(msg));
+                            drag_active = false;
                         }
                     }
                     Some(cmd) = fs_cmd_rx.recv() => {
@@ -802,6 +879,20 @@ impl RemoteSession {
                             Ok(DataPacket::Control(ControlMessage::MonitorList { monitors, active_index })) => {
                                 let _ = ev_tx.send(TunnelEvent::Monitors { monitors, active_index });
                             }
+                            Ok(DataPacket::Control(ControlMessage::DragSelection { paths })) => {
+                                if drag_active {
+                                    if let Some((dest, _)) = &drag_drop {
+                                        let (to, msg) = drag_out_outcome(&paths, dest);
+                                        if let Some(to) = to {
+                                            fs.pull(Uuid::new_v4(), paths, to, agentdesk_protocol::FsConflict::KeepBoth);
+                                        }
+                                        let _ = ev_tx.send(TunnelEvent::FileAck(msg));
+                                        drag_active = false;
+                                    } else {
+                                        drag_paths = Some(paths);
+                                    }
+                                }
+                            }
                             Ok(DataPacket::Control(ControlMessage::ClipboardText { text })) => {
                                 write_clipboard_text(&text);
                                 last_clip_text = text.clone();
@@ -932,6 +1023,9 @@ impl RemoteSession {
                 kb
             },
             kb_active: false,
+            layout_sent: None,
+            layout_checked: Instant::now(),
+            layout_sent_at: Instant::now(),
             server_url: launch.server_url,
             auth_token: launch.auth_token,
             device_id: launch.device_id,
@@ -946,6 +1040,8 @@ impl RemoteSession {
             out_tx,
             file_tx,
             fs_cmd_tx,
+            drag_tx,
+            drag_watch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fs_ready: None,
             fs_book: TransferBook::default(),
             files_win: None,
@@ -1668,6 +1764,23 @@ impl RemoteSession {
         )
     }
 
+    /// Mira (en un hilo) si un arrastre empezado en el remoto sale de la ventana del visor, y
+    /// dónde se suelta. Solo Windows: el visor no recibe el soltar fuera de su ventana.
+    fn start_drag_watch(&self) {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            if self.drag_watch.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (running, tx, out) = (self.drag_watch.clone(), self.drag_tx.clone(), self.out_tx.clone());
+            std::thread::spawn(move || {
+                drag_watch_loop(&tx, &out);
+                running.store(false, Ordering::Release);
+            });
+        }
+    }
+
     fn send_dropped_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let valid: Vec<PathBuf> = paths
             .iter()
@@ -1874,8 +1987,25 @@ impl RemoteSession {
             && window.is_window_active()
             && self.focus_handle.is_focused(window);
         if self.kb_active && !active {
+            self.layout_sent = None;
             let events = self.kb.release_all();
             self.send_inputs(events);
+        }
+        if active && (self.layout_sent.is_none() || self.layout_checked.elapsed() >= Duration::from_secs(2)) {
+            // El remoto usa la misma distribución de teclado que el técnico (y vuelve a la suya
+            // al terminar la sesión).
+            self.layout_checked = Instant::now();
+            if let Some(klid) = crate::local_layout::current_klid() {
+                // También se repite cada tanto por si la sesión se reconectó (el host la
+                // restaura al cortar y no hace nada si ya está puesta).
+                if self.layout_sent.as_deref() != Some(klid.as_str())
+                    || self.layout_sent_at.elapsed() >= Duration::from_secs(30)
+                {
+                    self.send_control(ControlMessage::SpecialKey { combo: format!("Layout:{klid}") });
+                    self.layout_sent = Some(klid);
+                    self.layout_sent_at = Instant::now();
+                }
+            }
         }
         if active != self.kb_active {
             self.kb_active = active;
@@ -2126,6 +2256,7 @@ impl Render for RemoteSession {
                                             pressed: true,
                                         },
                                     ));
+                                    this.start_drag_watch();
                                 }),
                             )
                             .on_mouse_up(
@@ -2200,6 +2331,13 @@ impl Render for RemoteSession {
                                     return;
                                 }
                                 let k = &ev.keystroke;
+                                // Ctrl+Alt+Fin = Ctrl+Alt+Supr en el remoto (como en Escritorio
+                                // remoto): el Ctrl+Alt+Supr de este teclado no sale de esta PC.
+                                if k.key == "end" && k.modifiers.control && k.modifiers.alt && !k.modifiers.platform {
+                                    this.send_control(ControlMessage::SpecialKey { combo: "Ctrl+Alt+Del".into() });
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 let (events, handled) = this.kb.key_down(
                                     &k.key,
                                     mods_of(&k.modifiers),
@@ -4303,4 +4441,49 @@ fn flash_window(_window: &mut Window) {
     let _ = std::process::Command::new("notify-send")
         .args(["AgentDesk", "Nuevo mensaje en la sesión remota"])
         .spawn();
+}
+
+#[cfg(windows)]
+fn drag_watch_loop(tx: &tokio_mpsc::UnboundedSender<DragOut>, out: &tokio_mpsc::UnboundedSender<DataPacket>) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, WindowFromPoint, SM_SWAPBUTTON,
+    };
+    let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    let me = std::process::id();
+    let started = Instant::now();
+    let mut left = false;
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        let down = unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            continue;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(WindowFromPoint(pt), Some(&mut pid));
+        }
+        let inside = pid == me;
+        if !down {
+            if !inside {
+                // Soltado fuera del visor: su on_mouse_up no se entera y el botón quedaría
+                // apretado en el remoto.
+                let _ = out.send(DataPacket::Input(InputEvent::MouseButton { button: MouseBtn::Left, pressed: false }));
+            }
+            if left {
+                let _ = tx.send(DragOut::Dropped(agentdesk_capture::shell_drag::folder_at_point(pt.x, pt.y)));
+            }
+            return;
+        }
+        // Afuera con el botón apretado: arrastre hacia el equipo local.
+        if !inside && !left && started.elapsed() > Duration::from_millis(150) {
+            left = true;
+            let _ = tx.send(DragOut::Left);
+        }
+        if started.elapsed() > Duration::from_secs(600) {
+            return;
+        }
+    }
 }

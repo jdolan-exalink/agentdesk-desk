@@ -39,6 +39,10 @@ pub enum AudioCodec {
 /// ignora acciones desconocidas).
 pub const AUDIO_OPUS_ACTION: &str = "audio-opus";
 
+/// Visor → host: el técnico sacó del visor un arrastre empezado en el equipo remoto. El host
+/// cancela el arrastre allá y contesta `ControlMessage::DragSelection` con lo arrastrado.
+pub const DRAG_OUT_ACTION: &str = "drag-out";
+
 // Grabación consentida (todas viajan como `SessionAction`, que un par viejo ignora):
 /// Visor → host: el técnico quiere grabar. El host le pregunta a la persona frente al equipo.
 pub const RECORD_REQUEST_ACTION: &str = "record-request";
@@ -343,6 +347,12 @@ pub enum ControlMessage {
         conflict: FsConflict,
         total_bytes: u64,
         total_files: u32,
+    },
+    /// Host → visor, respuesta a `SessionAction { action: DRAG_OUT_ACTION }`: lo que se estaba
+    /// arrastrando en el equipo remoto (rutas remotas; vacío si no se pudo saber). Solo se
+    /// manda a un visor que preguntó, así un par viejo nunca la recibe.
+    DragSelection {
+        paths: Vec<String>,
     },
 }
 

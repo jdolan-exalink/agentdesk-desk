@@ -230,6 +230,10 @@ async fn handle_request(
             message: Some("Descargá o aplicá actualizaciones desde la app AgentDesk".into()),
             ..snapshot()
         },
+        PipeRequest::SecureAttention => PipeStatus {
+            error: Some("Ctrl+Alt+Supr solo existe en Windows".into()),
+            ..snapshot()
+        },
     }
 }
 

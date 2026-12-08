@@ -594,18 +594,25 @@ pub fn clipboard_sequence_number() -> u32 {
 }
 
 pub fn read_clipboard_files() -> Vec<PathBuf> {
+    crate::legacy_clipboard_files(&try_read_clipboard_paths().unwrap_or_default())
+}
+
+/// Archivos y carpetas copiados, sin tope de tamaño.
+pub fn try_read_clipboard_paths() -> Option<Vec<PathBuf>> {
     let ptr = unsafe { ad_mac_clipboard_read_files() };
     if ptr.is_null() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let joined = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
     unsafe { ad_mac_free_str(ptr) };
-    joined
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect()
+    Some(
+        joined
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect(),
+    )
 }
 
 pub fn write_clipboard_files(paths: &[PathBuf]) -> bool {
