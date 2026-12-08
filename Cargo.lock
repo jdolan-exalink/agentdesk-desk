@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-agent"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-protocol",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-bench"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-protocol",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-capture"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-opus",
  "agentdesk-protocol",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-desktop"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-desktop-gpui"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -397,6 +397,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "russh",
+ "russh-sftp",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -410,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-host"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -438,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-identity"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -457,14 +458,14 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-opus"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "agentdesk-protocol"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "bincode",
  "chrono",
@@ -476,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-quicksupport"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -507,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-rmm"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-protocol",
  "anyhow",
@@ -523,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-transport"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-protocol",
@@ -2217,6 +2218,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3510,6 +3525,18 @@ dependencies = [
  "bitflags 1.3.2",
  "ignore",
  "walkdir",
+]
+
+[[package]]
+name = "gloo-timers"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4460540da666acdb5722b2a62ac47d18f627fcfc0c728d04dc7226b3f6d40a7"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -8444,6 +8471,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "russh-sftp"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b8067d56cde438de09db20be974be92118b85d671c7f50ea3b37cf9011760f0"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytes",
+ "dashmap",
+ "gloo-timers",
+ "jiff",
+ "log",
+ "serde",
+ "serde_bytes",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "russh-util"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9976,6 +10023,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

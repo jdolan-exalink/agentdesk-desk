@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.13 — 2026-12-08
+
+- Con AgentDesk instalado como servicio, copiar archivos o carpetas en el equipo remoto y pegarlos en el tuyo ahora funciona.
+- Arrastrar archivos desde el escritorio o el Explorador remoto y soltarlos en una carpeta o en tu escritorio ahora funciona con el servicio.
+- Al conectar a Windows, siempre podés elegir la consola o una sesión abierta. Si Ctrl+Alt+Supr no llega, el registro dice por qué.
+
 ## 0.3.12 — 2026-12-08
 
 - Las notificaciones muestran el nombre con que tenés agendado el equipo y su ID, en vez del nombre de host que reporta el equipo. Lo mismo en Informes.
