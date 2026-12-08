@@ -20,6 +20,17 @@ pub use stream::{
     spawn_capture_worker, AbrController, HostStreamEncoder, StreamConfig, ViewerFrameCanvas,
 };
 pub use whiteboard::WhiteboardOverlay;
+
+/// Mientras vive, la sesión puede cambiar la distribución de teclado del equipo a la del
+/// técnico ("Layout:XXXXXXXX"); al soltarse (fin de la sesión) vuelve la del usuario.
+pub struct KeyboardLayoutGuard;
+
+impl Drop for KeyboardLayoutGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        win::restore_keyboard_layout();
+    }
+}
 pub use remote_pointer::RemotePointer;
 
 use agentdesk_protocol::FrameEncoding;
@@ -1246,13 +1257,31 @@ pub mod win {
     fn send_sas() -> bool {
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        if !is_running_as_system() {
+            return false;
+        }
+        ensure_software_sas_policy();
+        unsafe {
+            let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
+                return false;
+            };
+            let Some(f) = GetProcAddress(lib, s!("SendSAS")) else {
+                return false;
+            };
+            let send: extern "system" fn(i32) = std::mem::transmute(f);
+            send(0);
+            true
+        }
+    }
+
+    /// Habilita la directiva SoftwareSASGeneration para los servicios (si no lo estaba), sin
+    /// la cual Windows ignora el Ctrl+Alt+Supr generado por software. Necesita SYSTEM.
+    pub fn ensure_software_sas_policy() {
+        use windows::core::w;
         use windows::Win32::System::Registry::{
             RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
             HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
         };
-        if !is_running_as_system() {
-            return false;
-        }
         unsafe {
             let mut key = HKEY::default();
             if RegCreateKeyExW(
@@ -1292,15 +1321,71 @@ pub mod win {
                 }
                 let _ = RegCloseKey(key);
             }
-            let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
+        }
+    }
+
+    /// Distribución de teclado que tenía el usuario antes de que la sesión pusiera la del
+    /// técnico (HKL), para devolverla al terminar.
+    static ORIGINAL_LAYOUT: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+
+    fn post_layout(hkl: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, PostMessageW, HWND_BROADCAST, WM_INPUTLANGCHANGEREQUEST,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !fg.0.is_null() {
+                let _ = PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl));
+            }
+            // Las demás ventanas abiertas también (con "un idioma por app" activado).
+            let _ = PostMessageW(HWND_BROADCAST, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl));
+        }
+    }
+
+    /// Pone en el equipo la distribución de teclado del técnico (`klid`, p. ej. "0000080A" =
+    /// Español Latinoamérica) mientras dure la sesión. La primera vez recuerda la que había.
+    pub fn set_keyboard_layout(klid: &str) -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyboardLayout, LoadKeyboardLayoutW, KLF_ACTIVATE, KLF_SUBSTITUTE_OK,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        if klid.len() != 8 || !klid.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+        follow_input_desktop_for_injection();
+        unsafe {
+            let fg = GetForegroundWindow();
+            let tid = GetWindowThreadProcessId(fg, None);
+            let current = GetKeyboardLayout(tid).0 as isize;
+            let wide: Vec<u16> = klid.encode_utf16().chain([0]).collect();
+            let Ok(hkl) = LoadKeyboardLayoutW(PCWSTR(wide.as_ptr()), windows::Win32::UI::Input::KeyboardAndMouse::ACTIVATE_KEYBOARD_LAYOUT_FLAGS(KLF_ACTIVATE.0 | KLF_SUBSTITUTE_OK.0)) else {
+                crate::hostdiag::log(&format!("keyboard layout {klid} could not be loaded"));
                 return false;
             };
-            let Some(f) = GetProcAddress(lib, s!("SendSAS")) else {
-                return false;
-            };
-            let send: extern "system" fn(i32) = std::mem::transmute(f);
-            send(0);
+            let hkl = hkl.0 as isize;
+            {
+                let mut orig = ORIGINAL_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+                if orig.is_none() && current != 0 && current != hkl {
+                    *orig = Some(current);
+                }
+            }
+            if current != hkl {
+                post_layout(hkl);
+                crate::hostdiag::log(&format!("keyboard layout set to {klid} (was {current:#x})"));
+            }
             true
+        }
+    }
+
+    /// Devuelve la distribución de teclado que el usuario tenía antes de la sesión.
+    pub fn restore_keyboard_layout() {
+        let prev = ORIGINAL_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(hkl) = prev {
+            follow_input_desktop_for_injection();
+            post_layout(hkl);
+            crate::hostdiag::log(&format!("keyboard layout restored to {hkl:#x}"));
         }
     }
 
@@ -1342,6 +1427,9 @@ pub mod win {
         };
         match combo {
             "Ctrl+Alt+Del" if send_sas() => {}
+            c if c.starts_with("Layout:") => {
+                set_keyboard_layout(&c["Layout:".len()..]);
+            }
             "Lock" => unsafe {
                 follow_input_desktop_for_injection();
                 let _ = LockWorkStation();

@@ -1003,6 +1003,8 @@ async fn run_host_session(
 ) -> anyhow::Result<()> {
     let t_sess = std::time::Instant::now();
     agentdesk_protocol::telemetry::tlog("host", "incoming session: connecting to relay");
+    // La distribución de teclado del técnico ("Layout:…") vuelve a la del usuario al terminar.
+    let _layout_guard = agentdesk_capture::KeyboardLayoutGuard;
     let mut tunnel = match RelayTunnel::connect(&relay_url, false).await {
         Ok(t) => t,
         Err(e) => {

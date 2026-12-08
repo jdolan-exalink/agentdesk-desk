@@ -180,6 +180,10 @@ pub struct RemoteSession {
     kb: remote_keys::RemoteKeyboard,
     /// El visor tiene el teclado (ventana activa, foco en la pantalla remota y control).
     kb_active: bool,
+    /// Distribución de teclado ya informada al remoto y cuándo se miró por última vez.
+    layout_sent: Option<String>,
+    layout_checked: Instant,
+    layout_sent_at: Instant,
     server_url: String,
     auth_token: Option<String>,
     device_id: Option<Uuid>,
@@ -932,6 +936,9 @@ impl RemoteSession {
                 kb
             },
             kb_active: false,
+            layout_sent: None,
+            layout_checked: Instant::now(),
+            layout_sent_at: Instant::now(),
             server_url: launch.server_url,
             auth_token: launch.auth_token,
             device_id: launch.device_id,
@@ -1874,8 +1881,25 @@ impl RemoteSession {
             && window.is_window_active()
             && self.focus_handle.is_focused(window);
         if self.kb_active && !active {
+            self.layout_sent = None;
             let events = self.kb.release_all();
             self.send_inputs(events);
+        }
+        if active && (self.layout_sent.is_none() || self.layout_checked.elapsed() >= Duration::from_secs(2)) {
+            // El remoto usa la misma distribución de teclado que el técnico (y vuelve a la suya
+            // al terminar la sesión).
+            self.layout_checked = Instant::now();
+            if let Some(klid) = crate::local_layout::current_klid() {
+                // También se repite cada tanto por si la sesión se reconectó (el host la
+                // restaura al cortar y no hace nada si ya está puesta).
+                if self.layout_sent.as_deref() != Some(klid.as_str())
+                    || self.layout_sent_at.elapsed() >= Duration::from_secs(30)
+                {
+                    self.send_control(ControlMessage::SpecialKey { combo: format!("Layout:{klid}") });
+                    self.layout_sent = Some(klid);
+                    self.layout_sent_at = Instant::now();
+                }
+            }
         }
         if active != self.kb_active {
             self.kb_active = active;
@@ -2200,6 +2224,13 @@ impl Render for RemoteSession {
                                     return;
                                 }
                                 let k = &ev.keystroke;
+                                // Ctrl+Alt+Fin = Ctrl+Alt+Supr en el remoto (como en Escritorio
+                                // remoto): el Ctrl+Alt+Supr de este teclado no sale de esta PC.
+                                if k.key == "end" && k.modifiers.control && k.modifiers.alt && !k.modifiers.platform {
+                                    this.send_control(ControlMessage::SpecialKey { combo: "Ctrl+Alt+Del".into() });
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 let (events, handled) = this.kb.key_down(
                                     &k.key,
                                     mods_of(&k.modifiers),

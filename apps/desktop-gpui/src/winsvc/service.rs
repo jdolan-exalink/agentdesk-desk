@@ -292,6 +292,19 @@ async fn handle_request(
                 ..snapshot()
             }
         }
+        PipeRequest::SecureAttention => {
+            // Solo con una sesión remota en curso (la pide el ayudante de esa sesión).
+            if !with_state(|st| st.in_session) {
+                return PipeStatus { error: Some("No hay una sesión remota en curso".into()), ..snapshot() };
+            }
+            let _ = tokio::task::spawn_blocking(|| {
+                agentdesk_capture::win::ensure_software_sas_policy();
+                agentdesk_capture::win::send_secure_attention(false);
+            })
+            .await;
+            svc_log("Ctrl+Alt+Supr enviado por el servicio");
+            PipeStatus { message: Some("ok".into()), ..snapshot() }
+        }
         PipeRequest::Rotate => {
             let Some((did, tok)) = reg else {
                 return PipeStatus { error: Some("El equipo todavía no está registrado".into()), ..snapshot() };

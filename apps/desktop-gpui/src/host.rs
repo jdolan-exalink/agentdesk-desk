@@ -828,6 +828,26 @@ struct PendingHostUpload {
     data: Vec<u8>,
 }
 
+/// Ctrl+Alt+Supr real. Windows solo acepta el generado por software si viene de un
+/// servicio: se le pide al servicio de AgentDesk (que corre en la sesión 0) y, si no está o
+/// es una versión vieja, se intenta acá (ayudante SYSTEM) y si no, Administrador de tareas.
+fn send_ctrl_alt_del() {
+    std::thread::spawn(|| {
+        #[cfg(windows)]
+        if crate::winsvc::service_installed() {
+            match crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::SecureAttention) {
+                Ok(st) if st.error.is_none() => return,
+                Ok(st) => agentdesk_protocol::telemetry::tlog(
+                    "host",
+                    format!("Ctrl+Alt+Supr por el servicio: {}", st.error.unwrap_or_default()),
+                ),
+                Err(e) => agentdesk_protocol::telemetry::tlog("host", format!("Ctrl+Alt+Supr por el servicio: {e}")),
+            }
+        }
+        inject_special_combo("Ctrl+Alt+Del");
+    });
+}
+
 pub(crate) async fn run_incoming_host_session(
     relay_url: String,
     allow_control: bool,
@@ -838,6 +858,8 @@ pub(crate) async fn run_incoming_host_session(
 ) -> anyhow::Result<()> {
     let t_sess = std::time::Instant::now();
     agentdesk_protocol::telemetry::tlog("host", "incoming session: connecting to relay");
+    // La distribución de teclado del técnico ("Layout:…") vuelve a la del usuario al terminar.
+    let _layout_guard = agentdesk_capture::KeyboardLayoutGuard;
     let mut tunnel = match RelayTunnel::connect(&relay_url, false).await {
         Ok(t) => t,
         Err(e) => {
@@ -1231,7 +1253,11 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SpecialKey { combo })) => {
                         if allow_control && !control_paused {
-                            inject_special_combo(&combo);
+                            if combo == "Ctrl+Alt+Del" {
+                                send_ctrl_alt_del();
+                            } else {
+                                inject_special_combo(&combo);
+                            }
                         }
                     }
                     Ok(DataPacket::Control(ControlMessage::RequestHardwareResources)) => {
