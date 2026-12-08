@@ -1,5 +1,6 @@
 use crate::file_browser::{progress_bar, FileBrowser, FsCmd, TransferBook, TransferState};
 use crate::host::{now_ms, runtime};
+use crate::remote_keys;
 use agentdesk_transport::fs::{FsEngine, FsEvent, FsRole};
 use crate::theme::{render_hardware_resources, Palette, DARK, LIGHT};
 use agentdesk_capture::win::{
@@ -174,6 +175,8 @@ pub struct RemoteSession {
     label: SharedString,
     os_name: String,
     allow_control: bool,
+    /// Toque de Win/Cmd solo (abre Inicio en el remoto).
+    super_tap: remote_keys::SuperTap,
     server_url: String,
     auth_token: Option<String>,
     device_id: Option<Uuid>,
@@ -920,6 +923,7 @@ impl RemoteSession {
             label: launch.label.into(),
             os_name: launch.os_name,
             allow_control: launch.allow_control,
+            super_tap: remote_keys::SuperTap::default(),
             server_url: launch.server_url,
             auth_token: launch.auth_token,
             device_id: launch.device_id,
@@ -1837,52 +1841,6 @@ impl RemoteSession {
     }
 }
 
-fn map_gpui_key_to_vk(key: &str) -> Option<u16> {
-    match key.to_ascii_lowercase().as_str() {
-        "enter" => Some(0x0D),
-        "tab" => Some(0x09),
-        "backspace" => Some(0x08),
-        "escape" => Some(0x1B),
-        "space" => Some(0x20),
-        "delete" => Some(0x2E),
-        "insert" => Some(0x2D),
-        "home" => Some(0x24),
-        "end" => Some(0x23),
-        "pageup" => Some(0x21),
-        "pagedown" => Some(0x22),
-        "left" => Some(0x25),
-        "up" => Some(0x26),
-        "right" => Some(0x27),
-        "down" => Some(0x28),
-        "shift" => Some(0x10),
-        "control" => Some(0x11),
-        "alt" => Some(0x12),
-        "f1" => Some(0x70),
-        "f2" => Some(0x71),
-        "f3" => Some(0x72),
-        "f4" => Some(0x73),
-        "f5" => Some(0x74),
-        "f6" => Some(0x75),
-        "f7" => Some(0x76),
-        "f8" => Some(0x77),
-        "f9" => Some(0x78),
-        "f10" => Some(0x79),
-        "f11" => Some(0x7A),
-        "f12" => Some(0x7B),
-        s if s.len() == 1 => {
-            let b = s.as_bytes()[0];
-            if b.is_ascii_lowercase() {
-                Some((b - b'a' + 0x41) as u16)
-            } else if b.is_ascii_digit() {
-                Some(b as u16)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
 impl Render for RemoteSession {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
@@ -2075,65 +2033,56 @@ impl Render for RemoteSession {
                                     ));
                                 }
                             }))
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| {
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                // Shortcuts (Ctrl+C, Ctrl+V, Alt+F4, Win+E...): GPUI does not send
-                                // key-down for the modifiers themselves and letters were never sent
-                                // as key-down, so the remote only got "C up". Replay the whole
-                                // chord as virtual keys instead of typing a character.
-                                let m = &ev.keystroke.modifiers;
-                                if m.control || m.alt || m.platform {
-                                    if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                        if !matches!(vk, 0x10 | 0x11 | 0x12) {
-                                            let mut mods: Vec<u16> = Vec::new();
-                                            if m.control { mods.push(0x11); }
-                                            if m.alt { mods.push(0x12); }
-                                            if m.shift { mods.push(0x10); }
-                                            if m.platform { mods.push(0x5B); }
-                                            let key = |vk: u16, pressed: bool| DataPacket::Input(InputEvent::Key { vk, pressed });
-                                            for &k in &mods {
-                                                let _ = this.out_tx.send(key(k, true));
-                                            }
-                                            let _ = this.out_tx.send(key(vk, true));
-                                            let _ = this.out_tx.send(key(vk, false));
-                                            for &k in mods.iter().rev() {
-                                                let _ = this.out_tx.send(key(k, false));
-                                            }
-                                            return;
-                                        }
-                                    }
+                                this.super_tap.interrupt();
+                                let k = &ev.keystroke;
+                                let m = &k.modifiers;
+                                let mods = remote_keys::Mods {
+                                    control: m.control,
+                                    alt: m.alt,
+                                    shift: m.shift,
+                                    platform: m.platform,
+                                };
+                                let events = remote_keys::key_down_events(
+                                    &k.key,
+                                    mods,
+                                    k.key_char.as_deref(),
+                                    ev.prefer_character_input,
+                                );
+                                if events.is_empty() {
+                                    return;
                                 }
-                                if !ev.is_held {
-                                    if let Some(kc) = &ev.keystroke.key_char {
-                                        for ch in kc.chars() {
-                                            if !ch.is_control() {
-                                                let _ = this.out_tx.send(DataPacket::Input(
-                                                    InputEvent::UnicodeChar { ch },
-                                                ));
-                                            }
-                                        }
-                                    }
+                                for e in events {
+                                    let _ = this.out_tx.send(DataPacket::Input(e));
                                 }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    if vk < 0x30 {
-                                        let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                            vk,
-                                            pressed: true,
-                                        }));
-                                    }
-                                }
+                                // La tecla fue al remoto: que no la use también esta ventana
+                                // (F10 abría el menú del sistema, Alt+F4 cerraba el visor...).
+                                cx.stop_propagation();
                             }))
                             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                        vk,
-                                        pressed: false,
-                                    }));
+                                for e in remote_keys::key_up_events(&ev.keystroke.key) {
+                                    let _ = this.out_tx.send(DataPacket::Input(e));
+                                }
+                            }))
+                            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, _| {
+                                if !this.allow_control {
+                                    return;
+                                }
+                                let m = &ev.modifiers;
+                                let events = this.super_tap.modifiers_changed(remote_keys::Mods {
+                                    control: m.control,
+                                    alt: m.alt,
+                                    shift: m.shift,
+                                    platform: m.platform,
+                                });
+                                for e in events {
+                                    let _ = this.out_tx.send(DataPacket::Input(e));
                                 }
                             }))
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
