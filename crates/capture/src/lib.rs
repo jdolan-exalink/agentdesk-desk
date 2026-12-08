@@ -1297,7 +1297,9 @@ pub mod win {
 
     /// Habilita la directiva SoftwareSASGeneration para los servicios (si no lo estaba), sin
     /// la cual Windows ignora el Ctrl+Alt+Supr generado por software. Necesita SYSTEM.
-    pub fn ensure_software_sas_policy() {
+    /// Devuelve el valor que queda en el registro (None si no se pudo leer). Una GPO de dominio
+    /// puede volver a ponerlo en 0, y entonces Windows ignora SendSAS sin avisar.
+    pub fn ensure_software_sas_policy() -> Option<u32> {
         use windows::core::w;
         use windows::Win32::System::Registry::{
             RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -1330,18 +1332,25 @@ pub mod win {
                 )
                 .is_ok();
                 // 1 = servicios, 3 = servicios y apps de accesibilidad.
+                let mut result = have.then_some(cur);
                 if !have || (cur & 1) == 0 {
                     let v: u32 = cur | 1;
-                    let _ = RegSetValueExW(
+                    if RegSetValueExW(
                         key,
                         w!("SoftwareSASGeneration"),
                         0,
                         REG_DWORD,
                         Some(&v.to_le_bytes()),
-                    );
+                    )
+                    .is_ok()
+                    {
+                        result = Some(v);
+                    }
                 }
                 let _ = RegCloseKey(key);
+                return result;
             }
+            None
         }
     }
 
