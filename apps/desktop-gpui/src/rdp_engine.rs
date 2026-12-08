@@ -38,6 +38,11 @@ pub struct RdpParams {
     /// Huella SHA-256 del certificado ya aceptado para este equipo (si hay).
     pub known_fingerprint: Option<String>,
     pub client_name: String,
+    /// Portapapeles compartido (texto, imágenes y, en Windows, archivos).
+    pub clipboard: bool,
+    /// Carpeta local que se ve en el remoto como una unidad más (\\tsclient\<nombre>).
+    pub shared_folder: Option<std::path::PathBuf>,
+    pub share_name: String,
 }
 
 /// Lo que el motor le cuenta a la interfaz.
@@ -47,6 +52,8 @@ pub enum RdpEvent {
     Connected { width: u16, height: u16 },
     /// Cuadro completo en BGRA.
     Frame { width: u16, height: u16, bgra: Vec<u8> },
+    /// Aviso que no corta la sesión (p. ej. la carpeta compartida no está disponible).
+    Notice(String),
     /// Terminó la sesión: `None` si la cerró el técnico o el equipo de forma normal.
     Closed(Option<String>),
 }
@@ -56,6 +63,8 @@ pub enum RdpCmd {
     Input(Vec<Operation>),
     /// Suelta todo lo apretado (la ventana perdió el foco).
     ReleaseAll,
+    /// Mensaje del portapapeles del sistema para el canal CLIPRDR.
+    Clipboard(ironrdp_cliprdr::backend::ClipboardMessage),
     Close,
 }
 
@@ -67,9 +76,10 @@ impl<T: AsyncRead + AsyncWrite> AsyncReadWrite for T {}
 /// motor de IronRDP no es `Send`). Devuelve el canal de órdenes.
 pub fn spawn(params: RdpParams, events: mpsc::UnboundedSender<RdpEvent>) -> mpsc::UnboundedSender<RdpCmd> {
     let (tx, rx) = mpsc::unbounded_channel();
+    let self_tx = tx.clone();
     let _ = std::thread::Builder::new().name("agentdesk-rdp".into()).spawn(move || {
         let res = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(run(params, events.clone(), rx)),
+            Ok(rt) => rt.block_on(run(params, events.clone(), rx, self_tx)),
             Err(e) => Err(format!("No se pudo iniciar el motor RDP: {e}")),
         };
         let _ = events.send(RdpEvent::Closed(res.err()));
@@ -136,7 +146,17 @@ fn build_config(p: &RdpParams) -> connector::Config {
     }
 }
 
-async fn connect(p: &RdpParams, events: &mpsc::UnboundedSender<RdpEvent>) -> Result<(ConnectionResult, TokioFramed<ErasedStream>), String> {
+/// Canales virtuales que se agregan a la conexión.
+struct Channels {
+    cliprdr: Option<Box<dyn ironrdp_cliprdr::backend::CliprdrBackendFactory + Send>>,
+    rdpdr: Option<ironrdp_rdpdr::Rdpdr>,
+}
+
+async fn connect(
+    p: &RdpParams,
+    events: &mpsc::UnboundedSender<RdpEvent>,
+    channels: Channels,
+) -> Result<(ConnectionResult, TokioFramed<ErasedStream>), String> {
     let addr = if p.host.contains(':') && !p.host.starts_with('[') { format!("[{}]:{}", p.host, p.port) } else { format!("{}:{}", p.host, p.port) };
     let stream = tokio::time::timeout(Duration::from_secs(15), TcpStream::connect(&addr))
         .await
@@ -150,6 +170,12 @@ async fn connect(p: &RdpParams, events: &mpsc::UnboundedSender<RdpEvent>) -> Res
     let mut framed = TokioFramed::new(stream);
     let config = build_config(p);
     let mut connector = connector::ClientConnector::new(config, client_addr);
+    if let Some(rdpdr) = channels.rdpdr {
+        connector = connector.with_static_channel(rdpdr);
+    }
+    if let Some(factory) = channels.cliprdr {
+        connector.attach_static_channel(ironrdp_cliprdr::Cliprdr::new(factory.build_cliprdr_backend()));
+    }
     let should_upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector).await.map_err(|e| explain(&e.to_string()))?;
     let (initial, leftover) = framed.into_inner();
     let (tls, cert) = ironrdp_tls::upgrade(initial, &p.host).await.map_err(|e| format!("Falló el cifrado TLS: {e}"))?;
@@ -203,8 +229,30 @@ fn to_bgra(image: &DecodedImage) -> Vec<u8> {
     out
 }
 
-async fn run(p: RdpParams, events: mpsc::UnboundedSender<RdpEvent>, mut cmds: mpsc::UnboundedReceiver<RdpCmd>) -> Result<(), String> {
-    let (result, framed) = connect(&p, &events).await?;
+async fn run(
+    p: RdpParams,
+    events: mpsc::UnboundedSender<RdpEvent>,
+    mut cmds: mpsc::UnboundedReceiver<RdpCmd>,
+    self_tx: mpsc::UnboundedSender<RdpCmd>,
+) -> Result<(), String> {
+    // El portapapeles del sistema vive lo que dura la sesión (`_clip`).
+    let (cliprdr, _clip) = if p.clipboard {
+        crate::rdp_channels::start_clipboard(crate::rdp_channels::Proxy(self_tx))
+    } else {
+        drop(self_tx);
+        (None, crate::rdp_channels::ClipboardGuard::none())
+    };
+    let rdpdr = match &p.shared_folder {
+        Some(dir) => match crate::rdp_channels::shared_drive(dir, &p.share_name, &p.client_name) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                let _ = events.send(RdpEvent::Notice(e));
+                None
+            }
+        },
+        None => None,
+    };
+    let (result, framed) = connect(&p, &events, Channels { cliprdr, rdpdr }).await?;
     let (mut reader, mut writer) = ironrdp_tokio::split_tokio_framed(framed);
     let mut size = result.desktop_size;
     let mut image = DecodedImage::new(PixelFormat::RgbA32, size.width, size.height);
@@ -227,6 +275,7 @@ async fn run(p: RdpParams, events: mpsc::UnboundedSender<RdpEvent>, mut cmds: mp
     const FRAME_EVERY: Duration = Duration::from_millis(33);
     let mut tick = tokio::time::interval(FRAME_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_clip_sweep = Instant::now();
 
     loop {
         let outputs: Vec<ActiveStageOutput> = tokio::select! {
@@ -255,6 +304,7 @@ async fn run(p: RdpParams, events: mpsc::UnboundedSender<RdpEvent>, mut cmds: mp
                             stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?
                         }
                     }
+                    Some(RdpCmd::Clipboard(msg)) => clipboard_out(&mut stage, msg)?,
                     Some(RdpCmd::ReleaseAll) => {
                         let evs = input.release_all();
                         if evs.is_empty() { Vec::new() } else {
@@ -263,7 +313,14 @@ async fn run(p: RdpParams, events: mpsc::UnboundedSender<RdpEvent>, mut cmds: mp
                     }
                 }
             }
-            _ = tick.tick() => Vec::new(),
+            _ = tick.tick() => {
+                let mut outs = channel_housekeeping(&mut stage, last_clip_sweep.elapsed() >= Duration::from_secs(5))?;
+                if last_clip_sweep.elapsed() >= Duration::from_secs(5) {
+                    last_clip_sweep = Instant::now();
+                }
+                outs.retain(|o| !matches!(o, ActiveStageOutput::ResponseFrame(f) if f.is_empty()));
+                outs
+            }
         };
 
         for out in outputs {
@@ -332,6 +389,58 @@ async fn run(p: RdpParams, events: mpsc::UnboundedSender<RdpEvent>, mut cmds: mp
             }
         }
     }
+}
+
+/// Manda al remoto lo que pide el portapapeles local.
+fn clipboard_out(stage: &mut ActiveStage, msg: ironrdp_cliprdr::backend::ClipboardMessage) -> Result<Vec<ActiveStageOutput>, String> {
+    use ironrdp_cliprdr::backend::ClipboardMessage as M;
+    let Some(c) = stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() else {
+        return Ok(Vec::new());
+    };
+    let err = |e: ironrdp_pdu::PduError| format!("Error del portapapeles: {e}");
+    let msgs = match msg {
+        M::SendInitiateCopy(formats) => c.initiate_copy(&formats).map_err(err)?,
+        M::SendInitiateFileCopy(files) => c.initiate_file_copy(files).map_err(err)?,
+        M::SendFormatData(r) => c.submit_format_data(r).map_err(err)?,
+        M::SendInitiatePaste(f) => c.initiate_paste(f).map_err(err)?,
+        M::SendFileContentsRequest(r) => c.request_file_contents(r).map_err(err)?,
+        M::SendFileContentsResponse(r) => c.submit_file_contents(r).map_err(err)?,
+        M::Error(e) => {
+            eprintln!("[rdp] portapapeles: {e}");
+            return Ok(Vec::new());
+        }
+    };
+    let frame = stage.process_svc_processor_messages(msgs).map_err(|e| format!("Error del portapapeles: {e}"))?;
+    Ok(if frame.is_empty() { Vec::new() } else { vec![ActiveStageOutput::ResponseFrame(frame)] })
+}
+
+/// Respuestas diferidas de la carpeta compartida y vencimiento de bloqueos del portapapeles.
+fn channel_housekeeping(stage: &mut ActiveStage, sweep_clipboard: bool) -> Result<Vec<ActiveStageOutput>, String> {
+    let mut out = Vec::new();
+    if let Some(r) = stage.get_svc_processor_mut::<ironrdp_rdpdr::Rdpdr>() {
+        match r.poll_deferred_messages() {
+            Ok(msgs) if !msgs.is_empty() => {
+                let frame = stage
+                    .process_svc_processor_messages(ironrdp_svc::SvcProcessorMessages::<ironrdp_rdpdr::Rdpdr>::new(msgs))
+                    .map_err(|e| format!("Error de la carpeta compartida: {e}"))?;
+                out.push(ActiveStageOutput::ResponseFrame(frame));
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[rdp] carpeta compartida: {e}"),
+        }
+    }
+    if sweep_clipboard {
+        if let Some(c) = stage.get_svc_processor_mut::<ironrdp_cliprdr::CliprdrClient>() {
+            match c.drive_timeouts() {
+                Ok(msgs) => {
+                    let frame = stage.process_svc_processor_messages(msgs).map_err(|e| format!("Error del portapapeles: {e}"))?;
+                    out.push(ActiveStageOutput::ResponseFrame(frame));
+                }
+                Err(e) => eprintln!("[rdp] portapapeles: {e}"),
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Mouse en coordenadas del escritorio remoto.

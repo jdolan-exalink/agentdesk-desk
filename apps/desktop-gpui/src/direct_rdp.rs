@@ -49,6 +49,17 @@ impl Client {
         self.drdp_pw_in = mk(window, cx, ph, String::new(), true);
         self.drdp_status.clear();
         self.drdp_fullscreen = e.as_ref().is_some_and(|e| e.fullscreen);
+        self.drdp_clipboard = e.as_ref().is_none_or(|e| e.clipboard);
+        self.drdp_share = e.as_ref().is_none_or(|e| e.share_folder);
+        let folder = e.as_ref().and_then(|e| e.shared_folder.clone()).unwrap_or_default();
+        let ph = crate::rdp_channels::shared_folder_path(None).display().to_string();
+        self.drdp_folder_in = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder(SharedString::from(ph));
+            if !folder.is_empty() {
+                st = st.default_value(folder);
+            }
+            st
+        });
         self.direct_rdp_edit = Some(id);
         self.drdp_host_in.update(cx, |st, cx| st.focus(window, cx));
         cx.notify();
@@ -102,6 +113,9 @@ impl Client {
             user,
             fullscreen: self.drdp_fullscreen,
             cert_fingerprint: old_fp,
+            clipboard: self.drdp_clipboard,
+            share_folder: self.drdp_share,
+            shared_folder: Some(self.drdp_folder_in.read(cx).value().trim().to_string()).filter(|s| !s.is_empty()),
         };
         if let Some(e) = self.cfg.direct_rdp.iter_mut().find(|e| e.id == id) {
             *e = entry.clone();
@@ -145,6 +159,8 @@ impl Client {
             password,
             known_fingerprint: e.cert_fingerprint.clone(),
             fullscreen: e.fullscreen,
+            clipboard: e.clipboard,
+            shared_folder: e.share_folder.then(|| crate::rdp_channels::shared_folder_path(e.shared_folder.as_deref())),
             dark: self.dark,
             save_tx: self.direct_rdp_save_tx.clone(),
         };
@@ -311,6 +327,22 @@ impl Client {
                 this.drdp_fullscreen = !this.drdp_fullscreen;
                 cx.notify();
             })))
+            .child(
+                chip("drdp-clip", IconName::ClipboardCopy, "Portapapeles compartido", self.drdp_clipboard)
+                    .tooltip(tip("Copiar y pegar entre esta PC y el equipo: texto, imágenes y archivos (en Mac, solo texto)."))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.drdp_clipboard = !this.drdp_clipboard;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                chip("drdp-share", IconName::FolderOpen, "Compartir carpeta", self.drdp_share)
+                    .tooltip(tip("La carpeta de abajo se ve en el equipo remoto como la unidad «AgentDesk» (\\\\tsclient\\AgentDesk), para llevar y traer archivos."))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.drdp_share = !this.drdp_share;
+                        cx.notify();
+                    })),
+            )
             .when_some(id.zip(fp), |d, (id, fp)| {
                 d.child(
                     chip("drdp-fp", IconName::ShieldCheck, "Olvidar certificado", false)
@@ -324,7 +356,7 @@ impl Client {
                         })),
                 )
             });
-        let client_hint = "Se abre en una pestaña de AgentDesk, con la resolución de la ventana. Ctrl+Alt+Fin envía Ctrl+Alt+Supr.";
+        let client_hint = "Se abre en una pestaña de AgentDesk, con la resolución de la ventana. Ctrl+Alt+Fin envía Ctrl+Alt+Supr. La carpeta compartida vacía usa Descargas\\AgentDesk.";
         let footer = div()
             .flex()
             .items_center()
@@ -385,6 +417,9 @@ impl Client {
                             "Sin contraseña (o sin usuario), los pide el Escritorio remoto al conectar."
                         }))
                         .child(options)
+                        .when(self.drdp_share, |d| {
+                            d.child(Input::new(&self.drdp_folder_in).prefix(Icon::new(IconName::Folder).size(px(15.))))
+                        })
                         .child(div().text_xs().text_color(rgb(p.faint)).child(client_hint))
                         .when(!self.drdp_status.is_empty(), |d| {
                             d.child(div().text_xs().text_color(rgb(p.warning)).child(self.drdp_status.clone()))
