@@ -1,8 +1,9 @@
 # Compila los exes de Windows del cliente desde el código público.
 # SignPath Foundation firma solo binarios compilados por CI desde el repo
 # público: este workflow sube los exes como artefacto, que es lo que SignPath
-# toma para firmar. Cuando SignPath apruebe el proyecto, se agrega el paso de
-# firma (signpath/github-action-submit-signing-request) con sus secrets.
+# toma para firmar. En tags v*, si existe el secret SIGNPATH_API_TOKEN (y la
+# variable SIGNPATH_ORGANIZATION_ID), manda los exes a firmar y sube la copia
+# firmada como artefacto aparte.
 name: build-windows
 
 on:
@@ -18,6 +19,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -50,7 +53,30 @@ jobs:
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: agentdesk-windows-x64
           path: dist/*.exe
+          if-no-files-found: error
+
+      # Firma con SignPath (solo en tags v*, y solo cuando los secrets existen).
+      # Cada pedido de firma lo aprueba Juan a mano en SignPath.
+      - name: Firmar con SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: agentdesk
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 86400
+          output-artifact-directory: signed
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_SIGNPATH == 'true'
+        with:
+          name: agentdesk-windows-x64-signed
+          path: signed/*.exe
           if-no-files-found: error
