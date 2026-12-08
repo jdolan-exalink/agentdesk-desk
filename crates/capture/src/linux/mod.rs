@@ -138,6 +138,18 @@ pub fn cursor_is_at(target: (i32, i32)) -> bool {
     }
 }
 
+/// Bloquea la sesión gráfica (systemd-logind; si no, el protector de pantalla).
+pub(crate) fn lock_session() {
+    let ok = std::process::Command::new("loginctl")
+        .arg("lock-sessions")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = std::process::Command::new("xdg-screensaver").arg("lock").status();
+    }
+}
+
 pub fn inject_special_combo(combo: &str) {
     if is_wayland() && wayland_portal::inject_special_combo(combo) {
         return;

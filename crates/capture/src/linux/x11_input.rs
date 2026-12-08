@@ -250,6 +250,9 @@ pub fn inject_special_combo(combo: &str) {
             key(0x12, false);
             key(0x11, false);
         }
+        "Lock" => {
+            super::lock_session();
+        }
         "Ctrl+Shift+Esc" => {
             key(0x11, true);
             key(0x10, true);
