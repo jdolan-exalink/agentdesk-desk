@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.15 — 2026-12-08
+
+- Nuevo: RDP directo. Agregá equipos Windows sin agente con host, usuario y contraseña (desde el + o "Agregar"), igual que el SSH directo. La contraseña queda cifrada en tu PC.
+- La sesión RDP se abre en una pestaña de AgentDesk, con mouse y teclado (acentos incluidos). Ctrl+Alt+Fin envía Ctrl+Alt+Supr y un botón reconecta con la resolución de la ventana.
+- La primera vez que te conectás se guarda el certificado del equipo. Si cambia, AgentDesk no se conecta y te avisa; desde la ficha podés olvidarlo.
+- Esta primera versión todavía no comparte portapapeles, audio ni unidades.
+
 ## 0.3.14 — 2026-12-08
 
 - Ahora podés subir y bajar archivos con los servidores Linux desde el explorador de archivos, igual que con los otros equipos. Usá el botón Archivos del servidor o el de la terminal SSH. También funciona con los equipos SSH directo y no vuelve a pedir la contraseña.
