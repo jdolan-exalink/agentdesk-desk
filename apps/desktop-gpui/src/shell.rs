@@ -3898,6 +3898,13 @@ impl Client {
             (Some(g), devs)
         }));
 
+        // Columnas según el ancho medido (menos el panel de detalle, que flota a la derecha):
+        // Nombre · ID · Estado, y la versión solo si sobra lugar.
+        let drawer_open = self.page == Page::Devices
+            && self.selected_device_id.is_some_and(|sid| self.devices.iter().any(|d| d.id == sid));
+        let reserve = if drawer_open { DRAWER_RESERVE } else { 0. };
+        let cols = TreeCols::for_width(self.dev_tree_w.get(), reserve);
+
         let local_unsaved = self.local_unsaved();
         let mut local_row = local_unsaved.then(|| self.render_local_unsaved_row(62., p, cx));
         for (g, mut devs) in sections {
@@ -4069,7 +4076,48 @@ impl Client {
                 let is_local = self.is_local_device(&d);
                 let (state_col, state_txt) = self.device_state(&d, p);
                 let drag = DevDrag { device_id: did, label: label.clone(), online, p };
-                let version = self.render_device_version(&d, "dt", p, cx);
+                let version = cols.version.then(|| self.render_device_version(&d, "dt", p, cx));
+                let id_cell = tree_id_cell(did, &d.public_code, !cols.id_below, rowg.clone(), p, cx);
+                // Nombre (+ «este equipo» e inactividad cuando no hay columna de estado).
+                let name_line = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().text_sm().truncate().text_color(rgb(if online { p.text } else { p.muted })).child(label))
+                    .when(is_local, |d| d.child(local_badge(p)))
+                    .when(!cols.status && !cols.id_below && state_col == p.warning, |d| {
+                        d.child(div().flex_none().text_xs().text_color(rgb(p.warning)).child(state_txt.clone()))
+                    });
+                let (name_col, id_col) = if cols.id_below {
+                    // Angosto: el ID (y la inactividad) en una segunda línea.
+                    let second = div().flex().items_center().gap(px(6.)).child(id_cell).when(state_col == p.warning, |d| {
+                        d.child(div().text_xs().truncate().text_color(rgb(p.warning)).child(state_txt.clone()))
+                    });
+                    (div().flex().flex_col().flex_1().min_w_0().child(name_line).child(second), None)
+                } else {
+                    (div().flex().flex_none().w(px(cols.name_w)).min_w_0().child(name_line), Some(id_cell))
+                };
+                let status_cell = cols.status.then(|| {
+                    let (fg, bg) = if state_col == p.success {
+                        (p.badge_ok_fg, p.badge_ok_bg)
+                    } else if state_col == p.warning {
+                        (p.warning, p.warn_soft)
+                    } else {
+                        (p.badge_off_fg, p.badge_off_bg)
+                    };
+                    let txt = if online { state_txt.clone() } else { fmt_seen(&d) };
+                    div()
+                        .id(SharedString::from(format!("tree-pill-{did}")))
+                        .flex()
+                        .w(px(TREE_STATUS_W))
+                        .flex_none()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(status_pill(txt, fg, bg))
+                        .tooltip(tip(state_txt.clone()))
+                });
                 tree = tree.child(
                     div()
                         .id(SharedString::from(format!("tree-d-{did}")))
@@ -4077,9 +4125,9 @@ impl Client {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .h(px(36.))
+                        .h(px(if cols.id_below { 46. } else { 36. }))
                         .pl(px(62.))
-                        .pr(px(8.))
+                        .pr(px(8. + reserve))
                         .rounded(px(8.))
                         .cursor_pointer()
                         .when(is_sel, |s| s.bg(rgb(p.active)))
@@ -4095,20 +4143,11 @@ impl Client {
                                 .size(px(16.))
                                 .text_color(rgb(hex_color(&d.accent_color).unwrap_or(p.muted))),
                         )
-                        .child(div().text_sm().truncate().text_color(rgb(if online { p.text } else { p.muted })).child(label))
-                        .when(is_local, |d| d.child(local_badge(p)))
-                        .when(state_col == p.warning, |d| {
-                            d.child(div().text_xs().text_color(rgb(p.warning)).child(state_txt.clone()))
-                        })
-                        .child(div().flex_1())
-                        .child(version)
-                        .child(
-                            div()
-                                .font_family(MONO)
-                                .text_xs()
-                                .text_color(rgb(p.faint))
-                                .child(group_id(&d.public_code)),
-                        )
+                        .child(name_col)
+                        .children(id_col)
+                        .children(status_cell)
+                        .when(!cols.id_below, |r| r.child(div().flex_1()))
+                        .children(version)
                         .child(
                             div()
                                 .flex()
@@ -4227,18 +4266,60 @@ impl Client {
             }
         }
 
+        // Mide el ancho real del árbol; si cambió, se vuelve a dibujar con las columnas que entren.
+        let wcell = self.dev_tree_w.clone();
+        let probe = canvas(
+            move |b, window, _| {
+                let w = f32::from(b.size.width);
+                if (w - wcell.get()).abs() > 1. {
+                    wcell.set(w);
+                    window.on_next_frame(|w, _| w.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        let head = |t: &'static str, w: f32| {
+            div().w(px(w)).flex_none().text_xs().font_medium().text_color(rgb(p.faint)).child(t)
+        };
+        let header = (!cols.id_below).then(|| {
+            div()
+                .px(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .pl(px(62.))
+                        .pr(px(8. + reserve))
+                        .pb(px(4.))
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .child(div().w(px(7.)).flex_none())
+                        .child(div().w(px(16.)).flex_none())
+                        .child(head("NOMBRE", cols.name_w))
+                        .child(head("ID", TREE_ID_W))
+                        .when(cols.status, |d| d.child(head("ESTADO", TREE_STATUS_W))),
+                )
+        });
+
         let mut out = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
+            .child(probe)
             .child(toolbar);
         if !self.active_tunnels.is_empty() {
             out = out.child(self.render_active_tunnels_bar(p, cx));
         }
         out
             .child(div().px(px(20.)).pb_2().child(Input::new(&self.tree_filter_in)))
+            .children(header)
             .child(tree)
     }
 
@@ -4349,6 +4430,121 @@ impl Render for DevDrag {
 }
 
 /// Botón «+» destacado de las barras de la libreta.
+/// Ancho que tapa el panel de detalle flotante (350 px + 10 de margen) sobre las filas.
+const DRAWER_RESERVE: f32 = 360.;
+const TREE_ID_W: f32 = 118.;
+const TREE_STATUS_W: f32 = 120.;
+const TREE_VER_W: f32 = 64.;
+
+/// Qué columnas del árbol de la agenda entran en el ancho disponible. El ID va pegado al
+/// nombre (nunca a la derecha, donde lo tapan el panel y los menús); lo que sobra se
+/// esconde en este orden: versión, estado y, por último, el ID baja debajo del nombre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TreeCols {
+    name_w: f32,
+    status: bool,
+    version: bool,
+    id_below: bool,
+}
+
+impl TreeCols {
+    fn for_width(measured: f32, reserve: f32) -> Self {
+        // Antes de la primera medición se asume una ventana normal.
+        let total = if measured > 0. { measured } else { 1100. };
+        // Árbol: 12 px por lado; fila: sangría 62 + punto 7 + icono 16 + 2 huecos de 10,
+        // botones 68 + hueco, margen derecho 8 + lo que tapa el panel.
+        let rest = total - 24. - (62. + 7. + 16. + 20.) - (68. + 10.) - (8. + reserve);
+        const NAME_MIN: f32 = 150.;
+        const NAME_MAX: f32 = 340.;
+        let id_below = rest < NAME_MIN + TREE_ID_W + 10.;
+        let status = !id_below && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + 20.;
+        let version = status && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + TREE_VER_W + 40.;
+        let used = if id_below { 0. } else { TREE_ID_W + 10. }
+            + if status { TREE_STATUS_W + 10. } else { 0. }
+            + if version { TREE_VER_W + 10. } else { 0. };
+        let name_w = (rest - used).clamp(NAME_MIN.min(rest.max(0.)), NAME_MAX);
+        Self { name_w, status, version, id_below }
+    }
+}
+
+/// «Visto hace…» corto para equipos apagados.
+fn fmt_seen(d: &agentdesk_protocol::DeviceDto) -> String {
+    let secs = (chrono::Utc::now() - d.last_heartbeat_at).num_seconds().max(0);
+    let m = secs / 60;
+    match m {
+        0 => "Recién".into(),
+        1..=59 => format!("Hace {m} min"),
+        60..=2879 => format!("Hace {} h", m / 60),
+        2880..=525_599 => format!("Hace {} días", m / 1440),
+        _ => "Desconectado".into(),
+    }
+}
+
+/// ID del equipo con botón de copiar que aparece al pasar el mouse por la fila.
+fn tree_id_cell(did: Uuid, code: &str, column: bool, rowg: SharedString, p: Palette, cx: &mut Context<Client>) -> Div {
+    let shown = group_id(code);
+    let raw: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .when(column, |d| d.w(px(TREE_ID_W)))
+        .child(div().font_family(MONO).text_xs().text_color(rgb(p.muted)).child(shown))
+        .child(
+            div().opacity(0.).group_hover(rowg, |s| s.opacity(1.)).child(
+                icon_btn_sm(SharedString::from(format!("tree-copy-{did}")), IconName::Copy, "Copiar ID", false, p)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+                        this.server_status = "ID copiado al portapapeles".into();
+                        cx.notify();
+                    })),
+            ),
+        )
+}
+
+#[cfg(test)]
+mod tree_cols_tests {
+    use super::TreeCols;
+
+    #[test]
+    fn wide_window_shows_everything() {
+        let c = TreeCols::for_width(1400., 0.);
+        assert!(c.status && c.version && !c.id_below);
+        assert_eq!(c.name_w, 340.);
+    }
+
+    #[test]
+    fn drawer_hides_version_first() {
+        let c = TreeCols::for_width(1060., super::DRAWER_RESERVE);
+        assert!(!c.id_below);
+        assert!(c.status && !c.version);
+    }
+
+    #[test]
+    fn narrow_moves_id_below_name() {
+        let c = TreeCols::for_width(520., super::DRAWER_RESERVE);
+        assert!(c.id_below && !c.status && !c.version);
+    }
+
+    #[test]
+    fn columns_never_exceed_the_row() {
+        for w in (200..2000).step_by(10) {
+            for r in [0., super::DRAWER_RESERVE] {
+                let c = TreeCols::for_width(w as f32, r);
+                assert!(c.name_w >= 0.);
+                // Si hay columnas a la derecha del nombre, entran en el ancho.
+                if !c.id_below {
+                    let rest = w as f32 - 24. - 105. - 78. - (8. + r);
+                    let used = c.name_w + 128. + if c.status { 130. } else { 0. } + if c.version { 74. } else { 0. };
+                    assert!(used <= rest + 0.5, "w={w} r={r} {c:?}");
+                }
+            }
+        }
+    }
+}
+
 fn add_btn(id: &'static str, p: Palette) -> Stateful<Div> {
     div()
         .id(id)

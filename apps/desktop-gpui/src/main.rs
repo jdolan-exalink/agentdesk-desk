@@ -540,6 +540,8 @@ pub struct Client {
     pub group_name_in: Entity<InputState>,
     /// Buscador de la vista árbol de la libreta.
     pub tree_filter_in: Entity<InputState>,
+    /// Ancho medido del árbol de la agenda: decide qué columnas entran.
+    pub dev_tree_w: std::rc::Rc<std::cell::Cell<f32>>,
     pub group_desc_in: Entity<InputState>,
     pub share_email_in: Entity<InputState>,
     pub share_perm: String,
@@ -916,6 +918,7 @@ impl Client {
             new_agenda_group_idx: 0,
             group_name_in: mk(window, cx, "Nombre del grupo", "", false),
             tree_filter_in: mk(window, cx, "Buscar grupo, equipo o ID", "", false),
+            dev_tree_w: std::rc::Rc::new(std::cell::Cell::new(0.)),
             group_desc_in: mk(window, cx, "Descripción", "", false),
             share_email_in: mk(window, cx, "usuario@empresa.com", "", false),
             share_perm: "read_write".into(),
@@ -8426,6 +8429,8 @@ impl Client {
                 self.cfg.devices_tree = false;
                 self.selected_device_id = self.devices.get(1).map(|d| d.id);
             }
+            // Agenda en árbol con el detalle abierto: el ID no queda tapado.
+            "treedrawer" => self.selected_device_id = self.devices.get(1).map(|d| d.id),
             "ai" => self.show_ai = true,
             "notifpop" => {
                 self.cfg.devices_tree = false;
