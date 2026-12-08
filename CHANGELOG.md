@@ -4,7 +4,7 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## Próxima versión (sin publicar)
+## 0.3.16 — 2026-12-08
 
 - RDP directo: portapapeles compartido. Copiá y pegá texto e imágenes entre tu PC y el equipo, y en Windows también archivos: copiás en el Explorador de un lado y pegás en el otro.
 - RDP directo: carpeta compartida. Una carpeta de tu PC (Descargas\AgentDesk, o la que elijas en la ficha) aparece en el equipo remoto como la unidad «AgentDesk» (\\tsclient\AgentDesk). Desde la pestaña podés abrirla o mandarle archivos con un botón.
