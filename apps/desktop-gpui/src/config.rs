@@ -187,10 +187,23 @@ pub struct DirectRdp {
     /// Huella SHA-256 del certificado del equipo, fijada en la primera conexión (TOFU).
     #[serde(default)]
     pub cert_fingerprint: Option<String>,
+    /// Portapapeles compartido con el equipo (texto, imágenes y archivos).
+    #[serde(default = "yes")]
+    pub clipboard: bool,
+    /// Compartir una carpeta de esta PC, que en el remoto aparece como una unidad más.
+    #[serde(default = "yes")]
+    pub share_folder: bool,
+    /// Carpeta que se comparte; vacía = Descargas.
+    #[serde(default)]
+    pub shared_folder: Option<String>,
 }
 
 fn default_rdp_port() -> u16 {
     3389
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl DirectRdp {
