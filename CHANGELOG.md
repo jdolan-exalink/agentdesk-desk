@@ -11,7 +11,7 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 - Ctrl+Alt+Supr real en Windows con el servicio instalado, y opción «Bloquear equipo» en Windows, Mac y Linux.
 - Controlando una Mac, Cmd funciona como modificador de verdad. Opción «Intercambiar Ctrl ⇄ Cmd» entre Mac y Windows.
 - Menú de atajos según el sistema remoto (Windows, Mac o Linux) y «Escribir el portapapeles» para pantallas de inicio de sesión.
-- Linux como equipo remoto: F13–F24, teclas multimedia y bloqueo de sesión.
+- Linux: controlando desde Linux (X11) la ventana del visor toma el teclado, así Super y Alt+Tab van al remoto; como equipo remoto suma F13–F24, teclas multimedia y bloqueo de sesión.
 - En Windows multisesión, elegí la consola local o el usuario de una sesión RDP abierta. La autorización aparece solo en la sesión elegida.
 - AgentDesk recuerda el último usuario RDP elegido por equipo y lo destaca cuando hay una coincidencia única.
 
