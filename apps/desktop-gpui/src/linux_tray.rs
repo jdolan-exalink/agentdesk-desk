@@ -44,7 +44,26 @@ impl ksni::Tray for AgentDeskTray {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
-        vec![
+        // Sesiones abiertas: un clic lleva directo a esa máquina.
+        let sessions = crate::session_switcher::snapshot();
+        let mut items: Vec<ksni::MenuItem<Self>> = Vec::new();
+        for e in &sessions {
+            let key = e.key;
+            items.push(
+                StandardItem {
+                    label: crate::session_switcher::menu_label(e),
+                    activate: Box::new(move |_: &mut Self| {
+                        crate::session_switcher::request(crate::session_switcher::Request::Focus(key));
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        if !items.is_empty() {
+            items.push(MenuItem::Separator);
+        }
+        items.extend(vec![
             StandardItem {
                 label: "Abrir AgentDesk".into(),
                 activate: Box::new(|this: &mut Self| {
@@ -63,7 +82,8 @@ impl ksni::Tray for AgentDeskTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        items
     }
 }
 
@@ -95,12 +115,19 @@ pub fn spawn_linux_tray(
             Ok(handle) => {
                 ready.store(true, Ordering::Relaxed);
                 crate::startup_log("tray: StatusNotifierItem registered");
-                // Mantener vivo el handle durante la vida del proceso.
+                // Mantener vivo el handle durante la vida del proceso y rearmar el menú
+                // cuando cambian las sesiones abiertas.
+                let mut gen = crate::session_switcher::generation();
                 loop {
                     if handle.is_closed() {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let now = crate::session_switcher::generation();
+                    if now != gen {
+                        gen = now;
+                        let _ = handle.update(|_| {});
+                    }
                 }
             }
             Err(e) => {

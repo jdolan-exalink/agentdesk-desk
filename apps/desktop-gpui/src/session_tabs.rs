@@ -60,6 +60,13 @@ impl Tab {
     fn is_ssh(&self) -> bool {
         matches!(self, Tab::Ssh(_))
     }
+    /// Identificador estable de la sesión (sigue igual si la pestaña pasa a otra ventana).
+    fn key(&self) -> u64 {
+        match self {
+            Tab::Remote(t) => t.entity_id().as_u64(),
+            Tab::Ssh(t) => t.entity_id().as_u64(),
+        }
+    }
     /// Sistema operativo del equipo; las terminales SSH son siempre servidores Linux.
     fn os_name(&self, cx: &App) -> String {
         match self {
@@ -145,6 +152,14 @@ pub struct SessionTabs {
     last_title: String,
     /// Última vez que se anotaron las pestañas para reabrirlas al reiniciar.
     last_saved: std::time::Instant,
+    /// Ventana nativa (Windows), para registrar una miniatura por pestaña en la barra.
+    #[cfg(windows)]
+    hwnd: Option<isize>,
+    /// Última imagen enviada a cada miniatura y cuándo se enviaron por última vez.
+    #[cfg(windows)]
+    thumb_seq: std::collections::HashMap<u64, u64>,
+    #[cfg(windows)]
+    last_thumb: std::time::Instant,
 }
 
 impl SessionTabs {
@@ -171,6 +186,12 @@ impl SessionTabs {
             primary,
             last_title: String::new(),
             last_saved: std::time::Instant::now() - Duration::from_secs(10),
+            #[cfg(windows)]
+            hwnd: crate::taskbar_tabs::hwnd_of(window),
+            #[cfg(windows)]
+            thumb_seq: Default::default(),
+            #[cfg(windows)]
+            last_thumb: std::time::Instant::now() - Duration::from_secs(10),
         }
     }
 
@@ -285,9 +306,11 @@ impl SessionTabs {
         }
         if self.tabs.is_empty() {
             crate::session_restore::report(cx.entity_id().as_u64(), Vec::new());
+            self.unpublish(cx);
             window.remove_window();
             return false;
         }
+        self.publish_sessions(window, cx);
         if self.last_saved.elapsed() >= Duration::from_secs(1) {
             self.last_saved = std::time::Instant::now();
             let saved: Vec<_> = self.tabs.iter().filter_map(|t| t.saved(cx)).collect();
@@ -299,6 +322,81 @@ impl SessionTabs {
             self.last_title = title;
         }
         true
+    }
+
+    /// Publica las pestañas para los menús del sistema (barra de tareas, Dock, bandeja) y
+    /// atiende lo que se haya pedido desde ahí: mostrar una sesión o desconectarla.
+    fn publish_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::session_switcher::{self as sw, Entry, Request};
+        let entries: Vec<Entry> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Entry {
+                key: t.key(),
+                label: t.label(cx),
+                live: t.is_live(cx),
+                ssh: t.is_ssh(),
+                active: i == self.active,
+            })
+            .collect();
+        let keys: Vec<u64> = entries.iter().map(|e| e.key).collect();
+        #[cfg(windows)]
+        if let Some(hwnd) = self.hwnd {
+            let tabs: Vec<(u64, String)> = entries.iter().map(|e| (e.key, e.label.clone())).collect();
+            crate::taskbar_tabs::sync(hwnd, tabs, keys.get(self.active).copied());
+        }
+        sw::publish(cx.entity_id().as_u64(), entries);
+
+        for req in sw::take_for(&keys) {
+            match req {
+                Request::Focus(k) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.key() == k) {
+                        self.active = i;
+                        #[cfg(target_os = "macos")]
+                        cx.activate(true);
+                        window.activate_window();
+                        cx.notify();
+                    }
+                }
+                Request::Close(k) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.key() == k) {
+                        self.close_tab(i, cx);
+                    }
+                }
+            }
+        }
+
+        // Miniaturas de la barra de tareas: la imagen de cada sesión, cada 2 s como mucho.
+        #[cfg(windows)]
+        if let Some(hwnd) = self.hwnd {
+            if crate::taskbar_tabs::is_registered(hwnd) && self.last_thumb.elapsed() >= Duration::from_secs(2) {
+                self.last_thumb = std::time::Instant::now();
+                for t in &self.tabs {
+                    if let Tab::Remote(r) = t {
+                        let key = t.key();
+                        if let Some((seq, w, h, bgra)) = r.read(cx).last_frame() {
+                            if self.thumb_seq.get(&key) != Some(&seq) {
+                                self.thumb_seq.insert(key, seq);
+                                crate::taskbar_tabs::set_frame(key, w, h, bgra);
+                            }
+                        }
+                    }
+                }
+                self.thumb_seq.retain(|k, _| keys.contains(k));
+                let all: Vec<u64> = sw::snapshot().iter().map(|e| e.key).collect();
+                crate::taskbar_tabs::retain_frames(&all);
+            }
+        }
+    }
+
+    /// La ventana se cierra: sus sesiones dejan de figurar en los menús del sistema.
+    fn unpublish(&mut self, cx: &mut Context<Self>) {
+        crate::session_switcher::remove(cx.entity_id().as_u64());
+        #[cfg(windows)]
+        if let Some(hwnd) = self.hwnd {
+            crate::taskbar_tabs::forget(hwnd);
+        }
     }
 
     fn close_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -361,7 +459,10 @@ pub fn open_session_window(
             // Cerrar la ventana con la X termina todas sus conexiones.
             let weak = host.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.finish_all(cx));
+                let _ = weak.update(cx, |this, cx| {
+                    this.finish_all(cx);
+                    this.unpublish(cx);
+                });
                 true
             });
             host

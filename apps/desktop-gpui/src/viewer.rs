@@ -226,6 +226,8 @@ pub struct RemoteSession {
     active_codec_label: String,
     active_codec_hw: bool,
     last_bgra_frame: Option<(u32, u32, Vec<u8>)>,
+    /// Sube con cada imagen nueva (para refrescar la miniatura de la barra de tareas).
+    frame_seq: u64,
 
     whiteboard_active: bool,
     wb_tool: WhiteboardTool,
@@ -968,6 +970,7 @@ impl RemoteSession {
             },
             active_codec_hw: false,
             last_bgra_frame: None,
+            frame_seq: 0,
             whiteboard_active: false,
             wb_tool: WhiteboardTool::Pen,
             wb_color: 0xEF44_44FF,
@@ -1359,6 +1362,7 @@ impl RemoteSession {
             self.kbps = kbps;
             self.frame_dims = (w, h);
             self.last_bgra_frame = Some((w, h, bgra.clone()));
+            self.frame_seq = self.frame_seq.wrapping_add(1);
             if self.status_line.starts_with("Negociando") {
                 // Sin cartel "Sesión E2EE activa": la imagen ya lo dice.
                 self.status_line.clear();
@@ -1509,6 +1513,12 @@ impl RemoteSession {
 
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Última imagen recibida (BGRA) y su número de secuencia, para miniaturas.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn last_frame(&self) -> Option<(u64, u32, u32, &[u8])> {
+        self.last_bgra_frame.as_ref().map(|(w, h, b)| (self.frame_seq, *w, *h, b.as_slice()))
     }
 
     pub fn label(&self) -> SharedString {
