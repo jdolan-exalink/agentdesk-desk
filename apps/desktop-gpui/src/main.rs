@@ -29,6 +29,7 @@ mod os_icons;
 mod owner_claim;
 mod peer_trust;
 mod quick_menu;
+mod keyboard_grab;
 mod remote_keys;
 mod reports_ui;
 mod rmm_views;
