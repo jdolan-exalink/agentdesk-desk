@@ -472,6 +472,8 @@ pub struct Client {
     pub consent_windows: Vec<(Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub connect_auth_popup: Option<ConnectAuthPopup>,
     windows_session_picker: Option<WindowsSessionPicker>,
+    /// La próxima conexión a Windows pregunta consola o sesión RDP (opción del menú).
+    pick_windows_session: bool,
     pub connect_auth_pw_input: Entity<InputState>,
     /// Pide recrear (vaciar) el campo de contraseña en el próximo render.
     pub connect_auth_reset: bool,
@@ -863,6 +865,7 @@ impl Client {
             consent_windows: Vec::new(),
             connect_auth_popup: None,
             windows_session_picker: None,
+            pick_windows_session: false,
             connect_auth_reset: false,
             managed_grants: Default::default(),
             connects_in_flight: Default::default(),
@@ -2369,7 +2372,10 @@ impl Client {
             return;
         }
         let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session: None };
-        if windows && !allow_grant && initial_panel.is_none() {
+        // Juan (2026-12-08): por defecto siempre a la consola; elegir una sesión RDP es opcional
+        // ("Elegir sesión de Windows…" en el menú Conectar).
+        let pick = std::mem::take(&mut self.pick_windows_session);
+        if windows && pick && !allow_grant && initial_panel.is_none() {
             self.choose_windows_session(m, allow_control, cx);
         } else {
             self.begin_managed_connection(m, allow_control, allow_grant, cx);
@@ -6370,6 +6376,12 @@ impl Client {
         let mut sub_div: Option<Div> = None;
         if menu.submenu == Some("connect") {
             let (h1, h2, h3, h4) = (host.clone(), host.clone(), host.clone(), host.clone());
+            let h5 = host.clone();
+            let win_did = did_opt.filter(|id| {
+                self.devices
+                    .iter()
+                    .any(|d| d.id == *id && d.os_name.to_ascii_lowercase().starts_with("windows"))
+            });
             let c_pw = conn_code.clone();
             let c_conf = conn_code.clone();
             sub_div = Some(
@@ -6406,6 +6418,16 @@ impl Client {
                             cx.notify();
                         },
                     )))
+                    .when_some(win_did, |d, did| {
+                        d.child(item("ctx-conn-rdp", IconName::Monitor, "Elegir sesión de Windows (RDP)…", false, false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.dev_ctx_menu = None;
+                                this.pick_windows_session = true;
+                                this.start_managed_session_opts(did, None, true, h5.clone(), None, false, false, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .when_some(did_opt, |d, did| {
                         d.child(item("ctx-conn-view", IconName::Eye, "Solo ver", false, false).on_click(cx.listener(
                             move |this, _, _, cx| {
