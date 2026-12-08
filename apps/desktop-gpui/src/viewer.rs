@@ -1878,6 +1878,8 @@ impl RemoteSession {
         }
         if active != self.kb_active {
             self.kb_active = active;
+            #[cfg(target_os = "linux")]
+            crate::keyboard_grab::set_window_grab(window, active);
             if active {
                 crate::keyboard_grab::set_target(Some(crate::keyboard_grab::GrabTarget {
                     session_id: self.session_id,

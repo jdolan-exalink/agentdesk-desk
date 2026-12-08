@@ -356,9 +356,83 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
-    /// Linux: los atajos del escritorio (Super, Alt+Tab) los resuelve el compositor y no hay
-    /// una forma general de tomarlos (en Wayland no se puede); quedan en el menú de la barra.
+    /// Linux: no hace falta un hilo aparte. En X11 la ventana del visor toma el teclado entero
+    /// (ver [`super::set_window_grab`]) y las teclas siguen llegando por GPUI.
     pub fn ensure_started() {}
+}
+
+/// Linux con X11: mientras la pantalla remota tiene el foco, la ventana del visor toma el
+/// teclado entero (XGrabKeyboard sobre la misma conexión de GPUI), así Super, Super+letra,
+/// Alt+Tab y Ctrl+Alt+flechas llegan al visor en vez de al escritorio local y viajan al
+/// remoto como cualquier otra tecla. Para salir alcanza con hacer clic en otra ventana.
+/// En Wayland el compositor no lo permite: quedan los atajos del menú de la barra.
+#[cfg(target_os = "linux")]
+pub fn set_window_grab(window: &gpui_kit::Window, on: bool) -> bool {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    type GrabFn = unsafe extern "C" fn(*mut c_void, u8, u32, u32, u8, u8) -> u32;
+    type GrabReplyFn = unsafe extern "C" fn(*mut c_void, u32, *mut *mut c_void) -> *mut u8;
+    type UngrabFn = unsafe extern "C" fn(*mut c_void, u32) -> u32;
+    type FlushFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    struct Xcb {
+        grab: GrabFn,
+        grab_reply: GrabReplyFn,
+        ungrab: UngrabFn,
+        flush: FlushFn,
+    }
+    static XCB: OnceLock<Option<Xcb>> = OnceLock::new();
+    let xcb = XCB.get_or_init(|| unsafe {
+        let lib = libc::dlopen(c"libxcb.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+        if lib.is_null() {
+            return None;
+        }
+        let sym = |name: &std::ffi::CStr| libc::dlsym(lib, name.as_ptr());
+        let (g, r, u, f) = (
+            sym(c"xcb_grab_keyboard"),
+            sym(c"xcb_grab_keyboard_reply"),
+            sym(c"xcb_ungrab_keyboard"),
+            sym(c"xcb_flush"),
+        );
+        if g.is_null() || r.is_null() || u.is_null() || f.is_null() {
+            return None;
+        }
+        Some(Xcb {
+            grab: std::mem::transmute::<*mut c_void, GrabFn>(g),
+            grab_reply: std::mem::transmute::<*mut c_void, GrabReplyFn>(r),
+            ungrab: std::mem::transmute::<*mut c_void, UngrabFn>(u),
+            flush: std::mem::transmute::<*mut c_void, FlushFn>(f),
+        })
+    });
+    let Some(xcb) = xcb else { return false };
+    let (Ok(wh), Ok(dh)) = (HasWindowHandle::window_handle(window), HasDisplayHandle::display_handle(window)) else {
+        return false;
+    };
+    let (RawWindowHandle::Xcb(w), RawDisplayHandle::Xcb(d)) = (wh.as_raw(), dh.as_raw()) else {
+        return false; // Wayland
+    };
+    let Some(conn) = d.connection else { return false };
+    let conn = conn.as_ptr();
+    const CURRENT_TIME: u32 = 0;
+    const GRAB_MODE_ASYNC: u8 = 1;
+    unsafe {
+        if on {
+            let cookie = (xcb.grab)(conn, 1, w.window.get(), CURRENT_TIME, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
+            let reply = (xcb.grab_reply)(conn, cookie, std::ptr::null_mut());
+            if reply.is_null() {
+                return false;
+            }
+            // xcb_grab_keyboard_reply_t: response_type, status (0 = GrabSuccess), ...
+            let ok = *reply.add(1) == 0;
+            libc::free(reply as *mut c_void);
+            ok
+        } else {
+            (xcb.ungrab)(conn, CURRENT_TIME);
+            (xcb.flush)(conn);
+            true
+        }
+    }
 }
 
 #[cfg(test)]
