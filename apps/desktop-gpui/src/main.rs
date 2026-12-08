@@ -18,7 +18,10 @@ mod insights_ui;
 mod pages;
 mod session_panel;
 mod session_restore;
+mod session_switcher;
 mod session_tabs;
+#[cfg(windows)]
+mod taskbar_tabs;
 mod scripts_ui;
 mod shell;
 mod sso_ui;
@@ -8278,8 +8281,16 @@ fn main() {
             #[cfg(target_os = "macos")]
             {
                 let allow_quit = mac_allow_quit.clone();
+                // Menú del Dock con las sesiones abiertas (se rearma cuando cambian).
+                session_switcher::dock::install(cx);
+                let mut dock_gen = u64::MAX;
                 cx.spawn(async move |cx| loop {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
+                    let gen = session_switcher::generation();
+                    if gen != dock_gen {
+                        dock_gen = gen;
+                        let _ = cx.update(|cx| session_switcher::dock::refresh(cx));
+                    }
                     let mut focus = unix_instance::FOCUS_REQUESTED
                         .swap(false, std::sync::atomic::Ordering::AcqRel);
                     let mut quit = false;

@@ -1,0 +1,502 @@
+//! Windows: una miniatura por sesión al pasar el mouse sobre el ícono de AgentDesk en la
+//! barra de tareas (como las pestañas de un navegador).
+//!
+//! Para cada pestaña de una ventana de conexiones con 2 o más pestañas se crea una ventana
+//! "representante" invisible y se registra con `ITaskbarList3::RegisterTab`. La barra de
+//! tareas muestra entonces una miniatura por pestaña (con la imagen de la pantalla remota)
+//! en lugar de una sola por ventana. Al hacer clic en una, se trae la ventana y se activa
+//! esa pestaña; la X de la miniatura desconecta esa sesión, igual que la X de la pestaña.
+//!
+//! Todo corre en un hilo propio con su bucle de mensajes: la UI (GPUI) sólo manda órdenes
+//! y recibe pedidos por `session_switcher`, nunca se la toca desde acá.
+
+use crate::session_switcher::{self, Request};
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, OnceLock};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmInvalidateIconicBitmaps, DwmSetIconicThumbnail, DwmSetWindowAttribute, DWMWA_DISALLOW_PEEK,
+    DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
+    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBITMAP, HGDIOBJ, TRANSPARENT,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
+    IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, MSG,
+    PM_NOREMOVE, SC_CLOSE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_DWMSENDICONICTHUMBNAIL, WM_NCDESTROY, WM_SETICON, WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
+};
+
+/// Tamaño máximo con el que se guarda la imagen de cada sesión (la barra pide menos).
+const THUMB_MAX_W: u32 = 480;
+const THUMB_MAX_H: u32 = 320;
+
+enum Cmd {
+    Sync { main: isize, tabs: Vec<(u64, String)>, active: Option<u64> },
+    Forget { main: isize },
+    Thumb(u64),
+}
+
+struct Worker {
+    tx: Sender<Cmd>,
+    thread_id: u32,
+}
+
+static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
+/// Imagen reducida (BGRA) de cada sesión.
+static THUMBS: Mutex<Option<HashMap<u64, (u32, u32, Vec<u8>)>>> = Mutex::new(None);
+/// Último estado enviado por ventana, para no mandar órdenes repetidas.
+static LAST: Mutex<Option<HashMap<isize, (Vec<(u64, String)>, Option<u64>)>>> = Mutex::new(None);
+
+/// HWND de una ventana GPUI.
+pub fn hwnd_of(window: &gpui_kit::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Publica las pestañas de la ventana `main`. Con menos de 2 pestañas se deja la miniatura
+/// normal de la ventana (no se registra nada).
+pub fn sync(main: isize, tabs: Vec<(u64, String)>, active: Option<u64>) {
+    if tabs.len() < 2 {
+        forget(main);
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let map = last.get_or_insert_with(HashMap::new);
+        let state = (tabs.clone(), active);
+        if map.get(&main) == Some(&state) {
+            return;
+        }
+        map.insert(main, state);
+    }
+    send(Cmd::Sync { main, tabs, active });
+}
+
+/// La ventana se cerró o le queda una sola pestaña: vuelve la miniatura normal.
+pub fn forget(main: isize) {
+    let had = {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        last.get_or_insert_with(HashMap::new).remove(&main).is_some()
+    };
+    if had {
+        send(Cmd::Forget { main });
+    }
+}
+
+/// ¿La ventana `main` tiene sus pestañas en la barra de tareas? (sólo entonces vale la pena
+/// preparar imágenes).
+pub fn is_registered(main: isize) -> bool {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains_key(&main))
+}
+
+/// Nueva imagen (BGRA, `w`×`h`) de la sesión `key`: se guarda reducida y se pide a la barra
+/// que redibuje la miniatura.
+pub fn set_frame(key: u64, w: u32, h: u32, bgra: &[u8]) {
+    let Some((tw, th, small)) = downscale(w, h, bgra, THUMB_MAX_W, THUMB_MAX_H) else { return };
+    THUMBS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, (tw, th, small));
+    send(Cmd::Thumb(key));
+}
+
+/// Olvida la imagen de sesiones que ya no existen.
+pub fn retain_frames(alive: &[u64]) {
+    if let Some(m) = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.retain(|k, _| alive.contains(k));
+    }
+}
+
+fn send(cmd: Cmd) {
+    let Some(w) = WORKER.get_or_init(start_worker) else { return };
+    if w.tx.send(cmd).is_ok() {
+        unsafe {
+            let _ = PostThreadMessageW(w.thread_id, WM_APP, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Reducción por promedio de bloques (se ve mucho mejor que tomar un píxel suelto).
+fn downscale(w: u32, h: u32, bgra: &[u8], max_w: u32, max_h: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if w == 0 || h == 0 || bgra.len() < (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
+    let tw = ((w as f32 * scale).round() as u32).max(1);
+    let th = ((h as f32 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (tw * th * 4) as usize];
+    for ty in 0..th {
+        let y0 = ty * h / th;
+        let y1 = ((ty + 1) * h / th).max(y0 + 1).min(h);
+        for tx in 0..tw {
+            let x0 = tx * w / tw;
+            let x1 = ((tx + 1) * w / tw).max(x0 + 1).min(w);
+            // Como mucho 4×4 muestras por bloque: suficiente y barato.
+            let sy = ((y1 - y0) / 4).max(1);
+            let sx = ((x1 - x0) / 4).max(1);
+            let (mut b, mut g, mut r, mut n) = (0u32, 0u32, 0u32, 0u32);
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    let i = ((y * w + x) * 4) as usize;
+                    b += bgra[i] as u32;
+                    g += bgra[i + 1] as u32;
+                    r += bgra[i + 2] as u32;
+                    n += 1;
+                    x += sx;
+                }
+                y += sy;
+            }
+            let o = ((ty * tw + tx) * 4) as usize;
+            out[o] = (b / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (r / n) as u8;
+            out[o + 3] = 255;
+        }
+    }
+    Some((tw, th, out))
+}
+
+// ───────────────────────────── hilo de la barra de tareas ─────────────────────────────
+
+/// Datos de cada ventana representante (apuntados desde GWLP_USERDATA).
+struct Proxy {
+    key: u64,
+    main: isize,
+    label: String,
+}
+
+struct Registered {
+    hwnd: isize,
+    key: u64,
+}
+
+fn start_worker() -> Option<Worker> {
+    let (tx, rx) = channel::<Cmd>();
+    let (id_tx, id_rx) = channel::<Option<u32>>();
+    std::thread::Builder::new()
+        .name("agentdesk-taskbar-tabs".into())
+        .spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let taskbar: Option<ITaskbarList3> = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok();
+            let Some(taskbar) = taskbar.filter(|t| t.HrInit().is_ok()) else {
+                crate::startup_log("taskbar-tabs: ITaskbarList3 no disponible");
+                let _ = id_tx.send(None);
+                return;
+            };
+            let Ok(hinst) = GetModuleHandleW(None) else {
+                let _ = id_tx.send(None);
+                return;
+            };
+            let class = w!("AgentDeskTabProxy");
+            let wc = WNDCLASSW { lpfnWndProc: Some(proxy_wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            // Crea la cola de mensajes del hilo antes de anunciar su id.
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let _ = id_tx.send(Some(GetCurrentThreadId()));
+
+            let mut windows: HashMap<isize, Vec<Registered>> = HashMap::new();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.hwnd.0.is_null() && msg.message == WM_APP {
+                    while let Ok(cmd) = rx.try_recv() {
+                        handle_cmd(&taskbar, &mut windows, hinst.0 as isize, class, cmd);
+                    }
+                    continue;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        })
+        .ok()?;
+    let thread_id = id_rx.recv().ok().flatten()?;
+    Some(Worker { tx, thread_id })
+}
+
+unsafe fn handle_cmd(
+    taskbar: &ITaskbarList3,
+    windows: &mut HashMap<isize, Vec<Registered>>,
+    hinst: isize,
+    class: PCWSTR,
+    cmd: Cmd,
+) {
+    match cmd {
+        Cmd::Forget { main } => {
+            for r in windows.remove(&main).unwrap_or_default() {
+                destroy_proxy(taskbar, r.hwnd);
+            }
+        }
+        Cmd::Thumb(key) => {
+            for r in windows.values().flatten().filter(|r| r.key == key) {
+                let _ = DwmInvalidateIconicBitmaps(HWND(r.hwnd as *mut _));
+            }
+        }
+        Cmd::Sync { main, tabs, active } => {
+            let mainh = HWND(main as *mut _);
+            let list = windows.entry(main).or_default();
+            // Las que ya no están en esta ventana (cerradas o pasadas a otra).
+            list.retain(|r| {
+                let keep = tabs.iter().any(|(k, _)| *k == r.key);
+                if !keep {
+                    destroy_proxy(taskbar, r.hwnd);
+                }
+                keep
+            });
+            for (key, label) in &tabs {
+                if let Some(r) = list.iter().find(|r| r.key == *key) {
+                    let p = GetWindowLongPtrW(HWND(r.hwnd as *mut _), GWLP_USERDATA) as *mut Proxy;
+                    if !p.is_null() && (*p).label != *label {
+                        (*p).label = label.clone();
+                        set_text(r.hwnd, label);
+                        let _ = DwmInvalidateIconicBitmaps(HWND(r.hwnd as *mut _));
+                    }
+                    continue;
+                }
+                if let Some(h) = create_proxy(hinst, class, *key, main, label) {
+                    if taskbar.RegisterTab(HWND(h as *mut _), mainh).is_ok() {
+                        list.push(Registered { hwnd: h, key: *key });
+                    } else {
+                        let _ = DestroyWindow(HWND(h as *mut _));
+                    }
+                }
+            }
+            // Mismo orden que las pestañas: cada una va al final, en orden.
+            for (key, _) in &tabs {
+                if let Some(r) = list.iter().find(|r| r.key == *key) {
+                    let _ = taskbar.SetTabOrder(HWND(r.hwnd as *mut _), HWND::default());
+                }
+            }
+            if let Some(r) = active.and_then(|a| list.iter().find(|r| r.key == a)) {
+                let _ = taskbar.SetTabActive(HWND(r.hwnd as *mut _), mainh, 0);
+            }
+        }
+    }
+}
+
+unsafe fn create_proxy(hinst: isize, class: PCWSTR, key: u64, main: isize, label: &str) -> Option<isize> {
+    let title: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class,
+        PCWSTR(title.as_ptr()),
+        WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        -32000,
+        -32000,
+        10,
+        10,
+        None,
+        None,
+        windows::Win32::Foundation::HINSTANCE(hinst as *mut _),
+        None,
+    )
+    .ok()?;
+    let proxy = Box::new(Proxy { key, main, label: label.to_string() });
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(proxy) as isize);
+    let on = BOOL(1);
+    let sz = std::mem::size_of::<BOOL>() as u32;
+    let p = &on as *const BOOL as *const core::ffi::c_void;
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_FORCE_ICONIC_REPRESENTATION, p, sz);
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_HAS_ICONIC_BITMAP, p, sz);
+    // Sin "vista previa" al apoyar el mouse en la miniatura: la ventana representante no
+    // tiene nada que mostrar.
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_DISALLOW_PEEK, p, sz);
+    let hmod = windows::Win32::Foundation::HINSTANCE(hinst as *mut _);
+    if let Ok(big) = LoadImageW(hmod, PCWSTR(1 as *const u16), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR) {
+        let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
+    }
+    if let Ok(small) = LoadImageW(hmod, PCWSTR(1 as *const u16), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR) {
+        let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(small.0 as isize));
+    }
+    Some(hwnd.0 as isize)
+}
+
+unsafe fn destroy_proxy(taskbar: &ITaskbarList3, hwnd: isize) {
+    let h = HWND(hwnd as *mut _);
+    let _ = taskbar.UnregisterTab(h);
+    let _ = DestroyWindow(h);
+}
+
+unsafe fn set_text(hwnd: isize, label: &str) {
+    let t: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+    let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(t.as_ptr()));
+}
+
+unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Proxy;
+    if p.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    match msg {
+        // Clic en la miniatura: traer la ventana y mostrar esa pestaña.
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE {
+                let main = HWND((*p).main as *mut _);
+                if IsIconic(main).as_bool() {
+                    let _ = ShowWindow(main, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(main);
+                session_switcher::request(Request::Focus((*p).key));
+            }
+            LRESULT(0)
+        }
+        // La X de la miniatura: desconectar esa sesión (como la X de la pestaña). La
+        // ventana representante se destruye cuando la pestaña desaparece.
+        WM_CLOSE => {
+            session_switcher::request(Request::Close((*p).key));
+            LRESULT(0)
+        }
+        // Minimizar/maximizar/restaurar desde el menú de la miniatura van a la ventana real.
+        WM_SYSCOMMAND => {
+            if (wparam.0 & 0xFFF0) as u32 == SC_CLOSE {
+                session_switcher::request(Request::Close((*p).key));
+            } else {
+                let _ = PostMessageW(HWND((*p).main as *mut _), WM_SYSCOMMAND, wparam, lparam);
+            }
+            LRESULT(0)
+        }
+        WM_DWMSENDICONICTHUMBNAIL => {
+            let max_w = ((lparam.0 as usize >> 16) & 0xFFFF) as u32;
+            let max_h = (lparam.0 as usize & 0xFFFF) as u32;
+            if let Some(bmp) = thumbnail_bitmap((*p).key, &(*p).label, max_w, max_h) {
+                let _ = DwmSetIconicThumbnail(hwnd, bmp, 0);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            drop(Box::from_raw(p));
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Mapa de bits para la miniatura: la imagen de la sesión ajustada a lo que pide la barra,
+/// o (terminal SSH / todavía sin imagen) un cartel oscuro con el nombre del equipo.
+unsafe fn thumbnail_bitmap(key: u64, label: &str, max_w: u32, max_h: u32) -> Option<HBITMAP> {
+    if max_w == 0 || max_h == 0 {
+        return None;
+    }
+    let frame = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).cloned());
+    let (w, h) = match &frame {
+        Some((fw, fh, _)) => {
+            let s = (max_w as f32 / *fw as f32).min(max_h as f32 / *fh as f32);
+            (((*fw as f32 * s) as u32).clamp(1, max_w), ((*fh as f32 * s) as u32).clamp(1, max_h))
+        }
+        None => (max_w.min(max_h * 16 / 10).max(1), max_h.min(max_w * 10 / 16).max(1)),
+    };
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32), // de arriba hacia abajo
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    if bits.is_null() {
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        return None;
+    }
+    let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+    match frame {
+        Some((fw, fh, src)) => {
+            // Del tamaño guardado al pedido (vecino más cercano: la guardada ya está filtrada).
+            for y in 0..h {
+                let sy = (y * fh / h).min(fh - 1);
+                for x in 0..w {
+                    let sx = (x * fw / w).min(fw - 1);
+                    let s = ((sy * fw + sx) * 4) as usize;
+                    let d = ((y * w + x) * 4) as usize;
+                    px[d..d + 3].copy_from_slice(&src[s..s + 3]);
+                    px[d + 3] = 255;
+                }
+            }
+        }
+        None => {
+            for c in px.chunks_exact_mut(4) {
+                c.copy_from_slice(&[0x14, 0x0E, 0x0B, 0xFF]); // #0B0E14 en BGRA
+            }
+            let dc = CreateCompatibleDC(None);
+            if !dc.is_invalid() {
+                let old = SelectObject(dc, HGDIOBJ(bmp.0));
+                let font = CreateFontW(
+                    -((h as i32 / 7).clamp(12, 28)),
+                    0,
+                    0,
+                    0,
+                    600,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    5, // CLEARTYPE_QUALITY
+                    0,
+                    w!("Segoe UI"),
+                );
+                let old_font = SelectObject(dc, HGDIOBJ(font.0));
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00F2ECE9));
+                let mut text: Vec<u16> = label.encode_utf16().collect();
+                let mut rc = RECT { left: 8, top: 0, right: w as i32 - 8, bottom: h as i32 };
+                DrawTextW(dc, &mut text, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let _ = GdiFlush();
+                SelectObject(dc, old_font);
+                let _ = DeleteObject(HGDIOBJ(font.0));
+                SelectObject(dc, old);
+                let _ = DeleteDC(dc);
+            }
+            // GDI deja el alfa en 0 donde dibuja: DWM necesita todo opaco.
+            for c in px.chunks_exact_mut(4) {
+                c[3] = 255;
+            }
+        }
+    }
+    Some(bmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::downscale;
+
+    #[::core::prelude::v1::test]
+    fn downscale_keeps_aspect_and_averages() {
+        // 8×4 mitad negra / mitad blanca → 4×2 sigue partida al medio.
+        let mut img = vec![0u8; 8 * 4 * 4];
+        for y in 0..4 {
+            for x in 4..8 {
+                let i = (y * 8 + x) * 4;
+                img[i..i + 4].copy_from_slice(&[255, 255, 255, 0]);
+            }
+        }
+        let (w, h, out) = downscale(8, 4, &img, 4, 4).unwrap();
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&out[(3 * 4)..(3 * 4 + 4)], &[255, 255, 255, 255]);
+        assert!(downscale(0, 4, &img, 4, 4).is_none());
+    }
+}
