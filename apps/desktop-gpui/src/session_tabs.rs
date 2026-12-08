@@ -18,6 +18,8 @@ use std::time::Duration;
 pub enum Tab {
     Remote(Entity<RemoteSession>),
     Ssh(Entity<SshTerm>),
+    /// Escritorio remoto RDP directo (cliente integrado, sin agente).
+    Rdp(Entity<crate::rdp_view::RdpView>),
 }
 
 impl Tab {
@@ -25,36 +27,41 @@ impl Tab {
         match self {
             Tab::Remote(t) => t.read(cx).label().to_string(),
             Tab::Ssh(t) => t.read(cx).label(),
+            Tab::Rdp(t) => t.read(cx).label(),
         }
     }
     fn is_live(&self, cx: &App) -> bool {
         match self {
             Tab::Remote(t) => t.read(cx).is_live(),
             Tab::Ssh(t) => t.read(cx).is_live(),
+            Tab::Rdp(t) => t.read(cx).is_live(),
         }
     }
     fn unread(&self, cx: &App) -> usize {
         match self {
             Tab::Remote(t) => t.read(cx).unread_chat() as usize,
-            Tab::Ssh(_) => 0,
+            Tab::Ssh(_) | Tab::Rdp(_) => 0,
         }
     }
     fn is_closed(&self, cx: &App) -> bool {
         match self {
             Tab::Remote(t) => t.read(cx).is_closed(),
             Tab::Ssh(t) => t.read(cx).is_closed(),
+            Tab::Rdp(t) => t.read(cx).is_closed(),
         }
     }
     fn finish(&self, cx: &mut App) {
         match self {
             Tab::Remote(t) => t.update(cx, |s, _| s.finish_session(false)),
             Tab::Ssh(t) => t.update(cx, |s, _| s.finish()),
+            Tab::Rdp(t) => t.update(cx, |s, _| s.finish()),
         }
     }
     fn palette(&self, cx: &App) -> Palette {
         match self {
             Tab::Remote(t) => t.read(cx).palette_pub(),
             Tab::Ssh(t) => t.read(cx).palette(),
+            Tab::Rdp(t) => t.read(cx).palette(),
         }
     }
     fn is_ssh(&self) -> bool {
@@ -65,6 +72,7 @@ impl Tab {
         match self {
             Tab::Remote(t) => t.entity_id().as_u64(),
             Tab::Ssh(t) => t.entity_id().as_u64(),
+            Tab::Rdp(t) => t.entity_id().as_u64(),
         }
     }
     /// Sistema operativo del equipo; las terminales SSH son siempre servidores Linux.
@@ -72,6 +80,7 @@ impl Tab {
         match self {
             Tab::Remote(t) => t.read(cx).os_name().to_string(),
             Tab::Ssh(_) => "Linux".into(),
+            Tab::Rdp(_) => "Windows".into(),
         }
     }
     /// Para reabrirla al reiniciar el cliente.
@@ -80,6 +89,10 @@ impl Tab {
         use crate::viewer::ReconnectTarget;
         match self {
             Tab::Ssh(t) => t.read(cx).saved(),
+            Tab::Rdp(t) => {
+                let r = t.read(cx);
+                (!r.is_closed()).then(|| SavedTab::DirectRdp { entry_id: r.entry_id() })
+            }
             Tab::Remote(t) => {
                 let s = t.read(cx);
                 if !s.is_active() {
@@ -101,6 +114,7 @@ impl Tab {
         match self {
             Tab::Remote(t) => t.clone().into_any_element(),
             Tab::Ssh(t) => t.clone().into_any_element(),
+            Tab::Rdp(t) => t.clone().into_any_element(),
         }
     }
 }

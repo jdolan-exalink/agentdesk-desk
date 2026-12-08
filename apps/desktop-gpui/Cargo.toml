@@ -34,6 +34,16 @@ uuid.workspace = true
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "4"
 alacritty_terminal = "0.26"
+# Cliente RDP integrado (conexiones «RDP directo» a Windows sin agente).
+ironrdp-connector = "0.12"
+ironrdp-session = "0.13"
+ironrdp-graphics = "0.11"
+ironrdp-pdu = "0.11"
+ironrdp-core = "0.3"
+ironrdp-input = "0.9"
+ironrdp-tokio = { version = "0.12", features = ["reqwest"] }
+ironrdp-tls = { version = "0.3", features = ["rustls-ring"] }
+x509-cert = { version = "0.3", features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

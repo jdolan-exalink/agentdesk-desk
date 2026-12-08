@@ -18,6 +18,8 @@ pub enum SavedTab {
     Ssh { device_id: Uuid, user: String, persist_key: String },
     /// SSH directo guardado (host:puerto, sin agente).
     DirectSsh { entry_id: Uuid, user: String, persist_key: String },
+    /// RDP directo guardado (Escritorio remoto integrado, sin agente).
+    DirectRdp { entry_id: Uuid },
     /// Escritorio remoto: equipo gestionado (`device_id`) o por ID de conexión.
     Remote {
         #[serde(default)]
@@ -139,6 +141,12 @@ impl crate::Client {
                 SavedTab::DirectSsh { entry_id, persist_key, .. } => {
                     if self.cfg.direct_ssh.iter().any(|e| e.id == entry_id) {
                         self.open_direct_ssh_with(entry_id, Some(persist_key), cx);
+                        n += 1;
+                    }
+                }
+                SavedTab::DirectRdp { entry_id } => {
+                    if self.cfg.direct_rdp.iter().any(|e| e.id == entry_id) {
+                        self.open_direct_rdp(entry_id, cx);
                         n += 1;
                     }
                 }

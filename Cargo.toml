@@ -16,13 +16,17 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.3.14"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 tray-icon = { path = "vendor/tray-icon" }
+# Cliente RDP integrado: sspi/picky/winscard con rsa 0.10 estable (ver vendor/IRONRDP-PATCHES.md).
+sspi = { path = "vendor/sspi" }
+picky = { path = "vendor/picky" }
+winscard = { path = "vendor/winscard" }
 
 [workspace.dependencies]
 anyhow = "1.0"

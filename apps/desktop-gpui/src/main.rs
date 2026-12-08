@@ -9,6 +9,10 @@ mod config;
 mod consent_ui;
 mod windows_sessions;
 mod direct_ssh;
+mod direct_rdp;
+mod rdp_addr;
+mod rdp_engine;
+mod rdp_view;
 mod term_auth;
 mod file_browser;
 mod host;
@@ -473,6 +477,8 @@ pub struct Client {
     pub consent_windows: Vec<(Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub connect_auth_popup: Option<ConnectAuthPopup>,
     windows_session_picker: Option<WindowsSessionPicker>,
+    /// La próxima conexión a Windows pregunta consola o sesión RDP (opción del menú).
+    pick_windows_session: bool,
     pub connect_auth_pw_input: Entity<InputState>,
     /// Pide recrear (vaciar) el campo de contraseña en el próximo render.
     pub connect_auth_reset: bool,
@@ -720,6 +726,17 @@ pub struct Client {
     pub dssh_svc_host_in: Entity<InputState>,
     pub dssh_svc_port_in: Entity<InputState>,
     pub dssh_svc_path_in: Entity<InputState>,
+    /// Diálogo de conexión RDP directa: `Some(None)` nueva, `Some(Some(id))` editar.
+    pub direct_rdp_edit: Option<Option<Uuid>>,
+    pub drdp_name_in: Entity<InputState>,
+    pub drdp_host_in: Entity<InputState>,
+    pub drdp_port_in: Entity<InputState>,
+    pub drdp_user_in: Entity<InputState>,
+    pub drdp_pw_in: Entity<InputState>,
+    pub drdp_status: String,
+    pub drdp_fullscreen: bool,
+    /// Lo que las pestañas RDP piden guardar (contraseña recordada, huella del certificado).
+    pub direct_rdp_save_tx: tokio::sync::mpsc::UnboundedSender<crate::rdp_view::RdpSave>,
     /// Proxy de servicios agendados por equipo y túneles activos.
     pub active_tunnels: Vec<crate::service_proxy::ActiveServiceTunnel>,
     pub service_popup: Option<crate::service_proxy::ServicePopupState>,
@@ -856,6 +873,7 @@ impl Client {
         let (viewer_end_tx, viewer_end_rx) = mpsc::channel();
 
         let (dssh_tx, dssh_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (drdp_tx, drdp_rx) = tokio::sync::mpsc::unbounded_channel();
         let (tunnel_ended_tx, tunnel_ended_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut client = Self {
             cfg,
@@ -866,6 +884,7 @@ impl Client {
             consent_windows: Vec::new(),
             connect_auth_popup: None,
             windows_session_picker: None,
+            pick_windows_session: false,
             connect_auth_reset: false,
             managed_grants: Default::default(),
             connects_in_flight: Default::default(),
@@ -1075,6 +1094,15 @@ impl Client {
             dssh_svc_host_in: mk(window, cx, "127.0.0.1 o LAN", "127.0.0.1", false),
             dssh_svc_port_in: mk(window, cx, "Puerto", "", false),
             dssh_svc_path_in: mk(window, cx, "/", "/", false),
+            direct_rdp_edit: None,
+            drdp_name_in: mk(window, cx, "Nombre (ej. Servidor de archivos)", "", false),
+            drdp_host_in: mk(window, cx, "Host o IP", "", false),
+            drdp_port_in: mk(window, cx, "3389", "3389", false),
+            drdp_user_in: mk(window, cx, "Usuario, DOMINIO\\usuario o usuario@dominio", "", false),
+            drdp_pw_in: mk(window, cx, "Contraseña (opcional, se guarda cifrada)", "", true),
+            drdp_status: String::new(),
+            drdp_fullscreen: false,
+            direct_rdp_save_tx: drdp_tx,
             active_tunnels: Vec::new(),
             service_popup: None,
             tunnel_ended_tx,
@@ -1293,6 +1321,7 @@ impl Client {
             })
             .detach();
         client.drain_direct_ssh_saves(dssh_rx, cx);
+        client.drain_direct_rdp_saves(drdp_rx, cx);
         client.drain_tunnel_ends(tunnel_ended_rx, cx);
 
         client
@@ -2379,7 +2408,10 @@ impl Client {
             return;
         }
         let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session: None };
-        if windows && !allow_grant && initial_panel.is_none() {
+        // Juan (2026-12-08): por defecto siempre a la consola; elegir una sesión RDP es opcional
+        // ("Elegir sesión de Windows…" en el menú Conectar).
+        let pick = std::mem::take(&mut self.pick_windows_session);
+        if windows && pick && !allow_grant && initial_panel.is_none() {
             self.choose_windows_session(m, allow_control, cx);
         } else {
             self.begin_managed_connection(m, allow_control, allow_grant, cx);
@@ -2740,6 +2772,32 @@ impl Client {
             let label = format!("{} (SSH)", launch.hostname);
             session_tabs::open_session_window(true, None, label, cx, move |window, cx| {
                 vec![session_tabs::Tab::Ssh(cx.new(|cx| crate::ssh_term::SshTerm::new(launch, window, cx)))]
+            });
+        }
+    }
+
+    /// Abre una sesión RDP directa (cliente integrado) como pestaña.
+    pub fn open_rdp_tab(&mut self, launch: crate::rdp_view::RdpLaunch, cx: &mut Context<Self>) {
+        let primary = cx
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<session_tabs::SessionTabs>())
+            .find(|h| h.read(cx).is_ok_and(|t| t.primary));
+        let mut l = Some(launch);
+        if let Some(h) = primary {
+            let ok = h.update(cx, |tabs, window, cx| {
+                let view = cx.new(|cx| crate::rdp_view::RdpView::new(l.take().expect("una vez"), window, cx));
+                tabs.add(session_tabs::Tab::Rdp(view), cx);
+                window.activate_window();
+            });
+            if ok.is_ok() {
+                return;
+            }
+        }
+        if let Some(launch) = l {
+            let label = format!("{} (RDP)", launch.title);
+            session_tabs::open_session_window(true, None, label, cx, move |window, cx| {
+                vec![session_tabs::Tab::Rdp(cx.new(|cx| crate::rdp_view::RdpView::new(launch, window, cx)))]
             });
         }
     }
@@ -6018,6 +6076,7 @@ impl Render for Client {
         let ssh_pop = self.render_ssh_popup(p, cx);
         let agent_pop = self.render_agent_install_popup(p, cx);
         let dssh_pop = self.render_direct_ssh_dialog(p, cx);
+        let drdp_pop = self.render_direct_rdp_dialog(p, cx);
         let svc_pop = self.render_service_popup(p, cx);
         let force_upd_pop = self.render_force_update_popup(p, cx);
         let cal_editor_pop = self.render_cal_editor(p, cx);
@@ -6121,6 +6180,7 @@ impl Render for Client {
             .when_some(ssh_pop, |this, pop| this.child(pop))
             .when_some(agent_pop, |this, pop| this.child(pop))
             .when_some(dssh_pop, |this, pop| this.child(pop))
+            .when_some(drdp_pop, |this, pop| this.child(pop))
             .when_some(svc_pop, |this, pop| this.child(pop))
             .when_some(force_upd_pop, |this, pop| this.child(pop))
             .when_some(cal_editor_pop, |this, pop| this.child(pop))
@@ -6386,6 +6446,12 @@ impl Client {
         let mut sub_div: Option<Div> = None;
         if menu.submenu == Some("connect") {
             let (h1, h2, h3, h4) = (host.clone(), host.clone(), host.clone(), host.clone());
+            let h5 = host.clone();
+            let win_did = did_opt.filter(|id| {
+                self.devices
+                    .iter()
+                    .any(|d| d.id == *id && d.os_name.to_ascii_lowercase().starts_with("windows"))
+            });
             let c_pw = conn_code.clone();
             let c_conf = conn_code.clone();
             sub_div = Some(
@@ -6422,6 +6488,16 @@ impl Client {
                             cx.notify();
                         },
                     )))
+                    .when_some(win_did, |d, did| {
+                        d.child(item("ctx-conn-rdp", IconName::Monitor, "Elegir sesión de Windows (RDP)…", false, false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.dev_ctx_menu = None;
+                                this.pick_windows_session = true;
+                                this.start_managed_session_opts(did, None, true, h5.clone(), None, false, false, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .when_some(did_opt, |d, did| {
                         d.child(item("ctx-conn-view", IconName::Eye, "Solo ver", false, false).on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -8019,6 +8095,38 @@ fn main() {
         file_browser::run_demo(|cx| apply_theme(cx, ThemeMode::Dark));
         return;
     }
+    // `--rdp-demo host:puerto usuario`: el cliente RDP integrado (contraseña en AGENTDESK_RDP_DEMO_PW;
+    // sin ella, la pestaña la pide).
+    if let Some(i) = std::env::args().position(|a| a == "--rdp-demo") {
+        let args: Vec<String> = std::env::args().collect();
+        let addr = args.get(i + 1).cloned().unwrap_or_else(|| "127.0.0.1:3389".into());
+        let user = args.get(i + 2).cloned().unwrap_or_default();
+        let (host, port) = match addr.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse().unwrap_or(3389)),
+            _ => (addr.clone(), 3389),
+        };
+        application().with_assets(crate::os_icons::AppAssets).run(move |cx| {
+            gpui_kit::init(cx);
+            let (save_tx, _save_rx) = tokio::sync::mpsc::unbounded_channel();
+            std::mem::forget(_save_rx);
+            let launch = crate::rdp_view::RdpLaunch {
+                entry_id: Uuid::nil(),
+                title: "RDP demo".into(),
+                host,
+                port,
+                user,
+                password: std::env::var("AGENTDESK_RDP_DEMO_PW").ok(),
+                known_fingerprint: None,
+                fullscreen: false,
+                dark: true,
+                save_tx,
+            };
+            session_tabs::open_session_window(true, None, "RDP demo".into(), cx, move |window, cx| {
+                vec![session_tabs::Tab::Rdp(cx.new(|cx| crate::rdp_view::RdpView::new(launch, window, cx)))]
+            });
+        });
+        return;
+    }
     // `--ssh-demo host:puerto usuario`: la terminal SSH integrada por TCP directo (sin servidor AgentDesk).
     if let Some(i) = std::env::args().position(|a| a == "--ssh-demo") {
         let args: Vec<String> = std::env::args().collect();
@@ -8541,10 +8649,14 @@ impl Client {
                 .collect();
         }
         // Conexiones SSH directas de ejemplo (la demo usa su propio LOCALAPPDATA).
-        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "addhub", "drawer", "ai", "notifpop", "sshprops"].contains(&v.as_str())) {
+        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops"].contains(&v.as_str())) {
             self.cfg.direct_ssh = vec![
                 crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new() },
                 crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new() },
+            ];
+            self.cfg.direct_rdp = vec![
+                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None },
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {
@@ -8563,6 +8675,7 @@ impl Client {
                 self.show_notifications = true;
             }
             "dssh" => self.direct_ssh_edit = Some(None),
+            "drdp" => self.direct_rdp_edit = Some(None),
             "dsshtree" => self.cfg.tree_collapsed = self.groups.iter().map(|g| g.id.to_string()).collect(),
             "sshprops" => {
                 if let Some(d) = self.devices.iter().find(|d| d.kind == "server").cloned() {
