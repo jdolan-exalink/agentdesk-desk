@@ -21,7 +21,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::Pipes::CreatePipe;
-use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+use windows::Win32::System::RemoteDesktop::WTSQueryUserToken;
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, TerminateProcess,
     WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
@@ -83,12 +83,24 @@ impl Drop for HelperProcess {
 }
 
 /// Crea el ayudante en la sesión de consola. Requiere correr como SYSTEM (SE_TCB_NAME).
-pub fn spawn_helper(payload: &HelperLaunch) -> Result<HelperProcess, String> {
+pub fn spawn_helper(
+    payload: &HelperLaunch,
+    expected_console_session: Option<u32>,
+    rdp_session: Option<agentdesk_protocol::WindowsSessionKey>,
+) -> Result<HelperProcess, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let session = unsafe { WTSGetActiveConsoleSessionId() };
-    if session == u32::MAX {
-        return Err("no hay sesión de consola activa".into());
-    }
+    let session = if let Some(key) = rdp_session {
+        if !super::rdp::is_active(key) {
+            return Err("la sesión RDP ya no está disponible".into());
+        }
+        key.id
+    } else {
+        let console = super::console_session_id().ok_or("no hay sesión de consola activa")?;
+        if expected_console_session.is_some_and(|expected| expected != console) {
+            return Err("la sesión de consola cambió desde la confirmación".into());
+        }
+        console
+    };
     unsafe {
         let mut own = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut own)
@@ -200,12 +212,14 @@ pub async fn run_helper_session(
     relay_url: String,
     allow_control: bool,
     local_label: String,
+    expected_console_session: Option<u32>,
+    rdp_session: Option<agentdesk_protocol::WindowsSessionKey>,
     tx: std::sync::mpsc::Sender<HostEvent>,
     mut stop_rx: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let connection_id = super::service::current_connection_id();
     let payload = HelperLaunch { caller_name, relay_url, allow_control, local_label, connection_id };
-    let proc = match tokio::task::spawn_blocking(move || spawn_helper(&payload)).await? {
+    let proc = match tokio::task::spawn_blocking(move || spawn_helper(&payload, expected_console_session, rdp_session)).await? {
         Ok(p) => p,
         Err(e) => {
             super::service::svc_log(&format!("session helper failed: {e}"));
@@ -219,6 +233,10 @@ pub async fn run_helper_session(
         tokio::select! {
             _ = tick.tick() => {
                 if proc.has_exited() {
+                    break;
+                }
+                if rdp_session.is_some_and(|key| !super::rdp::is_active(key)) {
+                    proc.terminate();
                     break;
                 }
             }

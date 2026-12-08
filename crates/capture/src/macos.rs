@@ -523,6 +523,15 @@ pub fn inject_special_combo(combo: &str) {
             ad_mac_key_event(0x30, false, CG_EVENT_FLAG_COMMAND);
             ad_mac_key_event(0x37, false, 0);
         },
+        "Ctrl+Alt+Tab" => unsafe {
+            let both = CG_EVENT_FLAG_CONTROL | CG_EVENT_FLAG_ALTERNATE;
+            ad_mac_key_event(0x3B, true, CG_EVENT_FLAG_CONTROL);
+            ad_mac_key_event(0x3A, true, both);
+            ad_mac_key_event(0x30, true, both);
+            ad_mac_key_event(0x30, false, both);
+            ad_mac_key_event(0x3A, false, CG_EVENT_FLAG_CONTROL);
+            ad_mac_key_event(0x3B, false, 0);
+        },
         "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => unsafe {
             // Force Quit dialog: Cmd + Option + Esc
             let both = CG_EVENT_FLAG_COMMAND | CG_EVENT_FLAG_ALTERNATE;

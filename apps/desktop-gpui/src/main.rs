@@ -7,6 +7,7 @@ mod ai_copilot;
 mod calendar_ui;
 mod config;
 mod consent_ui;
+mod windows_sessions;
 mod direct_ssh;
 mod term_auth;
 mod file_browser;
@@ -435,6 +436,16 @@ pub struct ManagedConnect {
     pub panel: Option<&'static str>,
     /// Además de la contraseña, la persona frente al equipo tiene que aceptar.
     pub consent: bool,
+    pub windows_session: Option<agentdesk_protocol::WindowsSessionKey>,
+}
+
+#[derive(Clone)]
+struct WindowsSessionPicker {
+    id: Uuid,
+    request: ManagedConnect,
+    allow_control: bool,
+    sessions: Option<Vec<agentdesk_protocol::WindowsSession>>,
+    error: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -454,6 +465,7 @@ pub struct Client {
     /// Ventanas "¿Aceptás la conexión?" abiertas (sesión → bandera para cerrarla).
     pub consent_windows: Vec<(Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub connect_auth_popup: Option<ConnectAuthPopup>,
+    windows_session_picker: Option<WindowsSessionPicker>,
     pub connect_auth_pw_input: Entity<InputState>,
     /// Pide recrear (vaciar) el campo de contraseña en el próximo render.
     pub connect_auth_reset: bool,
@@ -842,6 +854,7 @@ impl Client {
             incoming_panel_tx: None,
             consent_windows: Vec::new(),
             connect_auth_popup: None,
+            windows_session_picker: None,
             connect_auth_reset: false,
             managed_grants: Default::default(),
             connects_in_flight: Default::default(),
@@ -1150,7 +1163,7 @@ impl Client {
             if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| v == "tabsdup") {
                 cx.defer_in(window, |this, _, cx| {
                     for d in this.devices.iter().take(2).cloned().collect::<Vec<_>>() {
-                        let t = ReconnectTarget::Managed { device_id: d.id, label: d.hostname.clone(), allow_control: true, consent: false };
+                        let t = ReconnectTarget::Managed { device_id: d.id, label: d.hostname.clone(), allow_control: true, consent: false, windows_session: None };
                         this.open_viewer_with_panel(Uuid::new_v4(), "ws://127.0.0.1:9771/demo".into(), true, d.hostname.clone(), Some(t), None, cx);
                     }
                     cx.spawn(async move |this, cx| {
@@ -1170,7 +1183,7 @@ impl Client {
                 cx.defer_in(window, |this, _, cx| {
                     let devs: Vec<_> = this.devices.iter().take(2).cloned().collect();
                     for d in [&devs[0], &devs[0], &devs[1]] {
-                        let t = ReconnectTarget::Managed { device_id: d.id, label: d.hostname.clone(), allow_control: true, consent: false };
+                        let t = ReconnectTarget::Managed { device_id: d.id, label: d.hostname.clone(), allow_control: true, consent: false, windows_session: None };
                         this.open_viewer_with_panel(Uuid::new_v4(), "ws://127.0.0.1:9/demo".into(), true, d.hostname.clone(), Some(t), None, cx);
                     }
                 });
@@ -1661,10 +1674,19 @@ impl Client {
                 label,
                 allow_control,
                 consent,
+                windows_session,
             } => {
                 // Reconexión automática de una pestaña que se cortó: puede usar el token de
                 // un solo uso que dejó la conexión anterior (se ingresó la contraseña).
-                self.start_managed_session_opts(device_id, None, allow_control, label, None, consent, true, cx);
+                if windows_session.is_some() {
+                    self.auto_reconnect = None;
+                    self.begin_managed_connection(
+                        ManagedConnect { device_id, ticket_id: None, label, panel: None, consent: true, windows_session },
+                        allow_control, false, cx,
+                    );
+                } else {
+                    self.start_managed_session_opts(device_id, None, allow_control, label, None, consent, true, cx);
+                }
             }
         }
     }
@@ -1947,14 +1969,17 @@ impl Client {
             return;
         }
         let dev_id = self.devices.iter().find(|d| normalize_conn_code(&d.public_code) == norm).map(|d| d.id);
-        if self.focus_existing_connection(dev_id, &raw_id, &raw_id, cx) {
+        let managed_windows = self.auth.is_some() && self.devices.iter().any(|d| {
+            Some(d.id) == dev_id && d.os_name.to_ascii_lowercase().starts_with("windows")
+        });
+        if !managed_windows && self.focus_existing_connection(dev_id, &raw_id, &raw_id, cx) {
             return;
         }
         // Un servidor Linux no tiene pantalla: conectarse es abrir SSH.
         if let Some(d) = self
             .devices
             .iter()
-            .find(|d| d.kind == "server" && normalize_conn_code(&d.public_code) == norm)
+            .find(|d| d.kind == "server" && !d.os_name.to_ascii_lowercase().starts_with("windows") && normalize_conn_code(&d.public_code) == norm)
             .cloned()
         {
             self.ssh_connect(d.id, cx);
@@ -1964,7 +1989,7 @@ impl Client {
         // Equipo de la libreta con contraseña guardada en Propiedades: se usa esa (antes solo
         // la usaba el botón Conectar de la libreta y por ID o desde Recientes se volvía a pedir).
         if let (Some(did), true) = (dev_id, self.auth.is_some()) {
-            if self.cfg.device_password(did).is_some() {
+            if consent || managed_windows || self.cfg.device_password(did).is_some() {
                 let label = self
                     .devices
                     .iter()
@@ -2050,6 +2075,9 @@ impl Client {
         let Some(mut pop) = self.connect_auth_popup.clone() else {
             return;
         };
+        if pop.busy || (pop.consent && pop.managed.is_some()) {
+            return;
+        }
         let pw = self.connect_auth_pw_input.read(cx).value().trim().to_string();
         if pw.is_empty() {
             pop.error = Some("Ingresá la contraseña para conectar.".into());
@@ -2319,7 +2347,9 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         // Los servidores Linux no tienen pantalla: "conectar" abre SSH.
-        if self.devices.iter().any(|d| d.id == device_id && d.kind == "server") {
+        let device = self.devices.iter().find(|d| d.id == device_id);
+        let windows = device.is_some_and(|d| d.os_name.to_ascii_lowercase().starts_with("windows"));
+        if !windows && device.is_some_and(|d| d.kind == "server") {
             let _ = label;
             self.ssh_connect(device_id, cx);
             return;
@@ -2329,19 +2359,43 @@ impl Client {
             cx.notify();
             return;
         }
-        // Una sola conexión por equipo: si ya está abierta, se trae esa pestaña.
-        let code = self.devices.iter().find(|d| d.id == device_id).map(|d| d.public_code.clone()).unwrap_or_default();
-        if self.focus_existing_connection(Some(device_id), &code, &label, cx) {
-            return;
+        let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session: None };
+        if windows && !allow_grant && initial_panel.is_none() {
+            self.choose_windows_session(m, allow_control, cx);
+        } else {
+            self.begin_managed_connection(m, allow_control, allow_grant, cx);
+        }
+    }
+
+    fn begin_managed_connection(
+        &mut self,
+        m: ManagedConnect,
+        allow_control: bool,
+        allow_grant: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let device_id = m.device_id;
+        if m.windows_session.is_none() {
+            let code = self.devices.iter().find(|d| d.id == device_id).map(|d| d.public_code.clone()).unwrap_or_default();
+            if self.focus_existing_connection(Some(device_id), &code, &m.label, cx) {
+                return;
+            }
         }
         // Ya se pidió y el servidor todavía no contestó (doble clic, o la auto-reconexión
         // reintentando): no abrir una segunda sesión al mismo equipo.
-        if self.connect_pending(Self::connect_key(Some(device_id), ""), false) {
-            self.connect_status = format!("Conectando con {label}…");
+        if self.connect_pending(managed_connection_key(device_id, m.windows_session), false) {
+            self.connect_status = format!("Conectando con {}…", m.label);
             cx.notify();
             return;
         }
-        let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent };
+        if m.consent {
+            self.ask_managed_password(m.clone(), allow_control, None, cx);
+            if let Some(pop) = self.connect_auth_popup.as_mut() {
+                pop.busy = true;
+            }
+            self.create_managed_session(m, allow_control, None, None, cx);
+            return;
+        }
         // La contraseña del equipo es obligatoria (guardada o escrita). El token de reconexión
         // (de un solo uso) solo lo usa la reconexión automática de una pestaña que se cortó.
         let now = now_unix();
@@ -2399,8 +2453,8 @@ impl Client {
         let base = self.base_url(cx);
         let token = auth.token.clone();
         let used_token = reconnect_token.is_some();
-        let ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent } = m.clone();
-        let flight_key = Self::connect_key(Some(device_id), "");
+        let ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session } = m.clone();
+        let flight_key = managed_connection_key(device_id, windows_session);
         if self.connect_pending(flight_key.clone(), true) {
             return;
         }
@@ -2414,12 +2468,16 @@ impl Client {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::builder()
+                    let mut request = reqwest::blocking::Client::builder()
                         .timeout(connect_http_timeout(consent, 15))
                         .build()
                         .map_err(|e| (0u16, e.to_string()))?
                         .post(format!("{base}/api/v1/sessions"))
-                        .bearer_auth(token)
+                        .bearer_auth(token);
+                    if let Some(key) = windows_session {
+                        request = request.query(&[("windows_session_id", key.id.to_string()), ("windows_logon_time", key.logon_time.to_string())]);
+                    }
+                    let r = request
                         .json(&CreateSessionRequest {
                             device_id,
                             ticket_id,
@@ -2469,13 +2527,14 @@ impl Client {
                                 label,
                                 allow_control,
                                 consent,
+                                windows_session,
                             }),
                             initial_panel,
                             cx,
                         );
                         this.connect_status.clear();
                     }
-                    Err((401, msg)) => {
+                    Err((401, msg)) if !consent => {
                         this.connects_in_flight.remove(&flight_key);
                         this.connect_status.clear();
                         this.managed_grants.remove(&device_id);
@@ -5607,6 +5666,7 @@ impl Client {
 
     fn render_connect_auth_popup(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let pop = self.connect_auth_popup.clone()?;
+        let consent_only = pop.consent && pop.managed.is_some();
         Some(
             div()
                 .id("connect-auth-backdrop")
@@ -5648,7 +5708,11 @@ impl Client {
                                             div()
                                                 .text_base()
                                                 .font_bold()
-                                                .child("Autenticación de AgentDesk"),
+                                                .child(if consent_only {
+                                                    "Autorización de control remoto"
+                                                } else {
+                                                    "Autenticación de AgentDesk"
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -5661,17 +5725,26 @@ impl Client {
                                         ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.text))
-                                .child(if pop.managed.is_some() {
-                                    "Ingresá la contraseña del equipo (la personal o la que muestra su pantalla):"
-                                } else {
-                                    "Introducí la contraseña que aparece en el equipo de tu asociado:"
-                                }),
-                        )
-                        .child(Input::new(&self.connect_auth_pw_input).mask_toggle())
+                        .when(!consent_only && !(pop.consent && pop.busy), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(p.text))
+                                    .child(if pop.managed.is_some() {
+                                        "Ingresá la contraseña del equipo (la personal o la que muestra su pantalla):"
+                                    } else {
+                                        "Introducí la contraseña que aparece en el equipo de tu asociado:"
+                                    }),
+                            )
+                            .child(Input::new(&self.connect_auth_pw_input).mask_toggle())
+                        })
+                        .when(pop.busy && pop.consent, |d| {
+                            d.child(
+                                div().flex().items_center().gap_3()
+                                    .child(gpui_kit::component::spinner::Spinner::new())
+                                    .child(div().text_sm().child("Esperando autorización en el equipo remoto…")),
+                            )
+                        })
                         .when_some(pop.error.clone(), |b, err| {
                             b.child(div().text_xs().text_color(rgb(p.danger)).child(err))
                         })
@@ -5681,17 +5754,19 @@ impl Client {
                                 .items_center()
                                 .justify_end()
                                 .gap_2()
-                                .child(
-                                    subtle_button("Cancelar", "conn-auth-cancel", p)
+                                .when(!consent_only || !pop.busy, |d| d.child(
+                                    subtle_button(if consent_only { "Cerrar" } else { "Cancelar" }, "conn-auth-cancel", p)
                                         .id("conn-auth-cancel")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.connect_auth_popup = None;
                                             cx.notify();
                                         })),
-                                )
-                                .child(
+                                ))
+                                .when(!consent_only, |d| d.child(
                                     action_button(
-                                        if pop.busy {
+                                        if pop.busy && pop.consent {
+                                            "Esperando…"
+                                        } else if pop.busy {
                                             "Conectando…"
                                         } else {
                                             "Iniciar sesión"
@@ -5708,7 +5783,7 @@ impl Client {
                                             }
                                         }
                                     })),
-                                ),
+                                )),
                         ),
                 ),
         )
@@ -5907,6 +5982,7 @@ impl Render for Client {
         let add_comp_pop = self.render_add_computer_modal(p, cx);
         let add_contact_pop = self.render_add_contact_modal(p, cx);
         let connect_auth_pop = self.render_connect_auth_popup(p, cx);
+        let windows_sessions_pop = self.render_windows_session_picker(p, cx);
         let term_pop = self.render_terminal_popup(window, cx);
         let plus_pop = self.render_plus_menu(p, cx);
         let palette_pop = self.render_command_palette(p, cx);
@@ -6013,6 +6089,7 @@ impl Render for Client {
             .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx)))
             .when_some(term_pop, |this, pop| this.child(pop))
             .when_some(connect_auth_pop, |this, pop| this.child(pop))
+            .when_some(windows_sessions_pop, |this, pop| this.child(pop))
             .when_some(reconn_pop, |this, pop| this.child(pop))
             .when_some(palette_pop, |this, pop| this.child(pop))
             .when_some(ai_cfg_pop, |this, pop| this.child(pop))
@@ -6292,12 +6369,14 @@ impl Client {
                     .child(item("ctx-conn-confirm", IconName::MousePointer2, "Control remoto (solicitar confirmación)", false, false).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.dev_ctx_menu = None;
-                            if let Some(did) = did_opt {
+                            if let Some(did) = did_opt.filter(|id| this.devices.iter().any(|d| d.id == *id)) {
                                 this.start_managed_session_opts(did, None, true, h1.clone(), None, true, false, cx);
                             } else if let Some(idx) = hidx_opt {
                                 this.reconnect_from_history_opts(idx, true, Some(window), cx);
                             } else if !c_conf.trim().is_empty() {
                                 this.initiate_connect_by_id_opts(c_conf.clone(), true, true, Some(window), cx);
+                            } else {
+                                this.connect_status = "El contacto no tiene un ID de conexión.".into();
                             }
                             cx.notify();
                         }),
@@ -7639,6 +7718,14 @@ impl Client {
     }
 }
 
+fn managed_connection_key(device: Uuid, target: Option<agentdesk_protocol::WindowsSessionKey>) -> String {
+    let key = Client::connect_key(Some(device), "");
+    match target {
+        Some(target) => format!("{key}:rdp:{}:{}", target.id, target.logon_time),
+        None => key,
+    }
+}
+
 fn ws_url_base(base: &str) -> String {
     if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
@@ -8517,7 +8604,7 @@ Running  Spooler            Cola de impresión".into(), exit: Some(0), ms: 412 }
                         allow_control: true,
                         error: None,
                         busy: false,
-                        managed: Some(ManagedConnect { device_id: d.id, ticket_id: None, label: d.hostname.clone(), panel: None, consent: false }),
+                        managed: Some(ManagedConnect { device_id: d.id, ticket_id: None, label: d.hostname.clone(), panel: None, consent: false, windows_session: None }),
                         consent: false,
                     });
                 }
@@ -8607,13 +8694,13 @@ fn session_targets(devices: &[DeviceDto], s: &RemoteSession, device_id: Option<U
     let conn = normalize_conn_code(conn);
     let code_of = |did: Uuid| devices.iter().find(|d| d.id == did).map(|d| normalize_conn_code(&d.public_code));
     match s.target_ref() {
-        Some(ReconnectTarget::Managed { device_id: d, .. }) => {
+        Some(ReconnectTarget::Managed { device_id: d, windows_session: None, .. }) => {
             Some(*d) == device_id || (!conn.is_empty() && code_of(*d).as_deref() == Some(conn.as_str()))
         }
         Some(ReconnectTarget::Direct { connection_id, .. }) => {
             let c = normalize_conn_code(connection_id);
             (!conn.is_empty() && c == conn) || device_id.and_then(code_of).is_some_and(|dc| dc == c)
         }
-        None => false,
+        Some(ReconnectTarget::Managed { .. }) | None => false,
     }
 }

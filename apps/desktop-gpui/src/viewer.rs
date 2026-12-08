@@ -49,6 +49,7 @@ pub enum ReconnectTarget {
         label: String,
         allow_control: bool,
         consent: bool,
+        windows_session: Option<agentdesk_protocol::WindowsSessionKey>,
     },
 }
 
@@ -3172,6 +3173,8 @@ impl RemoteSession {
                 card = card.child(menu_head("Enviar atajo", p));
                 for (combo, icon, text, hint) in [
                     ("Alt+Tab", IconName::Layers, "Alt+Tab", "Alt Tab"),
+                    ("Ctrl+Alt+Tab", IconName::Layers, "Ctrl + Alt + Tab", "Ctrl Alt Tab"),
+                    ("Ctrl+Alt+Del", IconName::Lock, "Ctrl + Alt + Supr", "Ctrl Alt Supr"),
                     ("Ctrl+Shift+Esc", IconName::Activity, "Administrador de tareas", "Ctrl Shift Esc"),
                     ("Win", IconName::AppWindow, "Tecla Windows", "Win"),
                 ] {

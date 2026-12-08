@@ -1192,6 +1192,27 @@ pub mod win {
         }
     }
 
+    pub fn send_secure_attention(as_user: bool) {
+        use windows::core::{s, w};
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+
+        // Windows applies the local policy for software-generated secure attention.
+        unsafe {
+            let Ok(module) = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            else {
+                return;
+            };
+            if let Some(proc) = GetProcAddress(module, s!("SendSAS")) {
+                let send_sas: unsafe extern "system" fn(i32) = std::mem::transmute(proc);
+                send_sas(i32::from(as_user));
+            }
+            let _ = FreeLibrary(module);
+        }
+    }
+
     pub fn inject_special_combo(combo: &str) {
         let key_evt = |vk: u16, pressed: bool| {
             inject_input_event(&InputEvent::Key { vk, pressed });
@@ -1207,7 +1228,16 @@ pub mod win {
                 key_evt(0x09, false);
                 key_evt(0x12, false);
             }
-            "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => {
+            "Ctrl+Alt+Tab" => {
+                key_evt(0x11, true);
+                key_evt(0x12, true);
+                key_evt(0x09, true);
+                key_evt(0x09, false);
+                key_evt(0x12, false);
+                key_evt(0x11, false);
+            }
+            "Ctrl+Alt+Del" => send_secure_attention(true),
+            "Ctrl+Shift+Esc" => {
                 key_evt(0x11, true);
                 key_evt(0x10, true);
                 key_evt(0x1B, true);

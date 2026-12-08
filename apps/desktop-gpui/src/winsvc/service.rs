@@ -6,11 +6,14 @@ use super::{data_dir, service_identity_path, PipeRequest, PipeStatus, ServiceCon
 use crate::host::{generate_access_password, start_embedded_host, HostEvent};
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::windows::io::AsRawHandle;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use uuid::Uuid;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Pipes::GetNamedPipeClientSessionId;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
@@ -213,6 +216,11 @@ async fn pipe_server(server: String, tx: std::sync::mpsc::Sender<HostEvent>) {
         }
         let (server, tx) = (server.clone(), tx.clone());
         tokio::spawn(async move {
+            let mut session_id = 0;
+            // Windows identifies the pipe client. The request cannot choose its session ID.
+            let client_session = unsafe { GetNamedPipeClientSessionId(HANDLE(srv.as_raw_handle()), &mut session_id) }
+                .ok()
+                .map(|_| session_id);
             let (rd, mut wr) = tokio::io::split(srv);
             let mut line = String::new();
             let mut reader = BufReader::new(rd);
@@ -221,7 +229,7 @@ async fn pipe_server(server: String, tx: std::sync::mpsc::Sender<HostEvent>) {
                 return;
             }
             let resp = match serde_json::from_str::<PipeRequest>(line.trim()) {
-                Ok(req) => handle_request(req, server, tx).await,
+                Ok(req) => handle_request(req, server, tx, client_session).await,
                 Err(e) => with_state(|st| PipeStatus { error: Some(format!("pedido inválido: {e}")), ..st.clone() }),
             };
             if let Ok(mut out) = serde_json::to_string(&resp) {
@@ -233,13 +241,52 @@ async fn pipe_server(server: String, tx: std::sync::mpsc::Sender<HostEvent>) {
     }
 }
 
-async fn handle_request(req: PipeRequest, server: String, tx: std::sync::mpsc::Sender<HostEvent>) -> PipeStatus {
-    let snapshot = || PipeStatus { pending_consent: crate::host::pending_consent(), ..with_state(|st| st.clone()) };
+fn consent_for_console(
+    pending: Option<crate::host::ConsentRequest>,
+    client_session: Option<u32>,
+    current_console: Option<u32>,
+) -> Option<crate::host::ConsentRequest> {
+    pending.filter(|req| {
+        client_session.is_some()
+            && client_session == current_console
+            && client_session == req.windows_console_session
+    })
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    #[test]
+    fn consent_is_visible_only_in_the_original_console_session() {
+        let request = crate::host::ConsentRequest {
+            session_id: Uuid::new_v4(),
+            caller_name: "Técnico".into(),
+            allow_control: true,
+            recording: false,
+            windows_console_session: Some(2),
+        };
+        assert_eq!(consent_for_console(Some(request.clone()), Some(2), Some(2)), Some(request.clone()));
+        for (client, console) in [(Some(3), Some(2)), (None, Some(2)), (Some(2), None), (Some(3), Some(3))] {
+            assert!(consent_for_console(Some(request.clone()), client, console).is_none());
+        }
+    }
+}
+
+async fn handle_request(
+    req: PipeRequest,
+    server: String,
+    tx: std::sync::mpsc::Sender<HostEvent>,
+    client_session: Option<u32>,
+) -> PipeStatus {
+    let pending_consent = || consent_for_console(crate::host::pending_consent(), client_session, super::console_session_id());
+    let snapshot = || PipeStatus { pending_consent: pending_consent(), ..with_state(|st| st.clone()) };
     let reg = REG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match req {
         PipeRequest::Status => snapshot(),
         PipeRequest::Consent { session_id, accept } => {
-            let ok = crate::host::answer_consent(session_id, accept);
+            let ok = pending_consent().is_some_and(|req| req.session_id == session_id)
+                && crate::host::answer_consent(session_id, accept);
             PipeStatus {
                 error: (!ok).then(|| "El pedido de conexión ya no está pendiente".to_string()),
                 ..snapshot()

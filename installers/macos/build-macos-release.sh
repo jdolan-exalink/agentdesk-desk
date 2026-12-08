@@ -66,8 +66,9 @@ if [ "$SKIP_BUILD" != "1" ]; then
     cargo build --release -p agentdesk-desktop-gpui -p agentdesk-quicksupport
 fi
 
-DESKTOP_BIN="$ROOT_DIR/target/release/agentdesk-desktop-gpui"
-QS_BIN="$ROOT_DIR/target/release/agentdesk-quicksupport"
+TARGET_DIR="${CARGO_TARGET_DIR:-"$ROOT_DIR/target"}"
+DESKTOP_BIN="$TARGET_DIR/release/agentdesk-desktop-gpui"
+QS_BIN="$TARGET_DIR/release/agentdesk-quicksupport"
 ICON_SRC="$ROOT_DIR/logos/agentdesk-icono.png"
 
 for req in "$DESKTOP_BIN" "$QS_BIN" "$ICON_SRC"; do

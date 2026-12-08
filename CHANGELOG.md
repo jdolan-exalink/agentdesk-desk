@@ -4,6 +4,26 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.9 — 2026-12-03
+
+- En Windows multisesión, elegí la consola local o el usuario de una sesión RDP abierta. La autorización aparece solo en la sesión elegida.
+- AgentDesk recuerda el último usuario RDP elegido por equipo y lo destaca cuando hay una coincidencia única.
+
+## 0.3.8 — 2026-12-03
+
+- Al solicitar control remoto desde el menú contextual de un equipo de la organización, se envía el pedido sin contraseña del equipo y se muestra una animación hasta que la persona remota responda.
+- Si un contacto quedó asociado a un equipo fuera de la libreta, se usa su ID de conexión.
+- Se agregaron Ctrl + Alt + Tab y Ctrl + Alt + Supr al menú de atajos del visor.
+
+## 0.3.8-beta.2 — 2026-12-03
+
+- En equipos de la organización, «Control remoto (solicitar confirmación)» envía el pedido sin contraseña del equipo y muestra una animación mientras espera la autorización remota.
+
+## 0.3.8-beta.1 — 2026-12-03
+
+- Al solicitar confirmación desde el menú contextual, se muestra la espera y la respuesta del equipo remoto incluso con una contraseña guardada. Si el contacto quedó asociado a un equipo fuera de la libreta, se usa su ID de conexión.
+- Se agregaron Ctrl + Alt + Tab y Ctrl + Alt + Supr al menú de atajos del visor.
+
 ## 0.3.7 — 2026-12-02
 - Corrige un cierre inesperado al abrir una ventana de conexión (SSH o Escritorio Remoto) provocado por leer el estado de la ventana principal mientras se estaba creando la pestaña.
 

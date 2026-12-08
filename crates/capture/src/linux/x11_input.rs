@@ -241,7 +241,16 @@ pub fn inject_special_combo(combo: &str) {
             key(0x09, false);
             key(0x12, false);
         }
-        "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => {
+        "Ctrl+Alt+Tab" | "Ctrl+Alt+Del" => {
+            let vk = if combo == "Ctrl+Alt+Tab" { 0x09 } else { 0x2E };
+            key(0x11, true);
+            key(0x12, true);
+            key(vk, true);
+            key(vk, false);
+            key(0x12, false);
+            key(0x11, false);
+        }
+        "Ctrl+Shift+Esc" => {
             key(0x11, true);
             key(0x10, true);
             key(0x1B, true);
