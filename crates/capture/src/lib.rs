@@ -342,8 +342,8 @@ pub mod win {
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
     };
@@ -1170,25 +1170,148 @@ pub mod win {
                         },
                     },
                 },
-                InputEvent::Key { vk, pressed } => INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(*vk),
-                            wScan: 0,
-                            dwFlags: if *pressed {
-                                Default::default()
-                            } else {
-                                KEYEVENTF_KEYUP
+                InputEvent::Key { vk, pressed } => {
+                    // Con el código de tecla física (scancode) y la marca de "tecla extendida":
+                    // sin esto los juegos, las máquinas virtuales, el escritorio remoto y las
+                    // apps que leen scancodes no ven la tecla, y las flechas o Supr del bloque
+                    // de navegación pueden llegar como las del teclado numérico.
+                    let scan = MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC_EX);
+                    let mut flags = if *pressed { Default::default() } else { KEYEVENTF_KEYUP };
+                    if is_extended_vk(*vk) || (scan & 0xFF00) == 0xE000 {
+                        flags |= KEYEVENTF_EXTENDEDKEY;
+                    }
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(*vk),
+                                wScan: (scan & 0xFF) as u16,
+                                dwFlags: flags,
+                                time: 0,
+                                dwExtraInfo: 0,
                             },
-                            time: 0,
-                            dwExtraInfo: 0,
                         },
-                    },
-                },
+                    }
+                }
                 InputEvent::UnicodeChar { .. } => unreachable!(),
             };
             let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    /// Teclas del bloque extendido (las que en un teclado de 101 teclas llevan el prefijo E0).
+    fn is_extended_vk(vk: u16) -> bool {
+        matches!(
+            vk,
+            0x21..=0x28 // RePág, AvPág, Fin, Inicio, flechas
+                | 0x2C // Impr Pant
+                | 0x2D | 0x2E // Insert, Supr
+                | 0x5B | 0x5C | 0x5D // Win izq./der., Menú
+                | 0x6F // / del teclado numérico
+                | 0x90 // Bloq Num
+                | 0xA3 | 0xA5 // Control y Alt derechos
+                | 0xA6..=0xB7 // navegador, volumen y multimedia
+        )
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LockWorkStation() -> i32;
+    }
+
+    /// Ctrl+Alt+Supr de verdad (Secure Attention Sequence). Solo funciona desde un proceso
+    /// SYSTEM (el ayudante de sesión que lanza el servicio) y con la directiva
+    /// SoftwareSASGeneration, que se habilita acá para los servicios si no estaba.
+    fn send_sas() -> bool {
+        use windows::core::{s, w};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+        };
+        if !is_running_as_system() {
+            return false;
+        }
+        unsafe {
+            let mut key = HKEY::default();
+            if RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"),
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            )
+            .is_ok()
+            {
+                let mut cur: u32 = 0;
+                let mut len = std::mem::size_of::<u32>() as u32;
+                let have = RegQueryValueExW(
+                    key,
+                    w!("SoftwareSASGeneration"),
+                    None,
+                    None,
+                    Some(&mut cur as *mut u32 as *mut u8),
+                    Some(&mut len),
+                )
+                .is_ok();
+                // 1 = servicios, 3 = servicios y apps de accesibilidad.
+                if !have || (cur & 1) == 0 {
+                    let v: u32 = cur | 1;
+                    let _ = RegSetValueExW(
+                        key,
+                        w!("SoftwareSASGeneration"),
+                        0,
+                        REG_DWORD,
+                        Some(&v.to_le_bytes()),
+                    );
+                }
+                let _ = RegCloseKey(key);
+            }
+            let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
+                return false;
+            };
+            let Some(f) = GetProcAddress(lib, s!("SendSAS")) else {
+                return false;
+            };
+            let send: extern "system" fn(i32) = std::mem::transmute(f);
+            send(0);
+            true
+        }
+    }
+
+    /// ¿Este proceso corre como SYSTEM (LocalSystem)?
+    fn is_running_as_system() -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Security::{
+            GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY,
+            TOKEN_USER,
+        };
+        use windows::Win32::System::Threading::OpenProcessToken;
+        unsafe {
+            let mut tok = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+                return false;
+            }
+            let mut buf = [0u8; 256];
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                tok,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut _),
+                buf.len() as u32,
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(tok);
+            if !ok {
+                return false;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
         }
     }
 
@@ -1197,6 +1320,11 @@ pub mod win {
             inject_input_event(&InputEvent::Key { vk, pressed });
         };
         match combo {
+            "Ctrl+Alt+Del" if send_sas() => {}
+            "Lock" => unsafe {
+                follow_input_desktop_for_injection();
+                let _ = LockWorkStation();
+            },
             "Win" => {
                 key_evt(0x5B, true);
                 key_evt(0x5B, false);

@@ -55,6 +55,7 @@ extern "C" {
     fn ad_mac_mouse_wheel(delta_y: i32);
     fn ad_mac_key_event(keycode: u16, pressed: bool, flags: u64);
     fn ad_mac_unicode_char(utf16: *const u16, len: usize);
+    fn ad_mac_media_key(nx_key: i32, pressed: bool);
     fn ad_mac_cursor_pos(out_x: *mut f64, out_y: *mut f64) -> bool;
 
     fn ad_mac_clipboard_change_count() -> u32;
@@ -428,6 +429,19 @@ pub fn vk_to_macos_keycode(vk: u16) -> Option<u16> {
     Some(kc)
 }
 
+/// Teclas multimedia de Windows (VK_VOLUME_*, VK_MEDIA_*) → NX_KEYTYPE_* de macOS.
+pub fn vk_to_nx_media_key(vk: u16) -> Option<i32> {
+    Some(match vk {
+        0xAF => 0,  // VK_VOLUME_UP -> NX_KEYTYPE_SOUND_UP
+        0xAE => 1,  // VK_VOLUME_DOWN -> NX_KEYTYPE_SOUND_DOWN
+        0xAD => 7,  // VK_VOLUME_MUTE -> NX_KEYTYPE_MUTE
+        0xB3 => 16, // VK_MEDIA_PLAY_PAUSE -> NX_KEYTYPE_PLAY
+        0xB0 => 17, // VK_MEDIA_NEXT_TRACK -> NX_KEYTYPE_NEXT
+        0xB1 => 18, // VK_MEDIA_PREV_TRACK -> NX_KEYTYPE_PREVIOUS
+        _ => return None,
+    })
+}
+
 fn modifier_mask_for_vk(vk: u16) -> u64 {
     match vk {
         0x10 | 0xA0 | 0xA1 => CG_EVENT_FLAG_SHIFT,
@@ -467,7 +481,9 @@ pub fn inject_input_event(ev: &InputEvent) {
                     MOD_FLAGS.fetch_and(!mask, Ordering::Relaxed);
                 }
             }
-            if let Some(kc) = vk_to_macos_keycode(*vk) {
+            if let Some(nx) = vk_to_nx_media_key(*vk) {
+                unsafe { ad_mac_media_key(nx, *pressed) };
+            } else if let Some(kc) = vk_to_macos_keycode(*vk) {
                 let flags = MOD_FLAGS.load(Ordering::Relaxed);
                 unsafe { ad_mac_key_event(kc, *pressed, flags) };
             }
@@ -522,6 +538,16 @@ pub fn inject_special_combo(combo: &str) {
             ad_mac_key_event(0x30, true, CG_EVENT_FLAG_COMMAND);
             ad_mac_key_event(0x30, false, CG_EVENT_FLAG_COMMAND);
             ad_mac_key_event(0x37, false, 0);
+        },
+        "Lock" => unsafe {
+            // Bloquear pantalla: Control + Cmd + Q
+            let both = CG_EVENT_FLAG_COMMAND | CG_EVENT_FLAG_CONTROL;
+            ad_mac_key_event(0x3B, true, CG_EVENT_FLAG_CONTROL);
+            ad_mac_key_event(0x37, true, both);
+            ad_mac_key_event(0x0C, true, both);
+            ad_mac_key_event(0x0C, false, both);
+            ad_mac_key_event(0x37, false, CG_EVENT_FLAG_CONTROL);
+            ad_mac_key_event(0x3B, false, 0);
         },
         "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => unsafe {
             // Force Quit dialog: Cmd + Option + Esc

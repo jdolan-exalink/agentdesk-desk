@@ -424,6 +424,10 @@ pub fn inject_special_combo(combo: &str) -> bool {
     match combo {
         "Win" => key(0x5B, true) && key(0x5B, false),
         "Alt+Tab" => key(0x12, true) && key(0x09, true) && key(0x09, false) && key(0x12, false),
+        "Lock" => {
+            super::lock_session();
+            true
+        }
         "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => {
             key(0x11, true)
                 && key(0x10, true)

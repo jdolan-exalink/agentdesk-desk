@@ -35,7 +35,7 @@ pub fn vk_to_x11_keysym(vk: u16) -> Option<u32> {
         0x6D => Some(0xFFAD), // KP_Subtract
         0x6E => Some(0xFFAE), // KP_Decimal
         0x6F => Some(0xFFAF), // KP_Divide
-        0x70..=0x7B => Some(0xFFBE + (vk as u32 - 0x70)), // F1..F12
+        0x70..=0x87 => Some(0xFFBE + (vk as u32 - 0x70)), // F1..F24
         0x90 => Some(0xFF7F), // VK_NUMLOCK -> Num_Lock
         0x91 => Some(0xFF14), // VK_SCROLL -> Scroll_Lock
         0xA0 => Some(0xFFE1), // VK_LSHIFT
@@ -44,6 +44,15 @@ pub fn vk_to_x11_keysym(vk: u16) -> Option<u32> {
         0xA3 => Some(0xFFE4), // VK_RCONTROL
         0xA4 => Some(0xFFE9), // VK_LMENU (Alt_L)
         0xA5 => Some(0xFE03), // VK_RMENU (ISO_Level3_Shift / AltGr)
+        0xA6 => Some(0x1008FF26), // VK_BROWSER_BACK -> XF86Back
+        0xA7 => Some(0x1008FF27), // VK_BROWSER_FORWARD -> XF86Forward
+        0xAD => Some(0x1008FF12), // VK_VOLUME_MUTE -> XF86AudioMute
+        0xAE => Some(0x1008FF11), // VK_VOLUME_DOWN -> XF86AudioLowerVolume
+        0xAF => Some(0x1008FF13), // VK_VOLUME_UP -> XF86AudioRaiseVolume
+        0xB0 => Some(0x1008FF17), // VK_MEDIA_NEXT_TRACK -> XF86AudioNext
+        0xB1 => Some(0x1008FF16), // VK_MEDIA_PREV_TRACK -> XF86AudioPrev
+        0xB2 => Some(0x1008FF15), // VK_MEDIA_STOP -> XF86AudioStop
+        0xB3 => Some(0x1008FF14), // VK_MEDIA_PLAY_PAUSE -> XF86AudioPlay
         0xBA => Some(0x003B), // VK_OEM_1 (;)
         0xBB => Some(0x003D), // VK_OEM_PLUS (=)
         0xBC => Some(0x002C), // VK_OEM_COMMA (,)
@@ -134,6 +143,16 @@ pub fn vk_to_evdev(vk: u16) -> Option<u16> {
         0x70..=0x79 => Some(59 + (vk - 0x70)), // F1..F10
         0x7A => Some(87),  // F11
         0x7B => Some(88),  // F12
+        0x7C..=0x87 => Some(183 + (vk - 0x7C)), // F13..F24
+        0xA6 => Some(158), // KEY_BACK
+        0xA7 => Some(159), // KEY_FORWARD
+        0xAD => Some(113), // KEY_MUTE
+        0xAE => Some(114), // KEY_VOLUMEDOWN
+        0xAF => Some(115), // KEY_VOLUMEUP
+        0xB0 => Some(163), // KEY_NEXTSONG
+        0xB1 => Some(165), // KEY_PREVIOUSSONG
+        0xB2 => Some(166), // KEY_STOPCD
+        0xB3 => Some(164), // KEY_PLAYPAUSE
         0x90 => Some(69),  // KEY_NUMLOCK
         0x91 => Some(70),  // KEY_SCROLLLOCK
         0xBA => Some(39),  // KEY_SEMICOLON
