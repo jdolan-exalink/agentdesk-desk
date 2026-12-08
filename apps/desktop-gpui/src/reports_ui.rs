@@ -30,6 +30,12 @@ pub struct FeedAlert {
     pub device_id: Uuid,
     #[serde(default)]
     pub hostname: String,
+    /// ID de AgentDesk del equipo (servidor ≥ 0.3.11; antes viene vacío).
+    #[serde(default)]
+    pub public_code: String,
+    /// Nombre con que está agendado (servidor ≥ 0.3.11).
+    #[serde(default)]
+    pub alias: String,
     #[serde(default)]
     pub fingerprint: String,
     #[serde(default)]
@@ -400,6 +406,31 @@ fn ring(pct: Option<f32>, color: u32, track: u32, size: f32) -> impl IntoElement
 }
 
 impl Client {
+    /// Nombre con el que el usuario ve el equipo: alias de su agenda; si no está agendado, el
+    /// alias que manda el servidor; y si tampoco, el hostname que reporta el agente.
+    pub(crate) fn device_display_name(&self, did: Uuid, server_alias: &str, hostname: &str) -> String {
+        self.agenda
+            .iter()
+            .find(|a| a.device_id == Some(did))
+            .map(|a| a.alias.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(server_alias.trim().to_string()).filter(|s| !s.is_empty()))
+            .or_else(|| self.devices.iter().find(|d| d.id == did).map(|d| d.hostname.clone()).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| hostname.to_string())
+    }
+
+    /// ID del equipo agrupado («322 263 248»), o vacío si no se conoce.
+    pub(crate) fn device_code(&self, did: Uuid, fallback: &str) -> String {
+        let raw = self
+            .devices
+            .iter()
+            .find(|d| d.id == did)
+            .map(|d| d.public_code.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback.to_string());
+        if raw.trim().is_empty() { String::new() } else { group_id(&raw) }
+    }
+
     // ------------------------------------------------------------------
     // Datos
     // ------------------------------------------------------------------
@@ -669,7 +700,7 @@ impl Client {
 
     pub fn open_force_update_popup(&mut self, did: Uuid, error: Option<String>, cx: &mut Context<Self>) {
         let d = self.devices.iter().find(|x| x.id == did);
-        let hostname = d.map(|x| x.hostname.clone()).unwrap_or_else(|| did.to_string());
+        let hostname = d.map(|x| self.device_display_name(did, "", &x.hostname)).unwrap_or_else(|| did.to_string());
         let kind = d.map(|x| x.kind.clone()).unwrap_or_default();
         let os_name = d.map(|x| x.os_name.clone()).unwrap_or_default();
         let current_version = d
@@ -1226,7 +1257,8 @@ impl Client {
         let open = a.status == "open";
         let resolved = a.status == "resolved";
         let icon = rule_icon(a.rule.as_deref(), &a.fingerprint);
-        let title = if show_host { a.hostname.clone() } else { String::new() };
+        let title = if show_host { self.device_display_name(did, &a.alias, &a.hostname) } else { String::new() };
+        let code = if show_host { self.device_code(did, &a.public_code) } else { String::new() };
         let os_name = self.devices.iter().find(|d| d.id == did).map(|d| d.os_name.clone()).filter(|o| !o.is_empty());
         let meta = format!(
             "{}{}{}",
@@ -1279,7 +1311,11 @@ impl Client {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
-                                        .child(div().flex_1().min_w_0().text_xs().font_semibold().text_color(rgb(p.text)).truncate().child(title))
+                                        .child(div().min_w_0().text_xs().font_semibold().text_color(rgb(p.text)).truncate().child(title))
+                                        .when(!code.is_empty(), |d| {
+                                            d.child(div().flex_none().text_xs().font_family(MONO).text_color(rgb(p.muted)).child(code.clone()))
+                                        })
+                                        .child(div().flex_1())
                                         .when_some(os_name.clone(), |d, os| {
                                             d.child(
                                                 crate::os_icons::os_logo(&os)
@@ -1528,7 +1564,7 @@ impl Client {
             if devs.is_empty() {
                 continue;
             }
-            devs.sort_by_key(|d| d.hostname.to_lowercase());
+            devs.sort_by_key(|d| self.device_display_name(d.id, "", &d.hostname).to_lowercase());
             let collapsed = self.report_collapsed.contains(&gid);
             let g_alerts: usize = devs.iter().filter_map(|d| active.get(&d.id)).map(|a| a.0).sum();
             let g_crit = devs.iter().filter_map(|d| active.get(&d.id)).any(|a| a.1);
@@ -1578,7 +1614,7 @@ impl Client {
                         .when(on, |s| s.bg(rgb(p.active)))
                         .hover(move |s| if on { s } else { s.bg(rgb(p.raised)) })
                         .child(crate::os_icons::device_kind_icon(&d.icon_kind, &d.os_name, &d.kind).size(px(15.)).text_color(rgb(if on { p.accent } else { p.muted })))
-                        .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(if on { p.accent } else { p.text })).child(d.hostname.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(if on { p.accent } else { p.text })).child(self.device_display_name(d.id, "", &d.hostname)))
                         .child(
                             crate::os_icons::os_logo(&d.os_name)
                                 .flex_none()
@@ -1684,7 +1720,11 @@ impl Client {
         // Equipos con más alertas en el último día.
         let mut by_dev: HashMap<Uuid, (String, usize, bool)> = HashMap::new();
         for a in self.alert_feed.iter().filter(|a| a.status != "resolved") {
-            let e = by_dev.entry(a.device_id).or_insert((a.hostname.clone(), 0, false));
+            let e = by_dev.entry(a.device_id).or_insert_with(|| {
+                let code = self.device_code(a.device_id, &a.public_code);
+                let name = self.device_display_name(a.device_id, &a.alias, &a.hostname);
+                (if code.is_empty() { name } else { format!("{name} · {code}") }, 0, false)
+            });
             e.1 += 1;
             e.2 |= a.severity == "critical";
         }
@@ -1772,7 +1812,10 @@ impl Client {
         let dev = self.devices.iter().find(|d| d.id == did).cloned();
         let report = self.report_data.clone().unwrap_or(Value::Null);
         let rd = report.get("device").cloned().unwrap_or(Value::Null);
-        let host = dev.as_ref().map(|d| d.hostname.clone()).or_else(|| rd.get("hostname").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+        let raw_host = dev.as_ref().map(|d| d.hostname.clone()).or_else(|| rd.get("hostname").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+        let host = self.device_display_name(did, "", &raw_host);
+        // Si está agendado con otro nombre, mostramos también el hostname real del agente.
+        let show_raw_host = !raw_host.is_empty() && raw_host != host;
         let online = dev.as_ref().map(|d| d.status == "online").unwrap_or(false);
         let ignores = report.get("ignores").and_then(Value::as_array).cloned().unwrap_or_default();
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1811,6 +1854,7 @@ impl Client {
                             .text_xs()
                             .text_color(rgb(p.muted))
                             .child(div().font_family(MONO).child(group_id(&s(&rd, "public_code"))))
+                            .when(show_raw_host, |d| d.child(format!("equipo {raw_host}")))
                             .child(s(&rd, "os_name"))
                             .when(!s(&rd, "agent_version").is_empty(), |d| d.child(format!("agente {}", s(&rd, "agent_version")))),
                     ),
