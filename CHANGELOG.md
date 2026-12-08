@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.11 — 2026-12-08
+
+- Con varias máquinas abiertas, la barra de tareas de Windows muestra una miniatura por sesión: un clic la trae al frente y la X la desconecta.
+- En Mac, el menú del ícono del Dock lista las sesiones abiertas; en Linux, el menú de la bandeja.
+- Agenda: el ID aparece junto al nombre, las columnas se acomodan al ancho de la ventana, hay un botón para copiar el ID y los equipos apagados muestran hace cuánto se desconectaron.
+
 ## 0.3.10 — 2026-12-08
 
 - Ctrl+Alt+Supr ahora llega a la pantalla de bloqueo e inicio de sesión de Windows: lo genera el servicio de AgentDesk.
