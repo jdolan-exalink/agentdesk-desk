@@ -7950,6 +7950,10 @@ fn main() {
             winsvc::drag_probe::run_cli();
             return;
         }
+        if args.iter().any(|a| a == "--clip-probe") {
+            winsvc::drag_probe::run_clip_cli();
+            return;
+        }
         if args.iter().any(|a| a == "--install") {
             std::process::exit(winsvc::install::cli_install(&args));
         }

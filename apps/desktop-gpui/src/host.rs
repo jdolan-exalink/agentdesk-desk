@@ -1,6 +1,6 @@
 use agentdesk_capture::win::{
     clipboard_sequence_number, current_process_private_mb, enumerate_monitors,
-    inject_special_combo, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
+    inject_special_combo, read_clipboard_text, write_clipboard_files,
     write_clipboard_text, WallpaperBlackoutGuard, WindowsCapturer,
 };
 use agentdesk_capture::{
@@ -1026,7 +1026,7 @@ pub(crate) async fn run_incoming_host_session(
                 let seq = clipboard_sequence_number();
                 // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
                 // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
-                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                let paths = if seq != last_clip_seq { session_clipboard_paths() } else { None };
                 if let Some(paths) = paths {
                     last_clip_seq = seq;
                     if !paths.is_empty() && fs.peer_ready && allow_control {
@@ -1732,5 +1732,17 @@ fn dragged_selection() -> Vec<String> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+/// Archivos copiados en este equipo (`None` = portapapeles ocupado, reintentar).
+fn session_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+    #[cfg(windows)]
+    {
+        crate::winsvc::drag_probe::clipboard_paths()
+    }
+    #[cfg(not(windows))]
+    {
+        agentdesk_capture::win::try_read_clipboard_paths()
     }
 }
