@@ -9,6 +9,8 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 - Ctrl+Alt+Supr ahora llega a la pantalla de bloqueo e inicio de sesión de Windows: lo genera el servicio de AgentDesk.
 - Ctrl+Alt+Fin en el visor envía Ctrl+Alt+Supr al equipo remoto, como en Escritorio remoto.
 - El equipo remoto Windows usa durante la sesión la misma distribución de teclado que tu equipo, y al terminar vuelve a la suya.
+- Copiar archivos o carpetas en el equipo remoto y pegarlos en el tuyo funciona también con carpetas y archivos grandes, con progreso.
+- En Windows podés arrastrar archivos desde la pantalla remota y soltarlos en una carpeta o en tu escritorio.
 
 ## 0.3.9 — 2026-12-08
 
