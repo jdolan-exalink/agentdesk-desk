@@ -58,8 +58,7 @@ impl Client {
                     return;
                 };
                 match result {
-                    // Juan (2026-12-08): siempre preguntar consola o sesión antes de conectar,
-                    // aunque no haya sesiones RDP abiertas.
+                    // Se llega acá solo si se eligió "Elegir sesión de Windows (RDP)…".
                     Ok(sessions) => {
                         if sessions.is_empty()
                             && this.cfg.windows_session_users.contains_key(&device_id.to_string())
