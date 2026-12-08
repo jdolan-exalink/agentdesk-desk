@@ -39,6 +39,10 @@ pub enum AudioCodec {
 /// ignora acciones desconocidas).
 pub const AUDIO_OPUS_ACTION: &str = "audio-opus";
 
+/// Visor → host: el técnico sacó del visor un arrastre empezado en el equipo remoto. El host
+/// cancela el arrastre allá y contesta `ControlMessage::DragSelection` con lo arrastrado.
+pub const DRAG_OUT_ACTION: &str = "drag-out";
+
 // Grabación consentida (todas viajan como `SessionAction`, que un par viejo ignora):
 /// Visor → host: el técnico quiere grabar. El host le pregunta a la persona frente al equipo.
 pub const RECORD_REQUEST_ACTION: &str = "record-request";
@@ -344,6 +348,12 @@ pub enum ControlMessage {
         total_bytes: u64,
         total_files: u32,
     },
+    /// Host → visor, respuesta a `SessionAction { action: DRAG_OUT_ACTION }`: lo que se estaba
+    /// arrastrando en el equipo remoto (rutas remotas; vacío si no se pudo saber). Solo se
+    /// manda a un visor que preguntó, así un par viejo nunca la recibe.
+    DragSelection {
+        paths: Vec<String>,
+    },
 }
 
 /// 1: explorador v2. 2: copias reanudables y SHA-256 por archivo (`FsItemAck`/`FsItemEnd`).
@@ -437,6 +447,18 @@ impl DataPacket {
 // Agent Control WebSocket Messages (/ws/agent)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WindowsSessionKey {
+    pub id: u32,
+    pub logon_time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsSession {
+    pub key: WindowsSessionKey,
+    pub username: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerToAgentMessage {
@@ -457,6 +479,8 @@ pub enum ServerToAgentMessage {
         /// y el servidor no le manda estas sesiones.
         #[serde(default)]
         require_consent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windows_session: Option<WindowsSessionKey>,
     },
     TerminateSession {
         session_id: Uuid,
@@ -514,6 +538,9 @@ pub enum ServerToAgentMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentToServerMessage {
+    WindowsSessions {
+        sessions: Vec<WindowsSession>,
+    },
     Heartbeat {
         screen_width: i32,
         screen_height: i32,

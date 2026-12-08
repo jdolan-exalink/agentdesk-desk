@@ -11,7 +11,8 @@ pub mod x11_input;
 use crate::{CaptureBackend, CaptureError, RawFrame, ScreenCapturer};
 use agentdesk_protocol::{CursorShape, InputEvent, MonitorInfo};
 pub use clipboard::{
-    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, try_read_clipboard_paths,
+    write_clipboard_files,
     write_clipboard_text,
 };
 pub use wallpaper::WallpaperBlackoutGuard;
@@ -135,6 +136,18 @@ pub fn cursor_is_at(target: (i32, i32)) -> bool {
         true
     } else {
         x11_input::cursor_is_at(target)
+    }
+}
+
+/// Bloquea la sesión gráfica (systemd-logind; si no, el protector de pantalla).
+pub(crate) fn lock_session() {
+    let ok = std::process::Command::new("loginctl")
+        .arg("lock-sessions")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = std::process::Command::new("xdg-screensaver").arg("lock").status();
     }
 }
 

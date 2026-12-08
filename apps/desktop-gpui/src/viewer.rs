@@ -1,9 +1,10 @@
 use crate::file_browser::{progress_bar, FileBrowser, FsCmd, TransferBook, TransferState};
 use crate::host::{now_ms, runtime};
+use crate::remote_keys;
 use agentdesk_transport::fs::{FsEngine, FsEvent, FsRole};
 use crate::theme::{render_hardware_resources, Palette, DARK, LIGHT};
 use agentdesk_capture::win::{
-    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    clipboard_sequence_number, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
     write_clipboard_text,
 };
 use agentdesk_capture::{
@@ -49,6 +50,7 @@ pub enum ReconnectTarget {
         label: String,
         allow_control: bool,
         consent: bool,
+        windows_session: Option<agentdesk_protocol::WindowsSessionKey>,
     },
 }
 
@@ -83,6 +85,27 @@ pub struct ViewerLaunch {
     pub initial_panel: Option<String>,
     pub on_ended: Sender<ViewerEndedNotice>,
     pub client: Option<WeakEntity<crate::Client>>,
+}
+
+/// Arrastre empezado en el equipo remoto que salió de la ventana del visor (Windows).
+#[derive(Debug)]
+enum DragOut {
+    /// El puntero salió del visor con el botón apretado: preguntarle al host qué arrastra.
+    Left,
+    /// Se soltó afuera; la carpeta local bajo el puntero (Explorador o escritorio), si hay.
+    Dropped(Option<PathBuf>),
+}
+
+/// Qué hacer con un arrastre remoto soltado: carpeta destino (si se copia) y aviso.
+fn drag_out_outcome(paths: &[String], dest: &Option<PathBuf>) -> (Option<PathBuf>, String) {
+    match dest {
+        None => (None, "Para copiar archivos del remoto, soltalos sobre una carpeta del Explorador o el escritorio".into()),
+        Some(_) if paths.is_empty() => (
+            None,
+            "No se pudo saber qué archivos se arrastraban: arrastrá desde el Explorador de Windows o usá copiar y pegar".into(),
+        ),
+        Some(d) => (Some(d.clone()), format!("Copiando {} elemento(s) del remoto a {}", paths.len(), d.display())),
+    }
 }
 
 enum TunnelEvent {
@@ -174,6 +197,14 @@ pub struct RemoteSession {
     label: SharedString,
     os_name: String,
     allow_control: bool,
+    /// Teclado del remoto: modificadores y teclas que dejamos apretados allá.
+    kb: remote_keys::RemoteKeyboard,
+    /// El visor tiene el teclado (ventana activa, foco en la pantalla remota y control).
+    kb_active: bool,
+    /// Distribución de teclado ya informada al remoto y cuándo se miró por última vez.
+    layout_sent: Option<String>,
+    layout_checked: Instant,
+    layout_sent_at: Instant,
     server_url: String,
     auth_token: Option<String>,
     device_id: Option<Uuid>,
@@ -189,6 +220,11 @@ pub struct RemoteSession {
     out_tx: tokio_mpsc::UnboundedSender<DataPacket>,
     file_tx: tokio_mpsc::UnboundedSender<(Vec<PathBuf>, FileDropTarget)>,
     fs_cmd_tx: tokio_mpsc::UnboundedSender<FsCmd>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    drag_tx: tokio_mpsc::UnboundedSender<DragOut>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Hay un hilo mirando si el arrastre sale del visor.
+    drag_watch: Arc<std::sync::atomic::AtomicBool>,
     /// None = esperando saludo del host; Some(true) = explorador v2 disponible.
     fs_ready: Option<bool>,
     fs_book: TransferBook,
@@ -316,6 +352,7 @@ impl RemoteSession {
         let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<DataPacket>();
         let (file_tx, mut file_rx) = tokio_mpsc::unbounded_channel::<(Vec<PathBuf>, FileDropTarget)>();
         let (fs_cmd_tx, mut fs_cmd_rx) = tokio_mpsc::unbounded_channel::<FsCmd>();
+        let (drag_tx, mut drag_rx) = tokio_mpsc::unbounded_channel::<DragOut>();
         let file_tx_legacy = file_tx.clone();
         let (ev_tx, ev_rx) = mpsc::channel::<TunnelEvent>();
         let ws_url = launch.ws_url.clone();
@@ -561,6 +598,10 @@ impl RemoteSession {
                     delay_secs: None,
                 }))
                 .await;
+            // Arrastrar del remoto al local: respuesta del host y dónde se soltó.
+            let mut drag_active = false;
+            let mut drag_paths: Option<Vec<String>> = None;
+            let mut drag_drop: Option<(Option<PathBuf>, Instant)> = None;
             let mut tick_n = 0u32;
             let mut last_vf_seq = 0u64;
             let mut last_kf_req = Instant::now() - Duration::from_secs(2);
@@ -600,13 +641,25 @@ impl RemoteSession {
                         }
                     }
                     _ = clip_tick.tick() => {
+                        // Host viejo o no Windows: nunca contesta qué se arrastraba.
+                        if drag_active && drag_paths.is_none() && drag_drop.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5)) {
+                            drag_active = false;
+                            let _ = ev_tx.send(TunnelEvent::FileAck(
+                                "El equipo remoto no permite arrastrar archivos hacia afuera (requiere AgentDesk 0.3.10 en Windows): usá copiar y pegar".into(),
+                            ));
+                        }
                         let seq = clipboard_sequence_number();
-                        if seq != last_clip_seq {
+                        // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                        // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                        let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                        if let Some(paths) = paths {
                             last_clip_seq = seq;
-                            let files = read_clipboard_files();
-                            if !files.is_empty() && fs.peer_ready {
-                                fs.push(Uuid::new_v4(), files, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                            } else if !files.is_empty() {
+                            if !paths.is_empty() && fs.peer_ready {
+                                // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                                fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                            } else if !paths.is_empty() {
+                                // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                                let files = agentdesk_capture::legacy_clipboard_files(&paths);
                                 if let Ok(n) = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await {
                                     if n > 0 {
                                         let _ = ev_tx.send(TunnelEvent::Clipboard(format!("{n} archivo(s) listos para pegar")));
@@ -618,6 +671,36 @@ impl RemoteSession {
                                     let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::ClipboardText { text: txt })).await;
                                 }
                             }
+                        }
+                    }
+                    Some(cmd) = drag_rx.recv() => {
+                        match cmd {
+                            DragOut::Left => {
+                                drag_active = true;
+                                drag_paths = None;
+                                drag_drop = None;
+                                let _ = tunnel
+                                    .send_packet(&DataPacket::Control(ControlMessage::SessionAction {
+                                        action: agentdesk_protocol::DRAG_OUT_ACTION.into(),
+                                        target_user: None,
+                                        delay_secs: None,
+                                    }))
+                                    .await;
+                                let _ = ev_tx.send(TunnelEvent::FileAck("Soltá sobre una carpeta o el escritorio para copiar ahí".into()));
+                            }
+                            DragOut::Dropped(dest) => {
+                                if drag_active {
+                                    drag_drop = Some((dest, Instant::now()));
+                                }
+                            }
+                        }
+                        if let (true, Some(paths), Some((dest, _))) = (drag_active, &drag_paths, &drag_drop) {
+                            let (to, msg) = drag_out_outcome(paths, dest);
+                            if let Some(to) = to {
+                                fs.pull(Uuid::new_v4(), paths.clone(), to, agentdesk_protocol::FsConflict::KeepBoth);
+                            }
+                            let _ = ev_tx.send(TunnelEvent::FileAck(msg));
+                            drag_active = false;
                         }
                     }
                     Some(cmd) = fs_cmd_rx.recv() => {
@@ -798,6 +881,20 @@ impl RemoteSession {
                             Ok(DataPacket::Control(ControlMessage::MonitorList { monitors, active_index })) => {
                                 let _ = ev_tx.send(TunnelEvent::Monitors { monitors, active_index });
                             }
+                            Ok(DataPacket::Control(ControlMessage::DragSelection { paths })) => {
+                                if drag_active {
+                                    if let Some((dest, _)) = &drag_drop {
+                                        let (to, msg) = drag_out_outcome(&paths, dest);
+                                        if let Some(to) = to {
+                                            fs.pull(Uuid::new_v4(), paths, to, agentdesk_protocol::FsConflict::KeepBoth);
+                                        }
+                                        let _ = ev_tx.send(TunnelEvent::FileAck(msg));
+                                        drag_active = false;
+                                    } else {
+                                        drag_paths = Some(paths);
+                                    }
+                                }
+                            }
                             Ok(DataPacket::Control(ControlMessage::ClipboardText { text })) => {
                                 write_clipboard_text(&text);
                                 last_clip_text = text.clone();
@@ -922,6 +1019,15 @@ impl RemoteSession {
             label: launch.label.into(),
             os_name: launch.os_name,
             allow_control: launch.allow_control,
+            kb: {
+                let mut kb = remote_keys::RemoteKeyboard::new(cfg!(target_os = "macos"));
+                kb.swap_ctrl_cmd = SWAP_CTRL_CMD.load(std::sync::atomic::Ordering::Relaxed);
+                kb
+            },
+            kb_active: false,
+            layout_sent: None,
+            layout_checked: Instant::now(),
+            layout_sent_at: Instant::now(),
             server_url: launch.server_url,
             auth_token: launch.auth_token,
             device_id: launch.device_id,
@@ -936,6 +1042,8 @@ impl RemoteSession {
             out_tx,
             file_tx,
             fs_cmd_tx,
+            drag_tx,
+            drag_watch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             fs_ready: None,
             fs_book: TransferBook::default(),
             files_win: None,
@@ -1202,6 +1310,7 @@ impl RemoteSession {
     }
 
     pub(crate) fn drain_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_keyboard_focus(window);
         let mut latest_frame: Option<(u32, u32, Vec<u8>, f32)> = None;
         let mut changed = false;
 
@@ -1543,6 +1652,12 @@ impl RemoteSession {
     }
 
     pub fn finish_session(&mut self, reboot_arm: bool) {
+        if !self.closed {
+            let events = self.kb.release_all();
+            self.send_inputs(events);
+            crate::keyboard_grab::clear_target(self.session_id);
+            self.kb_active = false;
+        }
         self.closed = true;
         self.manual_disconnect = true;
         self.close_file_browser = true;
@@ -1657,6 +1772,23 @@ impl RemoteSession {
             ((px - ox) / dw).clamp(0.0, 1.0),
             ((py - oy) / dh).clamp(0.0, 1.0),
         )
+    }
+
+    /// Mira (en un hilo) si un arrastre empezado en el remoto sale de la ventana del visor, y
+    /// dónde se suelta. Solo Windows: el visor no recibe el soltar fuera de su ventana.
+    fn start_drag_watch(&self) {
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::Ordering;
+            if self.drag_watch.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let (running, tx, out) = (self.drag_watch.clone(), self.drag_tx.clone(), self.out_tx.clone());
+            std::thread::spawn(move || {
+                drag_watch_loop(&tx, &out);
+                running.store(false, Ordering::Release);
+            });
+        }
     }
 
     fn send_dropped_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
@@ -1847,49 +1979,167 @@ impl RemoteSession {
     }
 }
 
-fn map_gpui_key_to_vk(key: &str) -> Option<u16> {
-    match key.to_ascii_lowercase().as_str() {
-        "enter" => Some(0x0D),
-        "tab" => Some(0x09),
-        "backspace" => Some(0x08),
-        "escape" => Some(0x1B),
-        "space" => Some(0x20),
-        "delete" => Some(0x2E),
-        "insert" => Some(0x2D),
-        "home" => Some(0x24),
-        "end" => Some(0x23),
-        "pageup" => Some(0x21),
-        "pagedown" => Some(0x22),
-        "left" => Some(0x25),
-        "up" => Some(0x26),
-        "right" => Some(0x27),
-        "down" => Some(0x28),
-        "shift" => Some(0x10),
-        "control" => Some(0x11),
-        "alt" => Some(0x12),
-        "f1" => Some(0x70),
-        "f2" => Some(0x71),
-        "f3" => Some(0x72),
-        "f4" => Some(0x73),
-        "f5" => Some(0x74),
-        "f6" => Some(0x75),
-        "f7" => Some(0x76),
-        "f8" => Some(0x77),
-        "f9" => Some(0x78),
-        "f10" => Some(0x79),
-        "f11" => Some(0x7A),
-        "f12" => Some(0x7B),
-        s if s.len() == 1 => {
-            let b = s.as_bytes()[0];
-            if b.is_ascii_lowercase() {
-                Some((b - b'a' + 0x41) as u16)
-            } else if b.is_ascii_digit() {
-                Some(b as u16)
-            } else {
-                None
+fn mods_of(m: &Modifiers) -> remote_keys::Mods {
+    remote_keys::Mods { control: m.control, alt: m.alt, shift: m.shift, platform: m.platform }
+}
+
+impl RemoteSession {
+    fn send_inputs(&self, events: Vec<InputEvent>) {
+        for e in events {
+            let _ = self.out_tx.send(DataPacket::Input(e));
+        }
+    }
+
+    /// Suelta en el remoto todo lo que quedó apretado y recuerda si el visor tiene el teclado.
+    fn update_keyboard_focus(&mut self, window: &Window) {
+        let active = self.allow_control
+            && !self.closed
+            && window.is_window_active()
+            && self.focus_handle.is_focused(window);
+        if self.kb_active && !active {
+            self.layout_sent = None;
+            let events = self.kb.release_all();
+            self.send_inputs(events);
+        }
+        if active && (self.layout_sent.is_none() || self.layout_checked.elapsed() >= Duration::from_secs(2)) {
+            // El remoto usa la misma distribución de teclado que el técnico (y vuelve a la suya
+            // al terminar la sesión).
+            self.layout_checked = Instant::now();
+            if let Some(klid) = crate::local_layout::current_klid() {
+                // También se repite cada tanto por si la sesión se reconectó (el host la
+                // restaura al cortar y no hace nada si ya está puesta).
+                if self.layout_sent.as_deref() != Some(klid.as_str())
+                    || self.layout_sent_at.elapsed() >= Duration::from_secs(30)
+                {
+                    self.send_control(ControlMessage::SpecialKey { combo: format!("Layout:{klid}") });
+                    self.layout_sent = Some(klid);
+                    self.layout_sent_at = Instant::now();
+                }
             }
         }
-        _ => None,
+        if active != self.kb_active {
+            self.kb_active = active;
+            #[cfg(target_os = "linux")]
+            crate::keyboard_grab::set_window_grab(window, active);
+            if active {
+                crate::keyboard_grab::set_target(Some(crate::keyboard_grab::GrabTarget {
+                    session_id: self.session_id,
+                    tx: self.out_tx.clone(),
+                    swap_ctrl_cmd: self.kb.swap_ctrl_cmd,
+                }));
+            } else {
+                crate::keyboard_grab::clear_target(self.session_id);
+            }
+        }
+    }
+
+    fn set_swap_ctrl_cmd(&mut self, on: bool) {
+        let events = self.kb.release_all();
+        self.send_inputs(events);
+        self.kb.swap_ctrl_cmd = on;
+        SWAP_CTRL_CMD.store(on, std::sync::atomic::Ordering::Relaxed);
+        // Que el capturador de atajos del sistema tome el cambio.
+        if self.kb_active {
+            self.kb_active = false;
+            crate::keyboard_grab::clear_target(self.session_id);
+        }
+    }
+
+    /// Escribe el texto del portapapeles local en el remoto como si se tipeara (pantallas de
+    /// inicio de sesión, BIOS, consolas donde pegar no anda).
+    fn type_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            self.status_line = "El portapapeles no tiene texto".into();
+            return;
+        };
+        const MAX: usize = 4000;
+        let n = text.chars().count();
+        let text: String = text.chars().take(MAX).collect();
+        let events = self.kb.text(&text);
+        self.send_inputs(events);
+        self.status_line = if n > MAX {
+            format!("Se escribieron los primeros {MAX} caracteres del portapapeles")
+        } else {
+            format!("Se escribieron {n} caracteres del portapapeles")
+        };
+    }
+
+    fn send_chord(&mut self, vks: &[u16]) {
+        self.send_inputs(remote_keys::RemoteKeyboard::chord(vks));
+    }
+}
+
+/// Recordar "Intercambiar Ctrl ⇄ Cmd" para las próximas sesiones de esta ejecución.
+static SWAP_CTRL_CMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl EntityInputHandler for RemoteSession {
+    fn text_for_range(
+        &mut self,
+        _range: std::ops::Range<usize>,
+        _adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if !self.allow_control || text.is_empty() {
+            return;
+        }
+        let events = self.kb.text(text);
+        self.send_inputs(events);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        _new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // Composición en curso (tecla muerta o IME): se manda recién el texto final.
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
     }
 }
 
@@ -2016,6 +2266,7 @@ impl Render for RemoteSession {
                                             pressed: true,
                                         },
                                     ));
+                                    this.start_drag_watch();
                                 }),
                             )
                             .on_mouse_up(
@@ -2085,66 +2336,46 @@ impl Render for RemoteSession {
                                     ));
                                 }
                             }))
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| {
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                // Shortcuts (Ctrl+C, Ctrl+V, Alt+F4, Win+E...): GPUI does not send
-                                // key-down for the modifiers themselves and letters were never sent
-                                // as key-down, so the remote only got "C up". Replay the whole
-                                // chord as virtual keys instead of typing a character.
-                                let m = &ev.keystroke.modifiers;
-                                if m.control || m.alt || m.platform {
-                                    if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                        if !matches!(vk, 0x10 | 0x11 | 0x12) {
-                                            let mut mods: Vec<u16> = Vec::new();
-                                            if m.control { mods.push(0x11); }
-                                            if m.alt { mods.push(0x12); }
-                                            if m.shift { mods.push(0x10); }
-                                            if m.platform { mods.push(0x5B); }
-                                            let key = |vk: u16, pressed: bool| DataPacket::Input(InputEvent::Key { vk, pressed });
-                                            for &k in &mods {
-                                                let _ = this.out_tx.send(key(k, true));
-                                            }
-                                            let _ = this.out_tx.send(key(vk, true));
-                                            let _ = this.out_tx.send(key(vk, false));
-                                            for &k in mods.iter().rev() {
-                                                let _ = this.out_tx.send(key(k, false));
-                                            }
-                                            return;
-                                        }
-                                    }
+                                let k = &ev.keystroke;
+                                // Ctrl+Alt+Fin = Ctrl+Alt+Supr en el remoto (como en Escritorio
+                                // remoto): el Ctrl+Alt+Supr de este teclado no sale de esta PC.
+                                if k.key == "end" && k.modifiers.control && k.modifiers.alt && !k.modifiers.platform {
+                                    this.send_control(ControlMessage::SpecialKey { combo: "Ctrl+Alt+Del".into() });
+                                    cx.stop_propagation();
+                                    return;
                                 }
-                                if !ev.is_held {
-                                    if let Some(kc) = &ev.keystroke.key_char {
-                                        for ch in kc.chars() {
-                                            if !ch.is_control() {
-                                                let _ = this.out_tx.send(DataPacket::Input(
-                                                    InputEvent::UnicodeChar { ch },
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    if vk < 0x30 {
-                                        let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                            vk,
-                                            pressed: true,
-                                        }));
-                                    }
+                                let (events, handled) = this.kb.key_down(
+                                    &k.key,
+                                    mods_of(&k.modifiers),
+                                    k.key_char.as_deref(),
+                                    ev.prefer_character_input,
+                                );
+                                this.send_inputs(events);
+                                // Texto: sigue hasta el canal de escritura de la ventana (acentos,
+                                // AltGr, IME) y llega por `replace_text_in_range`. El resto fue al
+                                // remoto y no tiene que actuar también acá (F10 abría el menú del
+                                // sistema, Alt+F4 cerraba el visor...).
+                                if handled {
+                                    cx.stop_propagation();
                                 }
                             }))
                             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
                                 if !this.allow_control {
                                     return;
                                 }
-                                if let Some(vk) = map_gpui_key_to_vk(&ev.keystroke.key) {
-                                    let _ = this.out_tx.send(DataPacket::Input(InputEvent::Key {
-                                        vk,
-                                        pressed: false,
-                                    }));
+                                let events = this.kb.key_up(&ev.keystroke.key);
+                                this.send_inputs(events);
+                            }))
+                            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, _| {
+                                if !this.allow_control || !this.focus_handle.is_focused(window) {
+                                    return;
                                 }
+                                let events = this.kb.modifiers_changed(mods_of(&ev.modifiers));
+                                this.send_inputs(events);
                             }))
                             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                                 this.send_dropped_files(paths.paths(), cx);
@@ -2163,11 +2394,20 @@ impl Render for RemoteSession {
                                 }
                                 let fdims = self.frame_dims;
                                 let bounds_paint = self.viewport_bounds.clone();
+                                let input_focus = self.focus_handle.clone();
+                                let input_entity = cx.entity();
                                 canvas(
                                     move |bounds, _, _| {
                                         bounds_paint.set(bounds);
                                     },
-                                    move |bounds, (), window, _| {
+                                    move |bounds, (), window, cx| {
+                                        // Canal de escritura: el texto (con acentos, AltGr o IME)
+                                        // llega a `replace_text_in_range` y se manda al remoto.
+                                        window.handle_input(
+                                            &input_focus,
+                                            ElementInputHandler::new(bounds, input_entity.clone()),
+                                            cx,
+                                        );
                                         if all_strokes.is_empty() {
                                             return;
                                         }
@@ -3180,14 +3420,57 @@ impl RemoteSession {
             }
             "kbd" => {
                 card = card.child(menu_head("Enviar atajo", p));
-                for (combo, icon, text, hint) in [
-                    ("Alt+Tab", IconName::Layers, "Alt+Tab", "Alt Tab"),
-                    ("Ctrl+Shift+Esc", IconName::Activity, "Administrador de tareas", "Ctrl Shift Esc"),
-                    ("Win", IconName::AppWindow, "Tecla Windows", "Win"),
-                ] {
+                // Atajos que el equipo local se queda (o que no existen en este teclado).
+                // `Special` los resuelve el host según su sistema; `Chord` son teclas
+                // virtuales (Win = Cmd en Mac).
+                enum Shortcut {
+                    Special(&'static str),
+                    Chord(&'static [u16]),
+                    TypeClipboard,
+                }
+                let remote_mac = remote_keys::is_mac_os_name(&self.os_name);
+                let remote_linux = remote_keys::is_linux_os_name(&self.os_name);
+                let items: Vec<(&'static str, IconName, &'static str, &'static str, Shortcut)> = if remote_linux {
+                    // Linux: Super = tecla Windows. Los atajos son los de GNOME y KDE.
+                    vec![
+                        ("super", IconName::AppWindow, "Tecla Super (actividades)", "Super", Shortcut::Special("Win")),
+                        ("lock", IconName::Lock, "Bloquear sesión", "Super L", Shortcut::Special("Lock")),
+                        ("term", IconName::SquareTerminal, "Abrir terminal", "Ctrl Alt T", Shortcut::Chord(&[0x11, 0x12, 0x54])),
+                        ("run", IconName::Search, "Ejecutar comando", "Alt F2", Shortcut::Chord(&[0x12, 0x71])),
+                        ("tab", IconName::Layers, "Cambiar de ventana", "Alt Tab", Shortcut::Special("Alt+Tab")),
+                        ("cad", IconName::Activity, "Ctrl+Alt+Supr (cerrar sesión)", "Ctrl Alt Supr", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("prt", IconName::Camera, "Captura de pantalla", "Impr Pant", Shortcut::Chord(&[0x2C])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                } else if remote_mac {
+                    vec![
+                        ("cad", IconName::Activity, "Forzar salida de apps", "⌘ ⌥ Esc", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("lock", IconName::Lock, "Bloquear pantalla", "⌃ ⌘ Q", Shortcut::Special("Lock")),
+                        ("spot", IconName::Search, "Spotlight", "⌘ Espacio", Shortcut::Chord(&[0x5B, 0x20])),
+                        ("tab", IconName::Layers, "Cambiar de app", "⌘ Tab", Shortcut::Special("Alt+Tab")),
+                        ("shot", IconName::Camera, "Captura de pantalla", "⌘ ⇧ 4", Shortcut::Chord(&[0x5B, 0x10, 0x34])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                } else {
+                    vec![
+                        ("cad", IconName::Activity, "Ctrl+Alt+Supr", "Ctrl Alt Supr", Shortcut::Special("Ctrl+Alt+Del")),
+                        ("lock", IconName::Lock, "Bloquear equipo", "Win L", Shortcut::Special("Lock")),
+                        ("taskmgr", IconName::Activity, "Administrador de tareas", "Ctrl Shift Esc", Shortcut::Special("Ctrl+Shift+Esc")),
+                        ("win", IconName::AppWindow, "Tecla Windows", "Win", Shortcut::Special("Win")),
+                        ("run", IconName::SquareTerminal, "Ejecutar", "Win R", Shortcut::Chord(&[0x5B, 0x52])),
+                        ("desk", IconName::Frame, "Mostrar escritorio", "Win D", Shortcut::Chord(&[0x5B, 0x44])),
+                        ("explorer", IconName::Folder, "Explorador", "Win E", Shortcut::Chord(&[0x5B, 0x45])),
+                        ("tab", IconName::Layers, "Alt+Tab", "Alt Tab", Shortcut::Special("Alt+Tab")),
+                        ("ctab", IconName::Layers, "Ctrl + Alt + Tab", "Ctrl Alt Tab", Shortcut::Special("Ctrl+Alt+Tab")),
+                        ("prt", IconName::Camera, "Impr Pant", "Impr Pant", Shortcut::Chord(&[0x2C])),
+                        ("clip", IconName::ClipboardType, "Escribir el portapapeles", "texto", Shortcut::TypeClipboard),
+                    ]
+                };
+                for (key, icon, text, hint, action) in items {
+                    let action = std::rc::Rc::new(action);
                     card = card.child(
                         menu_item(
-                            SharedString::from(format!("tb-key-{combo}")),
+                            SharedString::from(format!("tb-key-{key}")),
                             icon,
                             text,
                             Some(hint.into()),
@@ -3196,7 +3479,13 @@ impl RemoteSession {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.allow_control {
-                                this.send_control(ControlMessage::SpecialKey { combo: combo.into() });
+                                match &*action {
+                                    Shortcut::Special(combo) => {
+                                        this.send_control(ControlMessage::SpecialKey { combo: (*combo).into() })
+                                    }
+                                    Shortcut::Chord(vks) => this.send_chord(vks),
+                                    Shortcut::TypeClipboard => this.type_clipboard(cx),
+                                }
                             } else {
                                 this.status_line = "Activá el modo control para enviar atajos".into();
                             }
@@ -3205,6 +3494,23 @@ impl RemoteSession {
                         })),
                     );
                 }
+                card = card.child(menu_head("Teclado", p));
+                let swap = self.kb.swap_ctrl_cmd;
+                card = card.child(
+                    menu_item(
+                        "tb-kbd-swap",
+                        IconName::ArrowLeftRight,
+                        "Intercambiar Ctrl ⇄ Cmd",
+                        Some(if cfg!(target_os = "macos") { "Cmd = Ctrl" } else { "Ctrl = Cmd" }.into()),
+                        swap,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_swap_ctrl_cmd(!swap);
+                        this.ui.pop = None;
+                        cx.notify();
+                    })),
+                );
                 card = card.child(menu_head("Modo", p));
                 let granted = self.ui.granted_control;
                 card = card
@@ -4145,4 +4451,49 @@ fn flash_window(_window: &mut Window) {
     let _ = std::process::Command::new("notify-send")
         .args(["AgentDesk", "Nuevo mensaje en la sesión remota"])
         .spawn();
+}
+
+#[cfg(windows)]
+fn drag_watch_loop(tx: &tokio_mpsc::UnboundedSender<DragOut>, out: &tokio_mpsc::UnboundedSender<DataPacket>) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetSystemMetrics, GetWindowThreadProcessId, WindowFromPoint, SM_SWAPBUTTON,
+    };
+    let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    let me = std::process::id();
+    let started = Instant::now();
+    let mut left = false;
+    loop {
+        std::thread::sleep(Duration::from_millis(25));
+        let down = unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            continue;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(WindowFromPoint(pt), Some(&mut pid));
+        }
+        let inside = pid == me;
+        if !down {
+            if !inside {
+                // Soltado fuera del visor: su on_mouse_up no se entera y el botón quedaría
+                // apretado en el remoto.
+                let _ = out.send(DataPacket::Input(InputEvent::MouseButton { button: MouseBtn::Left, pressed: false }));
+            }
+            if left {
+                let _ = tx.send(DragOut::Dropped(agentdesk_capture::shell_drag::folder_at_point(pt.x, pt.y)));
+            }
+            return;
+        }
+        // Afuera con el botón apretado: arrastre hacia el equipo local.
+        if !inside && !left && started.elapsed() > Duration::from_millis(150) {
+            left = true;
+            let _ = tx.send(DragOut::Left);
+        }
+        if started.elapsed() > Duration::from_secs(600) {
+            return;
+        }
+    }
 }

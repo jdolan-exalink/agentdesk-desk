@@ -1,6 +1,6 @@
 use agentdesk_capture::win::{
     clipboard_sequence_number, current_process_private_mb, enumerate_monitors,
-    inject_special_combo, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    inject_special_combo, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
     write_clipboard_text, WallpaperBlackoutGuard, WindowsCapturer,
 };
 use agentdesk_capture::{
@@ -173,6 +173,8 @@ pub struct ConsentRequest {
     /// Pedido para grabar una sesión ya abierta (no para entrar).
     #[serde(default)]
     pub recording: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_console_session: Option<u32>,
 }
 
 /// Sin respuesta en este tiempo, la conexión se rechaza.
@@ -412,13 +414,18 @@ pub fn start_embedded_host(
                         lan_ips,
                         idle_secs: agentdesk_capture::hostdiag::user_idle_secs(),
                     });
+                    if cfg!(windows) && crate::winsvc::in_service() {
+                        let _ = hb_tx.send(AgentToServerMessage::WindowsSessions {
+                            sessions: crate::winsvc::windows_sessions(),
+                        });
+                    }
                     for (role, lines) in agentdesk_protocol::telemetry::drain_for_server() {
                         let _ = hb_tx.send(AgentToServerMessage::Telemetry { role, lines });
                     }
                 }
             });
 
-            let mut active_incoming: Option<(Uuid, watch::Sender<bool>)> = None;
+            let mut active_incoming: HashMap<Option<u32>, (Uuid, watch::Sender<bool>)> = HashMap::new();
             let proxy_tunnels: Arc<Mutex<HashMap<Uuid, watch::Sender<bool>>>> =
                 Arc::new(Mutex::new(HashMap::new()));
 
@@ -446,21 +453,47 @@ pub fn start_embedded_host(
                                 relay_path,
                                 host_relay_token,
                                 require_consent,
+                                windows_session,
                                 ..
                             } => {
+                                let windows_service = cfg!(windows) && crate::winsvc::in_service();
+                                if windows_session.is_some() && (!require_consent || !windows_service) {
+                                    let _ = ctrl_tx.send(AgentToServerMessage::SessionConsentResult {
+                                        session_id,
+                                        accepted: false,
+                                        reason: Some("el host no admite este destino de Windows".into()),
+                                    });
+                                    continue;
+                                }
+                                let console_only = require_consent && windows_service && windows_session.is_none();
+                                let windows_console_session = console_only.then(crate::winsvc::console_session_id).flatten();
                                 if require_consent {
                                     let req = ConsentRequest {
                                         session_id,
                                         caller_name: technician_name.clone(),
                                         allow_control,
                                         recording: false,
+                                        windows_console_session,
                                     };
-                                    let accepted = ask_local_consent(req, &tx, &mut stop_rx, CONSENT_TIMEOUT).await;
+                                    let accepted = if let Some(target) = windows_session {
+                                        tokio::select! {
+                                            ok = crate::winsvc::ask_rdp_consent(target, technician_name.clone(), allow_control) => ok,
+                                            _ = stop_rx.changed() => false,
+                                        }
+                                    } else {
+                                        (!console_only || windows_console_session.is_some())
+                                            && ask_local_consent(req, &tx, &mut stop_rx, CONSENT_TIMEOUT).await
+                                            && (!console_only || windows_console_session == crate::winsvc::console_session_id())
+                                    };
                                     if !accepted {
                                         let _ = ctrl_tx.send(AgentToServerMessage::SessionConsentResult {
                                             session_id,
                                             accepted: false,
-                                            reason: Some("rechazada por el usuario del equipo".into()),
+                                            reason: Some(if console_only && windows_console_session.is_none() {
+                                                "no hay una sesión de consola local disponible".into()
+                                            } else {
+                                                "la solicitud no fue autorizada".into()
+                                            }),
                                         });
                                         let _ = tx.send(HostEvent::Status(format!("Conexión de {technician_name} rechazada")));
                                         // La contraseña de un solo uso ya se gastó en este intento.
@@ -473,12 +506,14 @@ pub fn start_embedded_host(
                                     accepted: true,
                                     reason: None,
                                 });
-                                if let Some((_, prev_stop)) = active_incoming.take() {
+                                active_incoming.retain(|_, (_, stop)| !stop.is_closed());
+                                let desktop = windows_session.map(|key| key.id);
+                                if let Some((_, prev_stop)) = active_incoming.remove(&desktop) {
                                     let _ = prev_stop.send(true);
                                 }
                                 let (sess_stop_tx, sess_stop_rx) = watch::channel(false);
                                 let (chat_tx, chat_rx) = mpsc::unbounded_channel::<PanelCommand>();
-                                active_incoming = Some((session_id, sess_stop_tx.clone()));
+                                active_incoming.insert(desktop, (session_id, sess_stop_tx.clone()));
                                 let _ = tx.send(HostEvent::IncomingStarted {
                                     caller_name: technician_name.clone(),
                                     allow_control,
@@ -505,6 +540,8 @@ pub fn start_embedded_host(
                                         relay_url,
                                         allow_control,
                                         local_label,
+                                        windows_console_session,
+                                        windows_session,
                                         tx_sess.clone(),
                                         sess_stop_rx,
                                         chat_rx,
@@ -517,15 +554,11 @@ pub fn start_embedded_host(
                                 });
                             }
                             ServerToAgentMessage::TerminateSession { session_id, .. } => {
-                                let mut was_incoming = false;
-                                if let Some((cur, stop)) = active_incoming.take() {
-                                    if cur == session_id {
-                                        let _ = stop.send(true);
-                                        was_incoming = true;
-                                    } else {
-                                        active_incoming = Some((cur, stop));
-                                    }
-                                }
+                                let desktop = active_incoming.iter().find_map(|(key, (id, _))| (*id == session_id).then_some(*key));
+                                let was_incoming = desktop.and_then(|key| active_incoming.remove(&key)).is_some_and(|(_, stop)| {
+                                    let _ = stop.send(true);
+                                    true
+                                });
                                 if let Some(stop) = proxy_tunnels.lock().ok().and_then(|mut m| m.remove(&session_id)) {
                                     let _ = stop.send(true);
                                 }
@@ -535,7 +568,7 @@ pub fn start_embedded_host(
                             }
                             ServerToAgentMessage::RunDiagnostic { request_id, kind } => {
                                 // 0.3.3: la captura de pantalla solo sale durante una sesión aceptada.
-                                if kind == "screenshot" && active_incoming.is_none() {
+                                if kind == "screenshot" && active_incoming.values().all(|(_, stop)| stop.is_closed()) {
                                     let _ = ctrl_tx.send(AgentToServerMessage::DiagnosticResult {
                                         request_id,
                                         ok: false,
@@ -639,7 +672,7 @@ pub fn start_embedded_host(
                 }
             }
 
-            if let Some((_, stop)) = active_incoming.take() {
+            for (_, (_, stop)) in active_incoming.drain() {
                 let _ = stop.send(true);
             }
             if let Ok(mut map) = proxy_tunnels.lock() {
@@ -795,6 +828,26 @@ struct PendingHostUpload {
     data: Vec<u8>,
 }
 
+/// Ctrl+Alt+Supr real. Windows solo acepta el generado por software si viene de un
+/// servicio: se le pide al servicio de AgentDesk (que corre en la sesión 0) y, si no está o
+/// es una versión vieja, se intenta acá (ayudante SYSTEM) y si no, Administrador de tareas.
+fn send_ctrl_alt_del() {
+    std::thread::spawn(|| {
+        #[cfg(windows)]
+        if crate::winsvc::service_installed() {
+            match crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::SecureAttention) {
+                Ok(st) if st.error.is_none() => return,
+                Ok(st) => agentdesk_protocol::telemetry::tlog(
+                    "host",
+                    format!("Ctrl+Alt+Supr por el servicio: {}", st.error.unwrap_or_default()),
+                ),
+                Err(e) => agentdesk_protocol::telemetry::tlog("host", format!("Ctrl+Alt+Supr por el servicio: {e}")),
+            }
+        }
+        inject_special_combo("Ctrl+Alt+Del");
+    });
+}
+
 pub(crate) async fn run_incoming_host_session(
     relay_url: String,
     allow_control: bool,
@@ -805,6 +858,8 @@ pub(crate) async fn run_incoming_host_session(
 ) -> anyhow::Result<()> {
     let t_sess = std::time::Instant::now();
     agentdesk_protocol::telemetry::tlog("host", "incoming session: connecting to relay");
+    // La distribución de teclado del técnico ("Layout:…") vuelve a la del usuario al terminar.
+    let _layout_guard = agentdesk_capture::KeyboardLayoutGuard;
     let mut tunnel = match RelayTunnel::connect(&relay_url, false).await {
         Ok(t) => t,
         Err(e) => {
@@ -879,6 +934,9 @@ pub(crate) async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Arrastrar del remoto al local: la consulta al Explorador corre aparte (puede lanzar un
+    // proceso con el usuario de la sesión) y la respuesta vuelve por acá.
+    let (drag_tx, mut drag_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
     let mut pending_print_jobs: std::collections::VecDeque<(Uuid, Option<String>)> =
         std::collections::VecDeque::new();
     let mut uploads: HashMap<Uuid, PendingHostUpload> = HashMap::new();
@@ -966,13 +1024,17 @@ pub(crate) async fn run_incoming_host_session(
             }
             _ = clip_tick.tick() => {
                 let seq = clipboard_sequence_number();
-                if seq != last_clip_seq {
+                // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                if let Some(paths) = paths {
                     last_clip_seq = seq;
-                    let files = read_clipboard_files();
-                    if !files.is_empty() && fs.peer_ready && allow_control {
-                        // Copia en streaming con progreso en el visor, sin límite de 64 MB.
-                        fs.push(Uuid::new_v4(), files, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                    } else if !files.is_empty() {
+                    if !paths.is_empty() && fs.peer_ready && allow_control {
+                        // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                        fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                    } else if !paths.is_empty() {
+                        // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                        let files = agentdesk_capture::legacy_clipboard_files(&paths);
                         if let Ok(n) = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await {
                             if n > 0 {
                                 let _ = host_ev_tx.send(HostEvent::IncomingToast(format!("Archivo(s) copiados al portapapeles remoto ({n})")));
@@ -1102,6 +1164,9 @@ pub(crate) async fn run_incoming_host_session(
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
+            Some(paths) = drag_rx.recv() => {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::DragSelection { paths })).await;
+            }
             incoming = tunnel.recv_packet() => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
@@ -1198,7 +1263,11 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SpecialKey { combo })) => {
                         if allow_control && !control_paused {
-                            inject_special_combo(&combo);
+                            if combo == "Ctrl+Alt+Del" {
+                                send_ctrl_alt_del();
+                            } else {
+                                inject_special_combo(&combo);
+                            }
                         }
                     }
                     Ok(DataPacket::Control(ControlMessage::RequestHardwareResources)) => {
@@ -1227,6 +1296,7 @@ pub(crate) async fn run_incoming_host_session(
                                 caller_name: "El técnico".into(),
                                 allow_control,
                                 recording: true,
+                                windows_console_session: None,
                             };
                             tokio::spawn(async move {
                                 let ok = ask_local_consent(req, &ev, &mut st, CONSENT_TIMEOUT).await;
@@ -1251,6 +1321,22 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == "fs2" => {
                         fs.accept_hello();
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::DRAG_OUT_ACTION => {
+                        if allow_control && !control_paused {
+                            // El técnico sacó del visor un arrastre empezado acá: se cancela el
+                            // arrastre local (Esc con el botón todavía apretado) y se le contesta
+                            // qué se estaba arrastrando, para copiarlo donde lo suelte.
+                            for pressed in [true, false] {
+                                let _ = injector.inject(&agentdesk_protocol::InputEvent::Key { vk: 0x1B, pressed });
+                            }
+                            let tx = drag_tx.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let _ = tx.send(dragged_selection());
+                            });
+                        } else {
+                            let _ = drag_tx.send(Vec::new());
+                        }
                     }
                     Ok(DataPacket::Control(m)) if agentdesk_transport::fs::FsEngine::is_fs_message(&m) => {
                         fs.handle(m);
@@ -1589,7 +1675,13 @@ mod consent_tests {
     use super::*;
 
     fn req(n: u128) -> ConsentRequest {
-        ConsentRequest { session_id: Uuid::from_u128(n), caller_name: "Técnico".into(), allow_control: true, recording: false }
+        ConsentRequest {
+            session_id: Uuid::from_u128(n),
+            caller_name: "Técnico".into(),
+            allow_control: true,
+            recording: false,
+            windows_console_session: None,
+        }
     }
 
     // Los tres casos en un solo test: el pedido pendiente es global al proceso.
@@ -1628,5 +1720,17 @@ mod consent_tests {
             assert!(pending_consent().is_none());
             assert!(!answer_consent(Uuid::from_u128(3), true), "un pedido vencido no se puede aceptar");
         });
+    }
+}
+
+/// Rutas de lo que se está arrastrando en este equipo (arrastrar del remoto al local).
+fn dragged_selection() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        crate::winsvc::drag_probe::dragged_selection()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }

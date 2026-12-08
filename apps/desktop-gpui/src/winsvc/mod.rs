@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 #[cfg(windows)]
+pub mod drag_probe;
+#[cfg(windows)]
 pub mod helper;
 #[cfg(windows)]
 pub mod install;
@@ -140,6 +142,9 @@ pub enum PipeRequest {
     Update,
     /// La persona frente al equipo aceptó o rechazó el pedido de conexión `pending_consent`.
     Consent { session_id: Uuid, accept: bool },
+    /// Ctrl+Alt+Supr real para la sesión en curso (lo genera el servicio: Windows no lo
+    /// acepta de otros procesos).
+    SecureAttention,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -222,6 +227,37 @@ pub fn ui_should_use_service() -> bool {
     (cfg!(windows) || cfg!(unix)) && !in_service() && service_installed()
 }
 
+pub fn console_session_id() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+        let id = unsafe { WTSGetActiveConsoleSessionId() };
+        (id != u32::MAX).then_some(id)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+mod rdp;
+
+pub fn windows_sessions() -> Vec<agentdesk_protocol::WindowsSession> {
+    #[cfg(windows)]
+    return rdp::list();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+pub async fn ask_rdp_consent(key: agentdesk_protocol::WindowsSessionKey, caller: String, allow_control: bool) -> bool {
+    #[cfg(windows)]
+    return tokio::task::spawn_blocking(move || rdp::ask(key, &caller, allow_control)).await.unwrap_or(false);
+    #[cfg(not(windows))]
+    {
+        let _ = (key, caller, allow_control);
+        false
+    }
+}
+
 /// Sesión entrante: en el servicio se delega al ayudante en el escritorio del usuario; en la
 /// UI portable corre dentro del proceso como siempre.
 pub async fn run_session(
@@ -229,6 +265,8 @@ pub async fn run_session(
     relay_url: String,
     allow_control: bool,
     local_label: String,
+    windows_console_session: Option<u32>,
+    windows_rdp_session: Option<agentdesk_protocol::WindowsSessionKey>,
     tx: std::sync::mpsc::Sender<crate::host::HostEvent>,
     stop_rx: tokio::sync::watch::Receiver<bool>,
     chat_rx: tokio::sync::mpsc::UnboundedReceiver<crate::session_panel::PanelCommand>,
@@ -236,9 +274,11 @@ pub async fn run_session(
     #[cfg(windows)]
     if in_service() {
         let _ = chat_rx;
-        return helper::run_helper_session(caller_name, relay_url, allow_control, local_label, tx, stop_rx).await;
+        return helper::run_helper_session(
+            caller_name, relay_url, allow_control, local_label, windows_console_session, windows_rdp_session, tx, stop_rx,
+        ).await;
     }
-    let _ = caller_name;
+    let _ = (caller_name, windows_console_session, windows_rdp_session);
     crate::host::run_incoming_host_session(relay_url, allow_control, local_label, tx, stop_rx, chat_rx).await
 }
 

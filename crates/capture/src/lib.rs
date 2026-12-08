@@ -6,6 +6,8 @@ pub mod hostdiag;
 mod overlay;
 pub mod printing;
 pub mod remote_pointer;
+#[cfg(windows)]
+pub mod shell_drag;
 pub mod stream;
 pub mod whiteboard;
 
@@ -20,7 +22,37 @@ pub use stream::{
     spawn_capture_worker, AbrController, HostStreamEncoder, StreamConfig, ViewerFrameCanvas,
 };
 pub use whiteboard::WhiteboardOverlay;
+
+/// Mientras vive, la sesión puede cambiar la distribución de teclado del equipo a la del
+/// técnico ("Layout:XXXXXXXX"); al soltarse (fin de la sesión) vuelve la del usuario.
+pub struct KeyboardLayoutGuard;
+
+impl Drop for KeyboardLayoutGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        win::restore_keyboard_layout();
+    }
+}
 pub use remote_pointer::RemotePointer;
+
+/// Tope de elementos copiados que se toman del portapapeles (archivos o carpetas).
+pub const CLIPBOARD_MAX_PATHS: usize = 1000;
+
+/// Filtro del protocolo viejo de archivos (pares sin explorador v2): solo archivos sueltos,
+/// hasta 32 y 64 MB en total.
+pub fn legacy_clipboard_files(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    for p in paths.iter().take(32) {
+        if let Ok(meta) = std::fs::metadata(p) {
+            if meta.is_file() && total.saturating_add(meta.len()) <= 64 * 1024 * 1024 {
+                total += meta.len();
+                out.push(p.clone());
+            }
+        }
+    }
+    out
+}
 
 use agentdesk_protocol::FrameEncoding;
 #[allow(unused_imports)]
@@ -328,10 +360,10 @@ pub mod win {
         GetDIBits, GetSysColor, ReleaseDC, SelectObject, SetSysColors, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, COLOR_DESKTOP, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows::Win32::Foundation::{COLORREF, HANDLE, HGLOBAL};
+    use windows::Win32::Foundation::{GlobalFree, COLORREF, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-        OpenClipboard, SetClipboardData,
+        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::ProcessStatus::{
@@ -342,8 +374,8 @@ pub mod win {
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
         MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
     };
@@ -1170,25 +1202,243 @@ pub mod win {
                         },
                     },
                 },
-                InputEvent::Key { vk, pressed } => INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(*vk),
-                            wScan: 0,
-                            dwFlags: if *pressed {
-                                Default::default()
-                            } else {
-                                KEYEVENTF_KEYUP
+                InputEvent::Key { vk, pressed } => {
+                    // Con el código de tecla física (scancode) y la marca de "tecla extendida":
+                    // sin esto los juegos, las máquinas virtuales, el escritorio remoto y las
+                    // apps que leen scancodes no ven la tecla, y las flechas o Supr del bloque
+                    // de navegación pueden llegar como las del teclado numérico.
+                    let scan = MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC_EX);
+                    let mut flags = if *pressed { Default::default() } else { KEYEVENTF_KEYUP };
+                    if is_extended_vk(*vk) || (scan & 0xFF00) == 0xE000 {
+                        flags |= KEYEVENTF_EXTENDEDKEY;
+                    }
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(*vk),
+                                wScan: (scan & 0xFF) as u16,
+                                dwFlags: flags,
+                                time: 0,
+                                dwExtraInfo: 0,
                             },
-                            time: 0,
-                            dwExtraInfo: 0,
                         },
-                    },
-                },
+                    }
+                }
                 InputEvent::UnicodeChar { .. } => unreachable!(),
             };
             let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    pub fn send_secure_attention(as_user: bool) {
+        use windows::core::{s, w};
+        use windows::Win32::Foundation::FreeLibrary;
+        use windows::Win32::System::LibraryLoader::{
+            GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+
+        // Windows applies the local policy for software-generated secure attention.
+        unsafe {
+            let Ok(module) = LoadLibraryExW(w!("sas.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            else {
+                return;
+            };
+            if let Some(proc) = GetProcAddress(module, s!("SendSAS")) {
+                let send_sas: unsafe extern "system" fn(i32) = std::mem::transmute(proc);
+                send_sas(i32::from(as_user));
+            }
+            let _ = FreeLibrary(module);
+        }
+    }
+
+    /// Teclas del bloque extendido (las que en un teclado de 101 teclas llevan el prefijo E0).
+    fn is_extended_vk(vk: u16) -> bool {
+        matches!(
+            vk,
+            0x21..=0x28 // RePág, AvPág, Fin, Inicio, flechas
+                | 0x2C // Impr Pant
+                | 0x2D | 0x2E // Insert, Supr
+                | 0x5B | 0x5C | 0x5D // Win izq./der., Menú
+                | 0x6F // / del teclado numérico
+                | 0x90 // Bloq Num
+                | 0xA3 | 0xA5 // Control y Alt derechos
+                | 0xA6..=0xB7 // navegador, volumen y multimedia
+        )
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn LockWorkStation() -> i32;
+    }
+
+    /// Ctrl+Alt+Supr de verdad (Secure Attention Sequence). Solo funciona desde un proceso
+    /// SYSTEM (el ayudante de sesión que lanza el servicio) y con la directiva
+    /// SoftwareSASGeneration, que se habilita acá para los servicios si no estaba.
+    fn send_sas() -> bool {
+        use windows::core::{s, w};
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        if !is_running_as_system() {
+            return false;
+        }
+        ensure_software_sas_policy();
+        unsafe {
+            let Ok(lib) = LoadLibraryW(w!("sas.dll")) else {
+                return false;
+            };
+            let Some(f) = GetProcAddress(lib, s!("SendSAS")) else {
+                return false;
+            };
+            let send: extern "system" fn(i32) = std::mem::transmute(f);
+            send(0);
+            true
+        }
+    }
+
+    /// Habilita la directiva SoftwareSASGeneration para los servicios (si no lo estaba), sin
+    /// la cual Windows ignora el Ctrl+Alt+Supr generado por software. Necesita SYSTEM.
+    pub fn ensure_software_sas_policy() {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+        };
+        unsafe {
+            let mut key = HKEY::default();
+            if RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"),
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            )
+            .is_ok()
+            {
+                let mut cur: u32 = 0;
+                let mut len = std::mem::size_of::<u32>() as u32;
+                let have = RegQueryValueExW(
+                    key,
+                    w!("SoftwareSASGeneration"),
+                    None,
+                    None,
+                    Some(&mut cur as *mut u32 as *mut u8),
+                    Some(&mut len),
+                )
+                .is_ok();
+                // 1 = servicios, 3 = servicios y apps de accesibilidad.
+                if !have || (cur & 1) == 0 {
+                    let v: u32 = cur | 1;
+                    let _ = RegSetValueExW(
+                        key,
+                        w!("SoftwareSASGeneration"),
+                        0,
+                        REG_DWORD,
+                        Some(&v.to_le_bytes()),
+                    );
+                }
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
+
+    /// Distribución de teclado que tenía el usuario antes de que la sesión pusiera la del
+    /// técnico (HKL), para devolverla al terminar.
+    static ORIGINAL_LAYOUT: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+
+    fn post_layout(hkl: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, PostMessageW, HWND_BROADCAST, WM_INPUTLANGCHANGEREQUEST,
+        };
+        unsafe {
+            let fg = GetForegroundWindow();
+            if !fg.0.is_null() {
+                let _ = PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl));
+            }
+            // Las demás ventanas abiertas también (con "un idioma por app" activado).
+            let _ = PostMessageW(HWND_BROADCAST, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl));
+        }
+    }
+
+    /// Pone en el equipo la distribución de teclado del técnico (`klid`, p. ej. "0000080A" =
+    /// Español Latinoamérica) mientras dure la sesión. La primera vez recuerda la que había.
+    pub fn set_keyboard_layout(klid: &str) -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyboardLayout, LoadKeyboardLayoutW, KLF_ACTIVATE, KLF_SUBSTITUTE_OK,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        if klid.len() != 8 || !klid.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+        follow_input_desktop_for_injection();
+        unsafe {
+            let fg = GetForegroundWindow();
+            let tid = GetWindowThreadProcessId(fg, None);
+            let current = GetKeyboardLayout(tid).0 as isize;
+            let wide: Vec<u16> = klid.encode_utf16().chain([0]).collect();
+            let Ok(hkl) = LoadKeyboardLayoutW(PCWSTR(wide.as_ptr()), windows::Win32::UI::Input::KeyboardAndMouse::ACTIVATE_KEYBOARD_LAYOUT_FLAGS(KLF_ACTIVATE.0 | KLF_SUBSTITUTE_OK.0)) else {
+                crate::hostdiag::log(&format!("keyboard layout {klid} could not be loaded"));
+                return false;
+            };
+            let hkl = hkl.0 as isize;
+            {
+                let mut orig = ORIGINAL_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+                if orig.is_none() && current != 0 && current != hkl {
+                    *orig = Some(current);
+                }
+            }
+            if current != hkl {
+                post_layout(hkl);
+                crate::hostdiag::log(&format!("keyboard layout set to {klid} (was {current:#x})"));
+            }
+            true
+        }
+    }
+
+    /// Devuelve la distribución de teclado que el usuario tenía antes de la sesión.
+    pub fn restore_keyboard_layout() {
+        let prev = ORIGINAL_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(hkl) = prev {
+            follow_input_desktop_for_injection();
+            post_layout(hkl);
+            crate::hostdiag::log(&format!("keyboard layout restored to {hkl:#x}"));
+        }
+    }
+
+    /// ¿Este proceso corre como SYSTEM (LocalSystem)?
+    fn is_running_as_system() -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Security::{
+            GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY,
+            TOKEN_USER,
+        };
+        use windows::Win32::System::Threading::OpenProcessToken;
+        unsafe {
+            let mut tok = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+                return false;
+            }
+            let mut buf = [0u8; 256];
+            let mut len = 0u32;
+            let ok = GetTokenInformation(
+                tok,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut _),
+                buf.len() as u32,
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(tok);
+            if !ok {
+                return false;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
         }
     }
 
@@ -1197,6 +1447,14 @@ pub mod win {
             inject_input_event(&InputEvent::Key { vk, pressed });
         };
         match combo {
+            "Ctrl+Alt+Del" if send_sas() => {}
+            c if c.starts_with("Layout:") => {
+                set_keyboard_layout(&c["Layout:".len()..]);
+            }
+            "Lock" => unsafe {
+                follow_input_desktop_for_injection();
+                let _ = LockWorkStation();
+            },
             "Win" => {
                 key_evt(0x5B, true);
                 key_evt(0x5B, false);
@@ -1207,7 +1465,16 @@ pub mod win {
                 key_evt(0x09, false);
                 key_evt(0x12, false);
             }
-            "Ctrl+Shift+Esc" | "Ctrl+Alt+Del" => {
+            "Ctrl+Alt+Tab" => {
+                key_evt(0x11, true);
+                key_evt(0x12, true);
+                key_evt(0x09, true);
+                key_evt(0x09, false);
+                key_evt(0x12, false);
+                key_evt(0x11, false);
+            }
+            "Ctrl+Alt+Del" => send_secure_attention(true),
+            "Ctrl+Shift+Esc" => {
                 key_evt(0x11, true);
                 key_evt(0x10, true);
                 key_evt(0x1B, true);
@@ -1274,32 +1541,41 @@ pub mod win {
         unsafe { GetClipboardSequenceNumber() }
     }
 
-    pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
-        let mut out = Vec::new();
-        unsafe {
-            if OpenClipboard(None).is_err() {
-                return out;
+    /// Abre el portapapeles reintentando un rato: justo después de copiar, Explorer, el
+    /// historial de Windows o rdpclip lo tienen abierto unos milisegundos.
+    fn open_clipboard_retry(tries: u64) -> bool {
+        for i in 0..tries {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return true;
             }
+            std::thread::sleep(std::time::Duration::from_millis(5 + i * 10));
+        }
+        false
+    }
+
+    /// Archivos y carpetas copiados (CF_HDROP), sin tope de tamaño. `None` = el portapapeles
+    /// está ocupado por otro proceso y hay que volver a intentar.
+    pub fn try_read_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        // Pocos intentos cortos: corre en el bucle de la sesión, que reintenta en el próximo tick.
+        if !open_clipboard_retry(3) {
+            return None;
+        }
+        unsafe {
             if let Ok(handle) = GetClipboardData(CF_HDROP_U32) {
                 let hdrop = HDROP(handle.0);
                 let count = DragQueryFileW(hdrop, u32::MAX, None);
-                let mut total_bytes = 0u64;
-                for i in 0..count.min(32) {
+                for i in 0..count.min(crate::CLIPBOARD_MAX_PATHS as u32) {
                     let needed = DragQueryFileW(hdrop, i, None);
-                    if needed > 0 && needed < 1024 {
+                    if needed > 0 && needed < 32768 {
                         let mut buf = vec![0u16; needed as usize + 1];
                         let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
                         if copied > 0 {
                             let p = std::path::PathBuf::from(String::from_utf16_lossy(
                                 &buf[..copied as usize],
                             ));
-                            if let Ok(meta) = std::fs::metadata(&p) {
-                                if meta.is_file()
-                                    && total_bytes.saturating_add(meta.len()) <= 64 * 1024 * 1024
-                                {
-                                    total_bytes += meta.len();
-                                    out.push(p);
-                                }
+                            if p.exists() {
+                                out.push(p);
                             }
                         }
                     }
@@ -1307,7 +1583,12 @@ pub mod win {
             }
             let _ = CloseClipboard();
         }
-        out
+        Some(out)
+    }
+
+    /// Versión vieja (archivos sueltos, hasta 64 MB): para pares sin explorador v2.
+    pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
+        crate::legacy_clipboard_files(&try_read_clipboard_paths().unwrap_or_default())
     }
 
     pub fn write_clipboard_files(paths: &[std::path::PathBuf]) -> bool {
@@ -1346,11 +1627,30 @@ pub mod win {
             );
             let _ = GlobalUnlock(hmem);
 
-            if OpenClipboard(None).is_err() {
+            if !open_clipboard_retry(10) {
+                let _ = GlobalFree(hmem);
                 return false;
             }
             let _ = EmptyClipboard();
             let ok = SetClipboardData(CF_HDROP_U32, HANDLE(hmem.0)).is_ok();
+            if !ok {
+                let _ = GlobalFree(hmem);
+            }
+            // "Preferred DropEffect" = copiar: así Explorer pega una copia (no intenta mover
+            // los archivos temporales).
+            let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+            if ok && fmt != 0 {
+                if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                    let p = GlobalLock(h) as *mut u32;
+                    if !p.is_null() {
+                        *p = 1; // DROPEFFECT_COPY
+                        let _ = GlobalUnlock(h);
+                        if SetClipboardData(fmt, HANDLE(h.0)).is_err() {
+                            let _ = GlobalFree(h);
+                        }
+                    }
+                }
+            }
             let _ = CloseClipboard();
             ok
         }
@@ -1546,6 +1846,9 @@ pub mod win {
     }
     pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
         Vec::new()
+    }
+    pub fn try_read_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+        Some(Vec::new())
     }
     pub fn write_clipboard_files(_paths: &[std::path::PathBuf]) -> bool {
         false

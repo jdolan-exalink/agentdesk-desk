@@ -575,9 +575,29 @@ void ad_mac_mouse_wheel(int32_t delta_y) {
     }
 }
 
+static bool ad_mac_is_modifier_keycode(uint16_t keycode) {
+    switch (keycode) {
+        case 0x36: case 0x37: // Command derecho / izquierdo
+        case 0x38: case 0x3C: // Shift
+        case 0x3A: case 0x3D: // Option
+        case 0x3B: case 0x3E: // Control
+        case 0x39:            // Bloq Mayús
+        case 0x3F:            // fn
+            return true;
+        default:
+            return false;
+    }
+}
+
 void ad_mac_key_event(uint16_t keycode, bool pressed, uint64_t flags) {
     CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, pressed);
     if (ev) {
+        // Un teclado real informa Cmd/Shift/Option/Control como "cambio de modificadores",
+        // no como tecla apretada. Con KeyDown el Dock y la ventana de apps (Cmd+Tab),
+        // Spotlight y varios atajos del sistema no veían el Cmd sostenido.
+        if (ad_mac_is_modifier_keycode(keycode)) {
+            CGEventSetType(ev, kCGEventFlagsChanged);
+        }
         CGEventSetFlags(ev, (CGEventFlags)flags);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
@@ -590,15 +610,40 @@ void ad_mac_unicode_char(const uint16_t *utf16, size_t len) {
     }
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
     if (down) {
+        // Texto sin modificadores: si quedó Cmd/Control sostenido no tiene que convertirse
+        // en un atajo (Cmd+A, Control+C...).
+        CGEventSetFlags(down, (CGEventFlags)0);
         CGEventKeyboardSetUnicodeString(down, (UniCharCount)len, (const UniChar *)utf16);
         CGEventPost(kCGHIDEventTap, down);
         CFRelease(down);
     }
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
     if (up) {
+        CGEventSetFlags(up, (CGEventFlags)0);
         CGEventKeyboardSetUnicodeString(up, (UniCharCount)len, (const UniChar *)utf16);
         CGEventPost(kCGHIDEventTap, up);
         CFRelease(up);
+    }
+}
+
+// Teclas multimedia (volumen, silencio, reproducir, siguiente, brillo): no son teclas
+// comunes sino eventos "system defined" con el código NX_KEYTYPE_*.
+void ad_mac_media_key(int32_t nx_key, bool pressed) {
+    @autoreleasepool {
+        NSInteger data1 = ((NSInteger)nx_key << 16) | ((pressed ? 0xA : 0xB) << 8);
+        NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeSystemDefined
+                                         location:NSZeroPoint
+                                    modifierFlags:(pressed ? 0xA00 : 0xB00)
+                                        timestamp:0
+                                     windowNumber:0
+                                          context:nil
+                                          subtype:8
+                                            data1:data1
+                                            data2:-1];
+        CGEventRef cg = [ev CGEvent];
+        if (cg) {
+            CGEventPost(kCGHIDEventTap, cg);
+        }
     }
 }
 
@@ -664,26 +709,19 @@ char *ad_mac_clipboard_read_files(void) {
         if (!urls || urls.count == 0) {
             return NULL;
         }
+        // Archivos y carpetas, sin tope de tamaño: el filtro del protocolo viejo está en Rust.
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         NSFileManager *fm = [NSFileManager defaultManager];
-        uint64_t total_bytes = 0;
         for (NSURL *u in urls) {
-            if (paths.count >= 32) {
+            if (paths.count >= 1000) {
                 break;
             }
             if (![u isFileURL] || !u.path) {
                 continue;
             }
-            BOOL is_dir = NO;
-            if (![fm fileExistsAtPath:u.path isDirectory:&is_dir] || is_dir) {
+            if (![fm fileExistsAtPath:u.path]) {
                 continue;
             }
-            NSDictionary *attrs = [fm attributesOfItemAtPath:u.path error:nil];
-            uint64_t sz = [attrs[NSFileSize] unsignedLongLongValue];
-            if (total_bytes + sz > 64ULL * 1024ULL * 1024ULL) {
-                continue;
-            }
-            total_bytes += sz;
             [paths addObject:u.path];
         }
         if (paths.count == 0) {

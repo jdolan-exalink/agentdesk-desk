@@ -86,9 +86,10 @@ impl Tab {
                     return None;
                 }
                 match s.target_ref()? {
-                    ReconnectTarget::Managed { device_id, allow_control, .. } => {
+                    ReconnectTarget::Managed { device_id, allow_control, windows_session: None, .. } => {
                         Some(SavedTab::Remote { device_id: Some(*device_id), connection_id: String::new(), allow_control: *allow_control })
                     }
+                    ReconnectTarget::Managed { .. } => None,
                     ReconnectTarget::Direct { connection_id, allow_control, .. } => {
                         Some(SavedTab::Remote { device_id: None, connection_id: connection_id.clone(), allow_control: *allow_control })
                     }
