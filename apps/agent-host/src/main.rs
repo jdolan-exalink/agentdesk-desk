@@ -2,7 +2,7 @@ mod config;
 
 use agentdesk_capture::win::{
     clipboard_sequence_number, current_process_private_mb, enumerate_monitors,
-    inject_special_combo, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    inject_special_combo, try_read_clipboard_paths, read_clipboard_text, write_clipboard_files,
     write_clipboard_text, WallpaperBlackoutGuard, WindowsCapturer,
 };
 use agentdesk_capture::{
@@ -1097,14 +1097,20 @@ async fn run_host_session(
             }
             _ = clip_tick.tick() => {
                 let seq = clipboard_sequence_number();
-                if seq != last_clip_seq {
+                // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                if let Some(paths) = paths {
                     last_clip_seq = seq;
-                    let files = read_clipboard_files();
-                    if !files.is_empty() && fs.peer_ready && allow_control {
-                        // Copia en streaming con progreso en el visor, sin límite de 64 MB.
-                        fs.push(Uuid::new_v4(), files, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                    } else if !files.is_empty() {
-                        let _ = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await;
+                    if !paths.is_empty() && fs.peer_ready && allow_control {
+                        // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                        fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                    } else if !paths.is_empty() {
+                        // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                        let files = agentdesk_capture::legacy_clipboard_files(&paths);
+                        if !files.is_empty() {
+                            let _ = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await;
+                        }
                     } else if let Some(txt) = read_clipboard_text() {
                         if !txt.is_empty() && txt != last_clip_text {
                             last_clip_text = txt.clone();

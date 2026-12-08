@@ -7940,6 +7940,10 @@ fn main() {
             winsvc::session_ui::run();
             return;
         }
+        if args.iter().any(|a| a == "--drag-probe") {
+            winsvc::drag_probe::run_cli();
+            return;
+        }
         if args.iter().any(|a| a == "--install") {
             std::process::exit(winsvc::install::cli_install(&args));
         }

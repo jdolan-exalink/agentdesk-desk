@@ -195,7 +195,8 @@ pub(crate) fn format_uri_list(paths: &[PathBuf]) -> String {
         .join("\r\n")
 }
 
-pub fn read_clipboard_files() -> Vec<PathBuf> {
+/// Archivos y carpetas copiados (text/uri-list), sin tope de tamaño.
+pub fn try_read_clipboard_paths() -> Option<Vec<PathBuf>> {
     let bytes = if is_wayland() {
         run_read_cmd("wl-paste", &["-t", "text/uri-list"])
     } else {
@@ -205,20 +206,20 @@ pub fn read_clipboard_files() -> Vec<PathBuf> {
         )
     };
     let Some(bytes) = bytes else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let text = String::from_utf8_lossy(&bytes);
-    let mut out = Vec::new();
-    let mut total_bytes = 0u64;
-    for p in parse_uri_list(&text).into_iter().take(32) {
-        if let Ok(meta) = std::fs::metadata(&p) {
-            if meta.is_file() && total_bytes.saturating_add(meta.len()) <= 64 * 1024 * 1024 {
-                total_bytes += meta.len();
-                out.push(p);
-            }
-        }
-    }
-    out
+    Some(
+        parse_uri_list(&text)
+            .into_iter()
+            .take(crate::CLIPBOARD_MAX_PATHS)
+            .filter(|p| p.exists())
+            .collect(),
+    )
+}
+
+pub fn read_clipboard_files() -> Vec<PathBuf> {
+    crate::legacy_clipboard_files(&try_read_clipboard_paths().unwrap_or_default())
 }
 
 pub fn write_clipboard_files(paths: &[PathBuf]) -> bool {

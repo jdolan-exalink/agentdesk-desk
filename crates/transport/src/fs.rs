@@ -1663,4 +1663,41 @@ mod tests {
             self.handle(m)
         }
     }
+
+    /// Copiar en el remoto: el host empuja al portapapeles del visor (con carpeta y archivo grande).
+    #[tokio::test]
+    async fn host_clipboard_push_reaches_viewer() {
+        let src = tmp("clipsrc");
+        std::fs::create_dir_all(src.join("carpeta/sub")).unwrap();
+        std::fs::write(src.join("carpeta/sub/a.txt"), b"hola").unwrap();
+        let big = pattern(FS_RESUME_MIN_BYTES as usize * 2 + 7, 3);
+        std::fs::write(src.join("big.bin"), &big).unwrap();
+        let (mut host, mut host_out, _host_ev) = FsEngine::new(FsRole::Host { allow: true });
+        let (mut viewer, mut viewer_out, mut viewer_ev) = FsEngine::new(FsRole::Viewer);
+        host.accept_hello();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut started = false;
+        let mut finished = None;
+        while finished.is_none() && Instant::now() < deadline {
+            if !started && host.supports_resume() && viewer.supports_resume() {
+                started = true;
+                host.push(Uuid::new_v4(), vec![src.join("carpeta"), src.join("big.bin")], FsDest::Clipboard, FsConflict::Overwrite);
+            }
+            tokio::select! {
+                Some(DataPacket::Control(m)) = viewer_out.recv() => host.handle(m),
+                Some(DataPacket::Control(m)) = host_out.recv() => viewer.handle(m),
+                Some(ev) = viewer_ev.recv() => {
+                    if let FsEvent::Finished { ok, message, incoming: true, top_level, .. } = ev {
+                        finished = Some((ok, message, top_level));
+                    }
+                }
+            }
+        }
+        let (ok, msg, top) = finished.expect("terminó");
+        assert!(ok, "{msg}");
+        assert_eq!(top.len(), 2, "{top:?}");
+        assert_eq!(std::fs::read(top[0].join("sub/a.txt")).unwrap(), b"hola");
+        assert_eq!(std::fs::read(&top[1]).unwrap(), big);
+        let _ = std::fs::remove_dir_all(&src);
+    }
 }

@@ -6,6 +6,8 @@ pub mod hostdiag;
 mod overlay;
 pub mod printing;
 pub mod remote_pointer;
+#[cfg(windows)]
+pub mod shell_drag;
 pub mod stream;
 pub mod whiteboard;
 
@@ -32,6 +34,25 @@ impl Drop for KeyboardLayoutGuard {
     }
 }
 pub use remote_pointer::RemotePointer;
+
+/// Tope de elementos copiados que se toman del portapapeles (archivos o carpetas).
+pub const CLIPBOARD_MAX_PATHS: usize = 1000;
+
+/// Filtro del protocolo viejo de archivos (pares sin explorador v2): solo archivos sueltos,
+/// hasta 32 y 64 MB en total.
+pub fn legacy_clipboard_files(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    for p in paths.iter().take(32) {
+        if let Ok(meta) = std::fs::metadata(p) {
+            if meta.is_file() && total.saturating_add(meta.len()) <= 64 * 1024 * 1024 {
+                total += meta.len();
+                out.push(p.clone());
+            }
+        }
+    }
+    out
+}
 
 use agentdesk_protocol::FrameEncoding;
 #[allow(unused_imports)]
@@ -339,10 +360,10 @@ pub mod win {
         GetDIBits, GetSysColor, ReleaseDC, SelectObject, SetSysColors, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, COLOR_DESKTOP, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows::Win32::Foundation::{COLORREF, HANDLE, HGLOBAL};
+    use windows::Win32::Foundation::{GlobalFree, COLORREF, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-        OpenClipboard, SetClipboardData,
+        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::ProcessStatus::{
@@ -1520,32 +1541,41 @@ pub mod win {
         unsafe { GetClipboardSequenceNumber() }
     }
 
-    pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
-        let mut out = Vec::new();
-        unsafe {
-            if OpenClipboard(None).is_err() {
-                return out;
+    /// Abre el portapapeles reintentando un rato: justo después de copiar, Explorer, el
+    /// historial de Windows o rdpclip lo tienen abierto unos milisegundos.
+    fn open_clipboard_retry(tries: u64) -> bool {
+        for i in 0..tries {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                return true;
             }
+            std::thread::sleep(std::time::Duration::from_millis(5 + i * 10));
+        }
+        false
+    }
+
+    /// Archivos y carpetas copiados (CF_HDROP), sin tope de tamaño. `None` = el portapapeles
+    /// está ocupado por otro proceso y hay que volver a intentar.
+    pub fn try_read_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+        let mut out = Vec::new();
+        // Pocos intentos cortos: corre en el bucle de la sesión, que reintenta en el próximo tick.
+        if !open_clipboard_retry(3) {
+            return None;
+        }
+        unsafe {
             if let Ok(handle) = GetClipboardData(CF_HDROP_U32) {
                 let hdrop = HDROP(handle.0);
                 let count = DragQueryFileW(hdrop, u32::MAX, None);
-                let mut total_bytes = 0u64;
-                for i in 0..count.min(32) {
+                for i in 0..count.min(crate::CLIPBOARD_MAX_PATHS as u32) {
                     let needed = DragQueryFileW(hdrop, i, None);
-                    if needed > 0 && needed < 1024 {
+                    if needed > 0 && needed < 32768 {
                         let mut buf = vec![0u16; needed as usize + 1];
                         let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
                         if copied > 0 {
                             let p = std::path::PathBuf::from(String::from_utf16_lossy(
                                 &buf[..copied as usize],
                             ));
-                            if let Ok(meta) = std::fs::metadata(&p) {
-                                if meta.is_file()
-                                    && total_bytes.saturating_add(meta.len()) <= 64 * 1024 * 1024
-                                {
-                                    total_bytes += meta.len();
-                                    out.push(p);
-                                }
+                            if p.exists() {
+                                out.push(p);
                             }
                         }
                     }
@@ -1553,7 +1583,12 @@ pub mod win {
             }
             let _ = CloseClipboard();
         }
-        out
+        Some(out)
+    }
+
+    /// Versión vieja (archivos sueltos, hasta 64 MB): para pares sin explorador v2.
+    pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
+        crate::legacy_clipboard_files(&try_read_clipboard_paths().unwrap_or_default())
     }
 
     pub fn write_clipboard_files(paths: &[std::path::PathBuf]) -> bool {
@@ -1592,11 +1627,30 @@ pub mod win {
             );
             let _ = GlobalUnlock(hmem);
 
-            if OpenClipboard(None).is_err() {
+            if !open_clipboard_retry(10) {
+                let _ = GlobalFree(hmem);
                 return false;
             }
             let _ = EmptyClipboard();
             let ok = SetClipboardData(CF_HDROP_U32, HANDLE(hmem.0)).is_ok();
+            if !ok {
+                let _ = GlobalFree(hmem);
+            }
+            // "Preferred DropEffect" = copiar: así Explorer pega una copia (no intenta mover
+            // los archivos temporales).
+            let fmt = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
+            if ok && fmt != 0 {
+                if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                    let p = GlobalLock(h) as *mut u32;
+                    if !p.is_null() {
+                        *p = 1; // DROPEFFECT_COPY
+                        let _ = GlobalUnlock(h);
+                        if SetClipboardData(fmt, HANDLE(h.0)).is_err() {
+                            let _ = GlobalFree(h);
+                        }
+                    }
+                }
+            }
             let _ = CloseClipboard();
             ok
         }
@@ -1792,6 +1846,9 @@ pub mod win {
     }
     pub fn read_clipboard_files() -> Vec<std::path::PathBuf> {
         Vec::new()
+    }
+    pub fn try_read_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
+        Some(Vec::new())
     }
     pub fn write_clipboard_files(_paths: &[std::path::PathBuf]) -> bool {
         false

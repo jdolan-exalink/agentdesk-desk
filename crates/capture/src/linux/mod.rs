@@ -11,7 +11,8 @@ pub mod x11_input;
 use crate::{CaptureBackend, CaptureError, RawFrame, ScreenCapturer};
 use agentdesk_protocol::{CursorShape, InputEvent, MonitorInfo};
 pub use clipboard::{
-    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, write_clipboard_files,
+    clipboard_sequence_number, read_clipboard_files, read_clipboard_text, try_read_clipboard_paths,
+    write_clipboard_files,
     write_clipboard_text,
 };
 pub use wallpaper::WallpaperBlackoutGuard;

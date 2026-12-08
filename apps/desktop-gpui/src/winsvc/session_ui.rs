@@ -16,6 +16,7 @@ fn helper_log(msg: &str) {
 }
 
 pub fn run() {
+    super::drag_probe::IN_SESSION_HELPER.store(true, std::sync::atomic::Ordering::Relaxed);
     let stdin = std::io::stdin();
     let mut first = String::new();
     if stdin.lock().read_line(&mut first).unwrap_or(0) == 0 {

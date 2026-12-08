@@ -709,26 +709,19 @@ char *ad_mac_clipboard_read_files(void) {
         if (!urls || urls.count == 0) {
             return NULL;
         }
+        // Archivos y carpetas, sin tope de tamaño: el filtro del protocolo viejo está en Rust.
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         NSFileManager *fm = [NSFileManager defaultManager];
-        uint64_t total_bytes = 0;
         for (NSURL *u in urls) {
-            if (paths.count >= 32) {
+            if (paths.count >= 1000) {
                 break;
             }
             if (![u isFileURL] || !u.path) {
                 continue;
             }
-            BOOL is_dir = NO;
-            if (![fm fileExistsAtPath:u.path isDirectory:&is_dir] || is_dir) {
+            if (![fm fileExistsAtPath:u.path]) {
                 continue;
             }
-            NSDictionary *attrs = [fm attributesOfItemAtPath:u.path error:nil];
-            uint64_t sz = [attrs[NSFileSize] unsignedLongLongValue];
-            if (total_bytes + sz > 64ULL * 1024ULL * 1024ULL) {
-                continue;
-            }
-            total_bytes += sz;
             [paths addObject:u.path];
         }
         if (paths.count == 0) {
