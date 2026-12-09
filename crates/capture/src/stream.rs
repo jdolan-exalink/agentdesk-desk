@@ -783,6 +783,8 @@ pub fn spawn_capture_worker(
     cursor_tx: tokio::sync::mpsc::Sender<DataPacket>,
 ) {
     std::thread::spawn(move || {
+        // Mientras se transmite la pantalla el equipo no se suspende ni apaga el monitor.
+        let _keep_awake = crate::keep_awake::KeepAwake::acquire("Sesión remota de AgentDesk activa");
         let mut active_mon = monitor_idx.load(Ordering::Relaxed);
         let mut cap = WindowsCapturer::new_for_monitor(active_mon);
         let mut encoder = HostStreamEncoder::new();
