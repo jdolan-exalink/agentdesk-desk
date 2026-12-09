@@ -81,6 +81,10 @@ pub struct RdpView {
     login_error: Option<String>,
     /// Aviso corto en la barra (carpeta compartida, archivos enviados…).
     notice: Option<(String, Instant)>,
+    /// Se pidió cerrar la pestaña con la sesión viva: preguntar Desconectar o Cerrar sesión.
+    close_prompt: bool,
+    /// Se está cerrando la sesión de Windows; al terminar se cierra la pestaña.
+    logging_off: bool,
 }
 
 impl RdpView {
@@ -118,6 +122,8 @@ impl RdpView {
             went_fullscreen: false,
             login_error: None,
             notice: None,
+            close_prompt: false,
+            logging_off: false,
             launch,
         };
         // Al perder el foco se suelta todo en el remoto (que no quede Alt o Ctrl apretado).
@@ -154,6 +160,32 @@ impl RdpView {
             let _ = tx.send(RdpCmd::Close);
         }
         self.closed = true;
+    }
+
+    /// Cerrar la pestaña: con la sesión viva primero pregunta si solo desconectar (Windows
+    /// la deja abierta) o cerrar la sesión de Windows. Devuelve `true` si ya se cerró.
+    pub fn request_close(&mut self) -> bool {
+        if self.phase == Phase::Live && !self.logging_off {
+            self.close_prompt = true;
+            return false;
+        }
+        self.finish();
+        true
+    }
+
+    /// Cierra la sesión de Windows (logoff) y después la pestaña.
+    fn logoff(&mut self) {
+        self.close_prompt = false;
+        if self.phase != Phase::Live || self.logging_off {
+            return;
+        }
+        let ev = self.kb.release_all();
+        self.send_keys(ev);
+        if let Some(tx) = &self.cmd {
+            let _ = tx.send(RdpCmd::Logoff);
+            self.logging_off = true;
+            self.notice = Some(("Cerrando la sesión de Windows…".into(), Instant::now()));
+        }
     }
 
     /// Tamaño del escritorio remoto: el del área visible de la pestaña (o la pantalla entera).
@@ -276,6 +308,16 @@ impl RdpView {
             }
             RdpEvent::Closed(reason) => {
                 self.cmd = None;
+                self.close_prompt = false;
+                if std::mem::take(&mut self.logging_off) {
+                    // Al cerrar la sesión Windows corta la conexión (a veces sin aviso): listo.
+                    // Solo se queda abierta la pestaña si no se pudo cerrar la sesión.
+                    let gave_up = reason.as_deref().is_some_and(|r| r.starts_with("No se pudo cerrar la sesión"));
+                    if !gave_up {
+                        self.closed = true;
+                        return;
+                    }
+                }
                 self.phase = Phase::Ended(reason);
             }
         }
@@ -649,7 +691,14 @@ impl Render for RdpView {
                 )
             })
             .when(live, |d| {
-                d.child(icon_btn_sm("rdp-cad", IconName::Keyboard, "Enviar Ctrl+Alt+Supr", false, p).on_click(cx.listener(
+                d.child(
+                    icon_btn_sm("rdp-logoff", IconName::LogOut, "Cerrar sesión de Windows (no deja la sesión abierta en el equipo)", self.logging_off, p)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.logoff();
+                            cx.notify();
+                        })),
+                )
+                .child(icon_btn_sm("rdp-cad", IconName::Keyboard, "Enviar Ctrl+Alt+Supr", false, p).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.send_cad();
                         window.focus(&this.focus, cx);
@@ -787,6 +836,42 @@ impl Render for RdpView {
                                         )),
                                 )
                             }),
+                    ),
+                )
+            })
+            .when(self.close_prompt && live, |d| {
+                d.child(
+                    div().absolute().inset_0().flex().items_center().justify_center().bg(rgba(0x090B0ECC)).child(
+                        floating(p)
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .max_w(px(460.))
+                            .p(px(20.))
+                            .child(div().text_sm().font_semibold().child("¿Cómo querés cerrar?"))
+                            .child(div().text_xs().text_color(rgb(p.muted)).child(
+                                "Desconectar deja la sesión abierta en Windows (podés volver a ella). Cerrar sesión cierra los programas del usuario y libera la sesión.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(ghost_btn("rdp-close-cancel", None, "Cancelar", p).on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_prompt = false;
+                                        window.focus(&this.focus, cx);
+                                        cx.notify();
+                                    })))
+                                    .child(ghost_btn("rdp-close-disc", Some(IconName::Unlink), "Desconectar", p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_prompt = false;
+                                        this.finish();
+                                        cx.notify();
+                                    })))
+                                    .child(primary_btn("rdp-close-logoff", Some(IconName::LogOut), "Cerrar sesión de Windows", p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.logoff();
+                                        cx.notify();
+                                    }))),
+                            ),
                     ),
                 )
             });

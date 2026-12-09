@@ -3160,6 +3160,13 @@ impl RemoteSession {
                     .collect()
             })
             .unwrap_or_default();
+        // Límite de Windows para sesiones RDP desconectadas (None: sin límite / no informado).
+        let rdp_limit: Option<u64> = self
+            .hw_resources
+            .as_ref()
+            .and_then(|hw| hw.get("rdp_disconnect_limit_min")?.as_u64())
+            .filter(|m| *m > 0);
+        let is_windows = self.os_name().to_ascii_lowercase().contains("windows");
 
         div()
             .absolute()
@@ -3206,7 +3213,7 @@ impl RemoteSession {
                             }),
                     )
                     .when(!sessions.is_empty(), |this| {
-                        this.child(div().text_xs().font_semibold().child("Sesiones activas"))
+                        this.child(div().text_xs().font_semibold().child("Sesiones de Windows"))
                             .children(sessions.into_iter().map(|(id, uname, st)| {
                                 let id_send = id.clone();
                                 div()
@@ -3231,6 +3238,31 @@ impl RemoteSession {
                                         })),
                                     )
                             }))
+                    })
+                    .when(is_windows, |this| {
+                        // Cerrar solas las sesiones RDP que quedan desconectadas (por ejemplo al
+                        // cerrar Escritorio remoto con la X) y una sola sesión por usuario.
+                        let (text, btn, minutes) = match rdp_limit {
+                            Some(m) => (format!("Las sesiones RDP desconectadas se cierran solas a los {m} min."), "Desactivar", 0u64),
+                            None => ("Las sesiones RDP desconectadas quedan abiertas hasta que alguien las cierre.".to_string(), "Cerrar solas a los 30 min", 30),
+                        };
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(div().flex_1().text_xs().text_color(rgb(p.muted)).child(text))
+                                .child(Self::tool_btn("rdp-cleanup", btn, rdp_limit.is_some(), p).on_click(cx.listener(
+                                    move |this, _, _, _| {
+                                        this.send_control(ControlMessage::SessionAction {
+                                            action: "rdp_cleanup".into(),
+                                            target_user: None,
+                                            delay_secs: Some(minutes),
+                                        });
+                                    },
+                                ))),
+                        )
                     })
                     .child(
                         div()

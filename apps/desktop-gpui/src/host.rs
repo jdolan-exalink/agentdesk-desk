@@ -1359,7 +1359,13 @@ pub(crate) async fn run_incoming_host_session(
                                     let sid = target_user.clone();
                                     let _ = tokio::task::spawn_blocking(move || agentdesk_rmm::sign_out_windows_user(sid.as_deref())).await;
                                 }
-                                "list_users" => {
+                                // Cerrar solas las sesiones RDP desconectadas: `delay_secs` lleva
+                                // los minutos (0 = quitar el límite). Después manda el estado nuevo.
+                                "rdp_cleanup" | "list_users" => {
+                                    if action == "rdp_cleanup" {
+                                        let minutes = delay_secs.unwrap_or(30).min(10_080) as u32;
+                                        let _ = tokio::task::spawn_blocking(move || agentdesk_rmm::set_rdp_disconnect_limit(minutes)).await;
+                                    }
                                     if !hw_busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
                                         let (hw_done_tx, busy) = (hw_tx.clone(), hw_busy.clone());
                                         tokio::task::spawn_blocking(move || {

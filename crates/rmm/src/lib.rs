@@ -1003,6 +1003,12 @@ try {
   }
 } catch {}
 
+$rdpLimitMin = $null
+try {
+  $ms = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' -Name MaxDisconnectionTime -ErrorAction Stop).MaxDisconnectionTime
+  if ($ms -gt 0) { $rdpLimitMin = [int]($ms / 60000) }
+} catch {}
+
 [ordered]@{
   hostname = $os.CSName
   os_caption = $os.Caption
@@ -1025,6 +1031,7 @@ try {
   gpus = @($gpus)
   windows_users = @($users)
   windows_sessions = @($sessions)
+  rdp_disconnect_limit_min = $rdpLimitMin
 } | ConvertTo-Json -Depth 6 -Compress
 "#;
         run_ps_json(ps)
@@ -1408,9 +1415,63 @@ pub fn sign_out_windows_user(session_id: Option<&str>) -> CommandExecResult {
     }
 }
 
+/// Script de PowerShell que fija (o quita, con 0) el límite de Windows para sesiones de
+/// Escritorio remoto desconectadas: pasado ese tiempo Windows cierra la sesión sola. Con
+/// límite también deja una sola sesión por usuario, así al volver a entrar se reconecta a la
+/// misma en vez de abrir otra. Es la misma directiva de equipo que se ve en gpedit
+/// (Servicios de Escritorio remoto › Límites de tiempo de sesión).
+pub fn rdp_disconnect_limit_script(minutes: u32) -> String {
+    let minutes = minutes.min(7 * 24 * 60);
+    let set = if minutes == 0 {
+        "Remove-ItemProperty -Path $k -Name MaxDisconnectionTime -ErrorAction SilentlyContinue".to_string()
+    } else {
+        format!(
+            "New-ItemProperty -Path $k -Name MaxDisconnectionTime -PropertyType DWord -Value {} -Force | Out-Null; \
+New-ItemProperty -Path $k -Name fSingleSessionPerUser -PropertyType DWord -Value 1 -Force | Out-Null",
+            u64::from(minutes) * 60_000
+        )
+    };
+    format!(
+        "$ErrorActionPreference = 'Stop'; \
+$k = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services'; \
+if (-not (Test-Path $k)) {{ New-Item -Path $k -Force | Out-Null }}; \
+{set}; \
+gpupdate /target:computer /force | Out-Null"
+    )
+}
+
+/// Aplica [`rdp_disconnect_limit_script`] (solo Windows).
+pub fn set_rdp_disconnect_limit(minutes: u32) -> CommandExecResult {
+    #[cfg(windows)]
+    {
+        execute_shell_command("powershell", &rdp_disconnect_limit_script(minutes), 90)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = minutes;
+        CommandExecResult {
+            ok: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: "solo Windows".into(),
+            duration_ms: 0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdp_disconnect_limit_script_values() {
+        let on = rdp_disconnect_limit_script(30);
+        assert!(on.contains("MaxDisconnectionTime -PropertyType DWord -Value 1800000"));
+        assert!(on.contains("fSingleSessionPerUser"));
+        let off = rdp_disconnect_limit_script(0);
+        assert!(off.contains("Remove-ItemProperty"));
+        assert!(!off.contains("fSingleSessionPerUser"));
+    }
 
     #[test]
     fn redacts_tokens_and_passwords() {
