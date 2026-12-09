@@ -65,6 +65,45 @@ impl Client {
         cx.notify();
     }
 
+    /// Carpeta escrita en la ficha, o la predeterminada (Descargas\\AgentDesk).
+    fn direct_rdp_folder(&self, cx: &App) -> std::path::PathBuf {
+        let typed = self.drdp_folder_in.read(cx).value().trim().to_string();
+        crate::rdp_channels::shared_folder_path(Some(typed.as_str()).filter(|s| !s.is_empty()))
+    }
+
+    /// Explorador de carpetas para elegir qué se comparte con el equipo remoto.
+    fn pick_direct_rdp_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Compartir".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                let v = dir.display().to_string();
+                this.drdp_folder_in.update(cx, |st, cx| st.set_value(v, window, cx));
+                this.drdp_share = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Abre la carpeta compartida en el explorador de archivos de esta PC (la crea si falta).
+    fn open_direct_rdp_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.direct_rdp_folder(cx);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.drdp_status = format!("No se pudo crear {}: {e}", dir.display());
+            cx.notify();
+            return;
+        }
+        crate::rdp_view::reveal_folder(&dir);
+    }
+
     fn save_direct_rdp(&mut self, connect: bool, cx: &mut Context<Self>) {
         let Some(id) = self.direct_rdp_edit else { return };
         let mut host = self.drdp_host_in.read(cx).value().trim().trim_start_matches("rdp://").trim_end_matches('/').to_string();
@@ -418,7 +457,21 @@ impl Client {
                         }))
                         .child(options)
                         .when(self.drdp_share, |d| {
-                            d.child(Input::new(&self.drdp_folder_in).prefix(Icon::new(IconName::Folder).size(px(15.))))
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(div().flex_1().child(Input::new(&self.drdp_folder_in).prefix(Icon::new(IconName::Folder).size(px(15.)))))
+                                    .child(
+                                        icon_btn("drdp-folder-pick", IconName::FolderOpen, "Elegir carpeta…", false, p)
+                                            .on_click(cx.listener(|this, _, window, cx| this.pick_direct_rdp_folder(window, cx))),
+                                    )
+                                    .child(
+                                        icon_btn("drdp-folder-open", IconName::ExternalLink, "Abrir la carpeta en esta PC", false, p)
+                                            .on_click(cx.listener(|this, _, _, cx| this.open_direct_rdp_folder(cx))),
+                                    ),
+                            )
                         })
                         .child(div().text_xs().text_color(rgb(p.faint)).child(client_hint))
                         .when(!self.drdp_status.is_empty(), |d| {

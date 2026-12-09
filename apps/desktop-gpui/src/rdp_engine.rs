@@ -194,6 +194,9 @@ async fn connect(
     let mut connector = connector::ClientConnector::new(config, client_addr);
     if let Some(rdpdr) = channels.rdpdr {
         connector = connector.with_static_channel(rdpdr);
+        // Windows solo habla por RDPDR (unidades) si el cliente también anuncia RDPSND
+        // ([MS-RDPEFS] Appendix A<1>). Sin esto la carpeta compartida nunca aparece.
+        connector = connector.with_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend)));
     }
     if let Some(factory) = channels.cliprdr {
         connector.attach_static_channel(ironrdp_cliprdr::Cliprdr::new(factory.build_cliprdr_backend()));

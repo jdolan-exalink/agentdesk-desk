@@ -2500,7 +2500,7 @@ impl Render for RemoteSession {
                                 .inset_0()
                             })
                             .when(self.whiteboard_active, |this| {
-                                this.child(self.render_whiteboard_palette(p, cx))
+                                this.child(self.render_whiteboard_palette(p, cx).occlude())
                             })
                             .when(self.current_frame.is_none(), |this| {
                                 this.child(
@@ -2510,7 +2510,7 @@ impl Render for RemoteSession {
                                         .child(self.status_line.clone()),
                                 )
                             })
-                            .when_some(lag_overlay, |this, o| this.child(o))
+                            .when_some(lag_overlay, |this, o| this.child(o.occlude()))
                     )
             )
             .when(self.side_panel != SidePanel::None, |this| {
@@ -2526,17 +2526,19 @@ impl Render for RemoteSession {
                         .border_1()
                         .border_color(rgb(p.border))
                         .shadow_lg()
+                        .occlude()
                         .child(self.render_side_panel(p, cx)),
                 )
             })
-            .when_some(toast, |this, t| this.child(t))
-            .when_some(transfer_toast, |this, t| this.child(t))
+            .when_some(toast, |this, t| this.child(t.occlude()))
+            .when_some(transfer_toast, |this, t| this.child(t.occlude()))
             .when(popover.is_some(), |this| {
                 this.child(
                     div()
                         .id("tb-pop-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -2547,15 +2549,15 @@ impl Render for RemoteSession {
                 )
             })
             .child(toolbar)
-            .when_some(popover, |this, pop| this.child(pop))
+            .when_some(popover, |this, pop| this.child(pop.occlude()))
             .when(self.confirm_reboot, |this| {
-                this.child(self.render_reboot_modal(p, cx))
+                this.child(self.render_reboot_modal(p, cx).occlude())
             })
             .when(self.users_popup, |this| {
-                this.child(self.render_users_modal(p, cx))
+                this.child(self.render_users_modal(p, cx).occlude())
             })
             .when(self.ai_summary_open, |this| {
-                this.child(self.render_ai_summary_popover(p, cx))
+                this.child(self.render_ai_summary_popover(p, cx).occlude())
             })
             .when_some(self.copilot.clone(), |this, c| this.child(c))
     }
@@ -3861,6 +3863,7 @@ impl RemoteSession {
             return div().absolute().top_0().left_0().right_0().flex().justify_center().child(
                 div()
                     .id("toolbar-tab")
+                    .occlude()
                     .relative()
                     .flex()
                     .items_center()
@@ -3926,6 +3929,7 @@ impl RemoteSession {
 
         let bar = div()
             .id("session-toolbar")
+            .occlude()
             .flex()
             .items_center()
             .gap_1()
