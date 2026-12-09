@@ -439,12 +439,7 @@ impl RdpView {
     fn open_shared_folder(&mut self) {
         let Some(dir) = self.launch.shared_folder.clone() else { return };
         let _ = std::fs::create_dir_all(&dir);
-        #[cfg(windows)]
-        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+        reveal_folder(&dir);
     }
 
     fn render_login(&mut self, p: Palette, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
@@ -758,7 +753,7 @@ impl Render for RdpView {
                 let ended = matches!(self.phase, Phase::Ended(_));
                 let auth_failed = matches!(&self.phase, Phase::Ended(Some(e)) if e.contains("contraseña"));
                 d.child(
-                    div().absolute().inset_0().flex().items_center().justify_center().bg(rgba(0x090B0ECC)).child(
+                    div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x090B0ECC)).child(
                         floating(p)
                             .flex()
                             .flex_col()
@@ -801,3 +796,13 @@ impl Render for RdpView {
     }
 }
 
+
+/// Abre una carpeta en el explorador de archivos del sistema.
+pub fn reveal_folder(dir: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+}
