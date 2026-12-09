@@ -1,0 +1,178 @@
+//! Mantiene despierto el equipo remoto mientras hay una sesión conectada.
+//!
+//! Mientras vive un [`KeepAwake`], el sistema no entra en suspensión ni apaga la pantalla por
+//! inactividad. Al soltarse (fin de la sesión) vuelve el comportamiento normal de energía.
+//! Cada sesión tiene su propio guard, así varias sesiones simultáneas no se pisan.
+//!
+//! - Windows: `PowerCreateRequest` + `PowerSetRequest` (SystemRequired + DisplayRequired).
+//!   Aparece en `powercfg /requests` con el motivo. Funciona también desde un servicio.
+//! - macOS: proceso `caffeinate -d -i -m -w <pid>`; si AgentDesk muere, caffeinate termina solo.
+//! - Linux: `systemd-inhibit --what=sleep:idle` (logind) envolviendo `tail --pid=<pid>`, en su
+//!   propio grupo de procesos; si AgentDesk muere, el inhibidor se libera solo.
+//!
+//! Todo es "best effort": si el mecanismo no existe, se registra y la sesión sigue igual.
+
+pub struct KeepAwake {
+    #[cfg(windows)]
+    request: Option<windows::Win32::Foundation::HANDLE>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    child: Option<std::process::Child>,
+}
+
+impl KeepAwake {
+    pub fn acquire(reason: &str) -> Self {
+        let guard = Self::acquire_impl(reason);
+        if guard.is_active() {
+            agentdesk_protocol::telemetry::tlog("host", "keep-awake ON: el equipo no se suspende durante la sesión");
+        }
+        guard
+    }
+
+    fn is_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            return self.request.is_some();
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            return self.child.is_some();
+        }
+        #[allow(unreachable_code)]
+        false
+    }
+
+    #[cfg(windows)]
+    fn acquire_impl(reason: &str) -> Self {
+        use windows::core::PWSTR;
+        use windows::Win32::System::Power::{
+            PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
+        };
+        use windows::Win32::System::Threading::{
+            POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+        };
+
+        let mut wide: Vec<u16> = reason.encode_utf16().chain(std::iter::once(0)).collect();
+        let ctx = REASON_CONTEXT {
+            Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 { SimpleReasonString: PWSTR(wide.as_mut_ptr()) },
+        };
+        let handle = match unsafe { PowerCreateRequest(&ctx) } {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(error = %e, "keep-awake: PowerCreateRequest falló");
+                return Self { request: None };
+            }
+        };
+        let sys = unsafe { PowerSetRequest(handle, PowerRequestSystemRequired) };
+        let disp = unsafe { PowerSetRequest(handle, PowerRequestDisplayRequired) };
+        if let Err(e) = &sys {
+            tracing::warn!(error = %e, "keep-awake: PowerRequestSystemRequired falló");
+        }
+        if let Err(e) = &disp {
+            tracing::debug!(error = %e, "keep-awake: PowerRequestDisplayRequired falló");
+        }
+        if sys.is_err() && disp.is_err() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+            return Self { request: None };
+        }
+        Self { request: Some(handle) }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn acquire_impl(_reason: &str) -> Self {
+        let pid = std::process::id().to_string();
+        // -d pantalla, -i reposo por inactividad, -m disco; -w termina si muere AgentDesk.
+        let child = std::process::Command::new("/usr/bin/caffeinate")
+            .args(["-d", "-i", "-m", "-w", &pid])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match child {
+            Ok(c) => Self { child: Some(c) },
+            Err(e) => {
+                tracing::warn!(error = %e, "keep-awake: no se pudo iniciar caffeinate");
+                Self { child: None }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn acquire_impl(reason: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+        let pid = std::process::id().to_string();
+        let child = std::process::Command::new("systemd-inhibit")
+            .args([
+                "--what=sleep:idle",
+                "--who=AgentDesk",
+                &format!("--why={reason}"),
+                "--mode=block",
+                "tail",
+                &format!("--pid={pid}"),
+                "-f",
+                "/dev/null",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            // Grupo propio: al soltar matamos systemd-inhibit y tail juntos.
+            .process_group(0)
+            .spawn();
+        match child {
+            Ok(c) => Self { child: Some(c) },
+            Err(e) => {
+                tracing::warn!(error = %e, "keep-awake: systemd-inhibit no disponible");
+                Self { child: None }
+            }
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    fn acquire_impl(_reason: &str) -> Self {
+        Self {}
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(handle) = self.request.take() {
+            use windows::Win32::System::Power::{
+                PowerClearRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+            };
+            unsafe {
+                let _ = PowerClearRequest(handle, PowerRequestDisplayRequired);
+                let _ = PowerClearRequest(handle, PowerRequestSystemRequired);
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+            agentdesk_protocol::telemetry::tlog("host", "keep-awake OFF: energía normal");
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(mut child) = self.child.take() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGTERM);
+            }
+            let _ = child.wait();
+            agentdesk_protocol::telemetry::tlog("host", "keep-awake OFF: energía normal");
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            agentdesk_protocol::telemetry::tlog("host", "keep-awake OFF: energía normal");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn acquire_and_release_never_panics() {
+        // Sin systemd/caffeinate (CI, contenedores) debe degradar sin error.
+        let g = super::KeepAwake::acquire("test AgentDesk");
+        drop(g);
+    }
+}
