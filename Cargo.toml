@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.16"
+version = "0.3.17"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -83,6 +83,7 @@ windows = { version = "0.58", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",

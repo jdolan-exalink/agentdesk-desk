@@ -3893,7 +3893,7 @@ impl Client {
                 )
                 .child(Icon::new(IconName::Folders).size(px(18.)).text_color(rgb(0xF5A524)))
                 .child(div().text_sm().font_semibold().child("Todos los grupos"))
-                .child(div().flex_1())
+                // El + va pegado al nombre, a su derecha (no al borde de la lista).
                 .child(
                     icon_btn_sm("tree-all-add", IconName::Plus, "Agregar grupo, dispositivo o usuario", false, p)
                         .text_color(rgb(p.success))
@@ -3902,6 +3902,7 @@ impl Client {
                             this.open_add_hub(None, cx);
                         })),
                 )
+                .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(p.faint)).child(format!(
                     "{}/{}",
                     self.devices.iter().filter(|d| d.status.to_lowercase().contains("online")).count(),
@@ -4028,7 +4029,6 @@ impl Client {
                             .tooltip(tip(share_tip.clone())),
                     )
                 })
-                .child(div().flex_1())
                 .when(writable, |d| {
                     d.child(
                         icon_btn_sm(SharedString::from(format!("tree-add-{key}")), IconName::Plus, "Agregar aquí", false, p)
@@ -4038,6 +4038,7 @@ impl Client {
                             })),
                     )
                 })
+                .child(div().flex_1())
                 .child(
                     div()
                         .text_xs()
@@ -4266,7 +4267,6 @@ impl Client {
                     )
                     .child(Icon::new(IconName::SquareTerminal).size(px(18.)).text_color(rgb(p.accent)))
                     .child(div().text_sm().font_semibold().child("SSH directo"))
-                    .child(div().flex_1())
                     .child(
                         icon_btn_sm("tree-dssh-add", IconName::Plus, "Nueva conexión SSH directa", false, p).on_click(cx.listener(
                             |this, _, window, cx| {
@@ -4275,6 +4275,7 @@ impl Client {
                             },
                         )),
                     )
+                    .child(div().flex_1())
                     .child(div().text_xs().text_color(rgb(p.faint)).child(self.cfg.direct_ssh.len().to_string()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == "dssh") {
@@ -4321,7 +4322,6 @@ impl Client {
                     )
                     .child(crate::os_icons::os_logo("windows").size(px(18.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
                     .child(div().text_sm().font_semibold().child("RDP directo"))
-                    .child(div().flex_1())
                     .child(
                         icon_btn_sm("tree-drdp-add", IconName::Plus, "Nueva conexión RDP directa", false, p).on_click(cx.listener(
                             |this, _, window, cx| {
@@ -4330,6 +4330,7 @@ impl Client {
                             },
                         )),
                     )
+                    .child(div().flex_1())
                     .child(div().text_xs().text_color(rgb(p.faint)).child(self.cfg.direct_rdp.len().to_string()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == "drdp") {
