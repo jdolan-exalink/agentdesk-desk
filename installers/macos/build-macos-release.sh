@@ -15,12 +15,20 @@ fi
 # Las betas se llaman X.Y.Z-beta.N; el Info.plist y el .pkg de macOS solo aceptan números.
 VERSION_CORE="${VERSION%%-*}"
 
-ARCH="$(uname -m)"
-if [ "$ARCH" = "arm64" ]; then
-    ARCH_TAG="macos-arm64"
-else
-    ARCH_TAG="macos-${ARCH}"
-fi
+# MACOS_TARGET elige la arquitectura: vacío = la del Mac que compila,
+# "x86_64" = Mac Intel (compilación cruzada desde Apple Silicon),
+# "arm64" = Apple Silicon, "universal" = un solo binario con las dos (lipo).
+# Solo se usan frameworks del sistema (VideoToolbox, ScreenCaptureKit, Metal),
+# así que no hace falta ninguna librería nativa de la otra arquitectura.
+MACOS_TARGET="${MACOS_TARGET:-$(uname -m)}"
+case "$MACOS_TARGET" in
+    arm64|aarch64) RUST_TARGETS=(aarch64-apple-darwin); ARCH_TAG="macos-arm64" ;;
+    x86_64|x64|intel) RUST_TARGETS=(x86_64-apple-darwin); ARCH_TAG="macos-x64" ;;
+    universal) RUST_TARGETS=(aarch64-apple-darwin x86_64-apple-darwin); ARCH_TAG="macos-universal" ;;
+    *) echo "ERROR: MACOS_TARGET desconocido: $MACOS_TARGET" >&2; exit 1 ;;
+esac
+# Mismo mínimo que LSMinimumSystemVersion (ScreenCaptureKit).
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.3}"
 
 DIST_DIR="$ROOT_DIR/dist/$ARCH_TAG"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-pkg.XXXXXX")"
@@ -62,13 +70,37 @@ echo "Arch:          $ARCH_TAG"
 echo "Sign identity: $SIGN_IDENTITY ($SIGN_KIND)"
 echo "Output dir:    $DIST_DIR"
 
+TARGET_DIR="${CARGO_TARGET_DIR:-"$ROOT_DIR/target"}"
 if [ "$SKIP_BUILD" != "1" ]; then
-    cargo build --release -p agentdesk-desktop-gpui -p agentdesk-quicksupport
+    for t in "${RUST_TARGETS[@]}"; do
+        rustup target add "$t" >/dev/null 2>&1 || true
+        cargo build --release --target "$t" -p agentdesk-desktop-gpui -p agentdesk-quicksupport
+    done
 fi
 
-TARGET_DIR="${CARGO_TARGET_DIR:-"$ROOT_DIR/target"}"
-DESKTOP_BIN="$TARGET_DIR/release/agentdesk-desktop-gpui"
-QS_BIN="$TARGET_DIR/release/agentdesk-quicksupport"
+# Un binario por app: el de la única arquitectura, o lipo de las dos.
+BIN_DIR="$WORK_DIR/bin"
+mkdir -p "$BIN_DIR"
+for exe in agentdesk-desktop-gpui agentdesk-quicksupport; do
+    inputs=()
+    for t in "${RUST_TARGETS[@]}"; do
+        inputs+=("$TARGET_DIR/$t/release/$exe")
+    done
+    for f in "${inputs[@]}"; do
+        if [ ! -f "$f" ]; then
+            echo "ERROR: Missing required file: $f" >&2
+            exit 1
+        fi
+    done
+    if [ "${#inputs[@]}" -gt 1 ]; then
+        lipo -create "${inputs[@]}" -output "$BIN_DIR/$exe"
+    else
+        cp "${inputs[0]}" "$BIN_DIR/$exe"
+    fi
+    echo "$exe: $(lipo -archs "$BIN_DIR/$exe")"
+done
+DESKTOP_BIN="$BIN_DIR/agentdesk-desktop-gpui"
+QS_BIN="$BIN_DIR/agentdesk-quicksupport"
 ICON_SRC="$ROOT_DIR/logos/agentdesk-icono.png"
 
 for req in "$DESKTOP_BIN" "$QS_BIN" "$ICON_SRC"; do
