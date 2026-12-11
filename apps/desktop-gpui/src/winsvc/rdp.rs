@@ -1,12 +1,9 @@
 use agentdesk_protocol::{WindowsSession, WindowsSessionKey};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::PWSTR;
 use windows::Win32::System::RemoteDesktop::{
     WTSActive, WTSClientProtocolType, WTSDomainName, WTSEnumerateSessionsW, WTSFreeMemory,
-    WTSQuerySessionInformationW, WTSSendMessageW, WTSSessionInfo, WTSUserName, WTSINFOW,
+    WTSQuerySessionInformationW, WTSSessionInfo, WTSUserName, WTSINFOW,
     WTS_INFO_CLASS, WTS_SESSION_INFOW,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MESSAGEBOX_RESULT,
 };
 
 fn query<T>(
@@ -88,40 +85,4 @@ pub(super) fn list() -> Vec<WindowsSession> {
         .collect();
     unsafe { WTSFreeMemory(entries.cast()) };
     result
-}
-
-pub(super) fn ask(key: WindowsSessionKey, caller: &str, allow_control: bool) -> bool {
-    if !is_active(key) {
-        return false;
-    }
-    let action = if allow_control {
-        "ver y controlar"
-    } else {
-        "ver"
-    };
-    let title: Vec<u16> = "AgentDesk · Solicitud de conexión"
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let prompt: Vec<u16> =
-        format!("{caller} solicita {action} tu sesión de Escritorio remoto. ¿Aceptás?")
-            .encode_utf16()
-            .chain([0])
-            .collect();
-    let mut answer = MESSAGEBOX_RESULT::default();
-    let result = unsafe {
-        WTSSendMessageW(
-            None,
-            key.id,
-            PCWSTR(title.as_ptr()),
-            ((title.len() - 1) * 2) as u32,
-            PCWSTR(prompt.as_ptr()),
-            ((prompt.len() - 1) * 2) as u32,
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            crate::host::CONSENT_TIMEOUT.as_secs() as u32,
-            &mut answer,
-            true,
-        )
-    };
-    result.is_ok() && answer == IDYES && is_active(key)
 }

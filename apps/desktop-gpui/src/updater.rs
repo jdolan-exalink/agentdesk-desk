@@ -404,6 +404,10 @@ pub fn install_and_relaunch(new_exe: &Path) -> Result<(), InstallError> {
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     cmd.arg("--after-update").arg(std::process::id().to_string());
     #[cfg(windows)]
+    if crate::main_window_hidden() {
+        cmd.arg("--minimized");
+    }
+    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;

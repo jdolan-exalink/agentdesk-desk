@@ -181,7 +181,6 @@ impl Client {
             || self.add_hub.is_some()
             || self.service_popup.is_some()
             || self.force_update_popup.is_some()
-            || self.windows_session_picker.is_some()
             || self.dev_ctx_menu.is_some()
             || self.grp_ctx_menu.is_some()
             || self.direct_delete_confirm.is_some()
@@ -196,7 +195,6 @@ impl Client {
             self.account_menu_open = false;
             self.service_popup = None;
             self.force_update_popup = None;
-            self.windows_session_picker = None;
             cx.notify();
         } else {
             cx.propagate();

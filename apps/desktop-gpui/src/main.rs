@@ -9,7 +9,6 @@ mod client_type;
 mod config;
 mod device_menu;
 mod consent_ui;
-mod windows_sessions;
 mod direct_ssh;
 mod direct_rdp;
 mod rdp_addr;
@@ -234,6 +233,27 @@ pub(crate) fn apply_win32_window_branding(window: &mut Window, title: &str) -> O
     Some(hwnd_val)
 }
 
+/// Ventana principal (Windows), para saber al reabrir después de actualizar si estaba oculta.
+pub static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// `true` si la ventana principal está oculta en la bandeja o minimizada: al reabrirse tras
+/// actualizar, el cliente vuelve igual (con `--minimized`) en vez de saltar al frente.
+pub fn main_window_hidden() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let hwnd = MAIN_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        if hwnd == 0 {
+            return true;
+        }
+        let hwnd = HWND(hwnd as *mut _);
+        unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 #[cfg(windows)]
 fn focus_existing_window(title: &str) {
     use windows::core::PCWSTR;
@@ -267,7 +287,10 @@ fn spawn_client_tray(
     std::thread::spawn(move || {
         let mut built = None;
         let mut last_err = String::new();
-        for attempt in 0..5 {
+        // Al iniciar sesión (sobre todo por Escritorio remoto) la barra de tareas puede tardar
+        // en estar lista: se reintenta hasta 2 minutos antes de rendirse.
+        const TRAY_ATTEMPTS: u32 = 60;
+        for attempt in 0..TRAY_ATTEMPTS {
             let menu = Menu::new();
             let item_open = MenuItem::new("Abrir AgentDesk", true, None);
             let item_quit = MenuItem::new("Salir completamente", true, None);
@@ -294,8 +317,8 @@ fn spawn_client_tray(
                 }
                 Err(error) => {
                     last_err = error.to_string();
-                    if attempt < 4 {
-                        std::thread::sleep(Duration::from_secs(1));
+                    if attempt + 1 < TRAY_ATTEMPTS {
+                        std::thread::sleep(Duration::from_secs(2));
                     }
                 }
             }
@@ -455,15 +478,6 @@ pub struct ManagedConnect {
     pub windows_session: Option<agentdesk_protocol::WindowsSessionKey>,
 }
 
-#[derive(Clone)]
-struct WindowsSessionPicker {
-    id: Uuid,
-    request: ManagedConnect,
-    allow_control: bool,
-    sessions: Option<Vec<agentdesk_protocol::WindowsSession>>,
-    error: Option<String>,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub enum OcSelection {
     Group(Uuid),
@@ -481,9 +495,6 @@ pub struct Client {
     /// Ventanas "¿Aceptás la conexión?" abiertas (sesión → bandera para cerrarla).
     pub consent_windows: Vec<(Uuid, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     pub connect_auth_popup: Option<ConnectAuthPopup>,
-    windows_session_picker: Option<WindowsSessionPicker>,
-    /// La próxima conexión a Windows pregunta consola o sesión RDP (opción del menú).
-    pick_windows_session: bool,
     pub connect_auth_pw_input: Entity<InputState>,
     /// Pide recrear (vaciar) el campo de contraseña en el próximo render.
     pub connect_auth_reset: bool,
@@ -897,8 +908,6 @@ impl Client {
             incoming_panel_tx: None,
             consent_windows: Vec::new(),
             connect_auth_popup: None,
-            windows_session_picker: None,
-            pick_windows_session: false,
             connect_auth_reset: false,
             managed_grants: Default::default(),
             connects_in_flight: Default::default(),
@@ -1587,18 +1596,8 @@ impl Client {
                     if let Some(ptx) = self.incoming_panel_tx.take() {
                         let _ = ptx.send(PanelEvent::Close);
                     }
+                    // La ventana ya no salta al frente al terminar (Juan, 2026-12-11).
                     self.local_access_status = "Sesión entrante finalizada".into();
-                    #[cfg(windows)]
-                    if let Some(hwnd) = self.main_hwnd {
-                        use windows::Win32::Foundation::HWND;
-                        use windows::Win32::UI::WindowsAndMessaging::{
-                            SetForegroundWindow, ShowWindow, SW_RESTORE,
-                        };
-                        unsafe {
-                            let _ = ShowWindow(HWND(hwnd as *mut _), SW_RESTORE);
-                            let _ = SetForegroundWindow(HWND(hwnd as *mut _));
-                        }
-                    }
                 }
             }
         }
@@ -2427,15 +2426,9 @@ impl Client {
             cx.notify();
             return;
         }
+        // Juan (2026-12-11): a un Windows siempre se entra a la consola; ya no se elige sesión RDP.
         let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session: None };
-        // Juan (2026-12-08): por defecto siempre a la consola; elegir una sesión RDP es opcional
-        // ("Elegir sesión de Windows…" en el menú Conectar).
-        let pick = std::mem::take(&mut self.pick_windows_session);
-        if windows && pick && !allow_grant && initial_panel.is_none() {
-            self.choose_windows_session(m, allow_control, cx);
-        } else {
-            self.begin_managed_connection(m, allow_control, allow_grant, cx);
-        }
+        self.begin_managed_connection(m, allow_control, allow_grant, cx);
     }
 
     fn begin_managed_connection(
@@ -6090,7 +6083,6 @@ impl Render for Client {
         let add_comp_pop = self.render_add_computer_modal(p, cx);
         let add_contact_pop = self.render_add_contact_modal(p, cx);
         let connect_auth_pop = self.render_connect_auth_popup(p, cx);
-        let windows_sessions_pop = self.render_windows_session_picker(p, cx);
         let term_pop = self.render_terminal_popup(window, cx);
         let plus_pop = self.render_plus_menu(p, cx);
         let palette_pop = self.render_command_palette(p, cx);
@@ -6200,7 +6192,6 @@ impl Render for Client {
             .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx).occlude()))
             .when_some(term_pop, |this, pop| this.child(pop.occlude()))
             .when_some(connect_auth_pop, |this, pop| this.child(pop.occlude()))
-            .when_some(windows_sessions_pop, |this, pop| this.child(pop.occlude()))
             .when_some(reconn_pop, |this, pop| this.child(pop.occlude()))
             .when_some(palette_pop, |this, pop| this.child(pop.occlude()))
             .when_some(ai_cfg_pop, |this, pop| this.child(pop.occlude()))
@@ -6475,12 +6466,6 @@ impl Client {
         let mut sub_div: Option<Div> = None;
         if menu.submenu == Some("connect") {
             let (h1, h2, h3, h4) = (host.clone(), host.clone(), host.clone(), host.clone());
-            let h5 = host.clone();
-            let win_did = did_opt.filter(|id| {
-                self.devices
-                    .iter()
-                    .any(|d| d.id == *id && d.os_name.to_ascii_lowercase().starts_with("windows"))
-            });
             let c_pw = conn_code.clone();
             let c_conf = conn_code.clone();
             sub_div = Some(
@@ -6517,30 +6502,6 @@ impl Client {
                             cx.notify();
                         }),
                     ))
-                    .when_some(win_did, |d, did| {
-                        d.child(
-                            div()
-                                .id("ctx-conn-rdp")
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .h(px(ROW - 2.))
-                                .px(px(10.))
-                                .rounded(px(7.))
-                                .cursor_pointer()
-                                .text_sm()
-                                .hover(|s| s.bg(rgb(p.raised)))
-                                .child(crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(p.muted)))
-                                .child(div().flex_1().child("Sesión de Windows…"))
-                                .tooltip(crate::ui::tip("Elegir a qué sesión de Windows entrar (consola o usuarios de Escritorio remoto)"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dev_ctx_menu = None;
-                                    this.pick_windows_session = true;
-                                    this.start_managed_session_opts(did, None, true, h5.clone(), None, false, false, cx);
-                                    cx.notify();
-                                })),
-                        )
-                    })
                     .when_some(did_opt, |d, did| {
                         d.child(item("ctx-files", IconName::FolderUp, "Transferir archivos", false, false).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -8077,26 +8038,87 @@ pub fn users_table(users: &[UserDto], p: Palette) -> Div {
     panel
 }
 
+/// Una sola instancia del cliente por equipo (no por sesión de Windows): en un servidor de
+/// Escritorio remoto, cada usuario que iniciaba sesión abría su propio cliente.
 #[cfg(windows)]
-fn acquire_single_instance() -> Result<Option<windows::Win32::Foundation::HANDLE>, String> {
+#[derive(Default)]
+struct InstanceGuard(#[allow(dead_code)] Vec<windows::Win32::Foundation::HANDLE>);
+
+#[cfg(windows)]
+enum InstanceCheck {
+    Owned(InstanceGuard),
+    /// Ya está abierto en esta misma sesión (se le pasa el foco, salvo en un arranque oculto).
+    ThisSession,
+    /// Ya está abierto en la sesión de otro usuario de este equipo.
+    OtherSession,
+}
+
+#[cfg(windows)]
+fn acquire_single_instance(start_hidden: bool) -> Result<InstanceCheck, String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = "Local\\AgentDesk.Desktop.Instance"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let local_name = wide("Local\\AgentDesk.Desktop.Instance");
+    let local = unsafe { CreateMutexW(None, true, PCWSTR(local_name.as_ptr())) }
         .map_err(|error| format!("No se pudo bloquear la instancia del cliente: {error}"))?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
-            let _ = CloseHandle(handle);
+            let _ = CloseHandle(local);
         }
-        focus_existing_window("AgentDesk");
-        return Ok(None);
+        if !start_hidden {
+            focus_existing_window("AgentDesk");
+        }
+        return Ok(InstanceCheck::ThisSession);
     }
-    Ok(Some(handle))
+    // El mutex `Global\` lo ven todas las sesiones. Creado por otro usuario, abrirlo puede dar
+    // "acceso denegado": también quiere decir que ya hay un cliente abierto en el equipo.
+    let global_name = wide("Global\\AgentDesk.Desktop.Instance");
+    match unsafe { CreateMutexW(None, false, PCWSTR(global_name.as_ptr())) } {
+        Ok(global) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => unsafe {
+            let _ = CloseHandle(global);
+        },
+        Ok(global) => return Ok(InstanceCheck::Owned(InstanceGuard(vec![local, global]))),
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {}
+        // Sin mutex global (raro): se sigue con el bloqueo por sesión de siempre.
+        Err(e) => {
+            startup_log(&format!("global instance mutex: {e}"));
+            return Ok(InstanceCheck::Owned(InstanceGuard(vec![local])));
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(local);
+    }
+    Ok(InstanceCheck::OtherSession)
+}
+
+/// `true` si este proceso corre en la sesión de consola (la del monitor físico), o si no se
+/// puede saber. Las sesiones de Escritorio remoto dan `false`.
+#[cfg(windows)]
+fn running_in_console_session() -> bool {
+    use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+    let mut session = 0u32;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.is_err() {
+        return true;
+    }
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    console == u32::MAX || console == session
+}
+
+#[cfg(windows)]
+fn show_already_open_elsewhere() {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
+    let text: Vec<u16> = "AgentDesk ya está abierto en la sesión de otro usuario de este equipo.\n\n\
+Solo puede haber un AgentDesk abierto por equipo."
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = "AgentDesk".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(caption.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+    }
 }
 
 fn extract_saved_bounds(window: &Window) -> Option<SavedWindowBounds> {
@@ -8299,19 +8321,34 @@ fn main() {
         return;
     }
 
+    // `--minimized` = inicio con Windows (o reapertura después de actualizar): sin ventana.
+    let start_hidden_arg = std::env::args().any(|a| a == "--minimized");
+    let demo_instance = ["AGENTDESK_UPDATE_DEMO", "AGENTDESK_TREE_DEMO"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| v == "1"));
+
+    // Juan (2026-12-11): en un servidor de Escritorio remoto el cliente solo arranca solo en la
+    // consola. Las conexiones entrantes las atiende el servicio, no esta ventana.
     #[cfg(windows)]
-    let _instance_guard = match acquire_single_instance() {
-        Ok(Some(handle)) => handle,
+    if start_hidden_arg && !demo_instance && !running_in_console_session() {
+        startup_log("hidden start in a Remote Desktop session: not starting");
+        return;
+    }
+
+    #[cfg(windows)]
+    let _instance_guard = match acquire_single_instance(start_hidden_arg) {
+        Ok(InstanceCheck::Owned(guard)) => guard,
         // La vista previa del popup de actualización convive con el cliente abierto.
-        Ok(None)
-            if ["AGENTDESK_UPDATE_DEMO", "AGENTDESK_TREE_DEMO"]
-                .iter()
-                .any(|k| std::env::var(k).is_ok_and(|v| v == "1")) =>
-        {
-            Default::default()
-        }
-        Ok(None) => {
+        Ok(_) if demo_instance => InstanceGuard::default(),
+        Ok(InstanceCheck::ThisSession) => {
             startup_log("another AgentDesk instance owns mutex");
+            return;
+        }
+        Ok(InstanceCheck::OtherSession) => {
+            startup_log("AgentDesk already open in another Windows session");
+            if !start_hidden_arg {
+                show_already_open_elsewhere();
+            }
             return;
         }
         Err(e) => {
@@ -8452,22 +8489,12 @@ fn main() {
                         if let Some(hwnd) = apply_win32_window_branding(window, "AgentDesk") {
                             let _ = root.update(cx, |this, _| {
                                 this.main_hwnd = Some(hwnd);
+                                MAIN_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
                             });
                             spawn_client_tray(hwnd, tray_ready.clone(), allow_quit.clone());
-                            if start_hidden {
-                                // Si la bandeja no aparece, mostrar la ventana igual: nunca
-                                // dejar el cliente abierto e inaccesible.
-                                let ready = tray_ready.clone();
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_secs(20));
-                                    if !ready.load(Ordering::Relaxed) {
-                                        use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
-                                        unsafe {
-                                            let _ = ShowWindow(HWND(hwnd as *mut _), SW_SHOW);
-                                        }
-                                    }
-                                });
-                            }
+                            // Arranque oculto sin bandeja: la ventana no salta sola al frente
+                            // (Juan, 2026-12-11). Sigue accesible: abrir AgentDesk desde el
+                            // escritorio o el menú Inicio la muestra (`focus_existing_window`).
                             window.on_window_should_close(cx, move |window, cx| {
                                 if let Some(sb) = extract_saved_bounds(window) {
                                     let _ = weak_root.update(cx, |this, _| {
