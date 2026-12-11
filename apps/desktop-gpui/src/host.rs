@@ -457,11 +457,13 @@ pub fn start_embedded_host(
                                 ..
                             } => {
                                 let windows_service = cfg!(windows) && crate::winsvc::in_service();
-                                if windows_session.is_some() && (!require_consent || !windows_service) {
+                                // Juan (2026-12-11): solo se entra a la consola; nunca a una sesión
+                                // de Escritorio remoto de otro usuario, aunque lo pida un cliente viejo.
+                                if windows_session.is_some() {
                                     let _ = ctrl_tx.send(AgentToServerMessage::SessionConsentResult {
                                         session_id,
                                         accepted: false,
-                                        reason: Some("el host no admite este destino de Windows".into()),
+                                        reason: Some("este equipo solo acepta conexiones a la consola".into()),
                                     });
                                     continue;
                                 }
@@ -475,16 +477,9 @@ pub fn start_embedded_host(
                                         recording: false,
                                         windows_console_session,
                                     };
-                                    let accepted = if let Some(target) = windows_session {
-                                        tokio::select! {
-                                            ok = crate::winsvc::ask_rdp_consent(target, technician_name.clone(), allow_control) => ok,
-                                            _ = stop_rx.changed() => false,
-                                        }
-                                    } else {
-                                        (!console_only || windows_console_session.is_some())
-                                            && ask_local_consent(req, &tx, &mut stop_rx, CONSENT_TIMEOUT).await
-                                            && (!console_only || windows_console_session == crate::winsvc::console_session_id())
-                                    };
+                                    let accepted = (!console_only || windows_console_session.is_some())
+                                        && ask_local_consent(req, &tx, &mut stop_rx, CONSENT_TIMEOUT).await
+                                        && (!console_only || windows_console_session == crate::winsvc::console_session_id());
                                     if !accepted {
                                         let _ = ctrl_tx.send(AgentToServerMessage::SessionConsentResult {
                                             session_id,

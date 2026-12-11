@@ -186,11 +186,13 @@ pub fn uninstall_from_ui() -> Result<(), String> {
 pub fn launch_installed_and_exit() -> ! {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let _ = std::process::Command::new(installed_exe())
-        .arg("--after-update")
-        .arg(std::process::id().to_string())
-        .creation_flags(DETACHED_PROCESS)
-        .spawn();
+    let mut cmd = std::process::Command::new(installed_exe());
+    cmd.arg("--after-update").arg(std::process::id().to_string());
+    // Si estaba en la bandeja (p. ej. actualización automática), vuelve a la bandeja.
+    if crate::main_window_hidden() {
+        cmd.arg("--minimized");
+    }
+    let _ = cmd.creation_flags(DETACHED_PROCESS).spawn();
     std::process::exit(0);
 }
 

@@ -248,16 +248,6 @@ pub fn windows_sessions() -> Vec<agentdesk_protocol::WindowsSession> {
     Vec::new()
 }
 
-pub async fn ask_rdp_consent(key: agentdesk_protocol::WindowsSessionKey, caller: String, allow_control: bool) -> bool {
-    #[cfg(windows)]
-    return tokio::task::spawn_blocking(move || rdp::ask(key, &caller, allow_control)).await.unwrap_or(false);
-    #[cfg(not(windows))]
-    {
-        let _ = (key, caller, allow_control);
-        false
-    }
-}
-
 /// Sesión entrante: en el servicio se delega al ayudante en el escritorio del usuario; en la
 /// UI portable corre dentro del proceso como siempre.
 pub async fn run_session(
