@@ -2574,15 +2574,21 @@ impl Client {
                                             .gap(px(6.))
                                             .min_w_0()
                                             .child(div().text_sm().font_semibold().truncate().child(label.clone()))
-                                            .when(is_local, |d| d.child(local_badge(p)))
-                                            .child(crate::client_type::type_chip(
-                                                SharedString::from(format!("dl-ty-{did}")),
-                                                crate::client_type::ClientType::of_device(&d),
-                                                !compact,
-                                                p,
-                                            )),
+                                            .when(is_local, |d| d.child(local_badge(p))),
                                     )
-                                    .child(div().text_xs().text_color(rgb(p.muted)).truncate().child(owner)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .min_w_0()
+                                            .child(
+                                                Icon::new(crate::client_type::ClientType::of_device(&d).icon())
+                                                    .size(px(11.))
+                                                    .text_color(rgb(crate::client_type::ClientType::of_device(&d).color(p))),
+                                            )
+                                            .child(div().text_xs().text_color(rgb(p.muted)).truncate().child(owner)),
+                                    ),
                             ),
                     )
                     .child(div().w(px(104.)).flex_none().font_family(MONO).text_sm().child(group_id(&d.public_code)))
@@ -4722,7 +4728,7 @@ mod tree_cols_tests {
 impl Client {
     /// Fila de la vista de lista para una conexión directa (mismas columnas que un equipo).
     fn direct_list_row(&mut self, it: &crate::device_menu::DirectItem, compact: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        use crate::client_type::{type_chip, ClientType};
+        use crate::client_type::ClientType;
         let (kind, id) = (it.kind, it.id);
         let rowg = SharedString::from(format!("dlx-{id}"));
         let is_sel = self.selected_direct == Some(id);
@@ -4790,10 +4796,18 @@ impl Client {
                                     .items_center()
                                     .gap(px(6.))
                                     .min_w_0()
-                                    .child(div().text_sm().font_semibold().truncate().child(it.title.clone()))
-                                    .child(type_chip(SharedString::from(format!("dlx-ty-{id}")), kind, !compact, p)),
+                                    .child(div().text_sm().font_semibold().truncate().child(it.title.clone())),
                             )
-                            .child(div().text_xs().font_family(MONO).text_color(rgb(p.muted)).truncate().child(it.target.clone())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .child(Icon::new(kind.icon()).size(px(11.)).text_color(rgb(col)))
+                                    .child(div().text_xs().text_color(rgb(col)).child(kind.label()))
+                                    .child(div().text_xs().font_family(MONO).text_color(rgb(p.muted)).truncate().child(it.target.clone())),
+                            ),
                     ),
             )
             .child(div().w(px(104.)).flex_none().text_sm().text_color(rgb(p.faint)).child("—"))
@@ -4874,13 +4888,16 @@ impl Client {
             crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(kind.color(p)))
         };
         let target = div()
-            .flex_none()
+            .id(SharedString::from(format!("tree-x-addr-{id}")))
+            .w_full()
             .min_w_0()
+            .overflow_hidden()
             .truncate()
             .font_family(MONO)
             .text_xs()
             .text_color(rgb(p.muted))
-            .child(it.target.clone());
+            .child(it.target.clone())
+            .tooltip(tip(it.target.clone()));
         let name_line = div()
             .flex()
             .items_center()
@@ -4902,7 +4919,7 @@ impl Client {
         } else {
             (
                 div().flex().flex_none().w(px(cols.name_w)).min_w_0().child(name_line),
-                Some(div().flex().flex_none().w(px(TREE_ID_W)).min_w_0().child(target)),
+                Some(div().flex().flex_none().w(px(TREE_ID_W)).min_w_0().overflow_hidden().child(target)),
             )
         };
         let drag = crate::device_menu::DirectDrag { kind, id, label: it.title.clone(), p };

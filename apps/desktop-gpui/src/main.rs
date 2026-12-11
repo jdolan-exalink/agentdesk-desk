@@ -8738,7 +8738,8 @@ impl Client {
                     "status": if i % 3 == 0 { "offline" } else { "online" }, "last_heartbeat_at": now,
                     "group_id": if i < 8 { Some(Uuid::from_u128((i % 4) as u128 + 1)) } else { None },
                     "icon_kind": if n.starts_with("SERVER") { "server" } else { "desktop" },
-                    "idle_secs": if *n == "ADM2" { Some(1500u64) } else { None }
+                    "idle_secs": if *n == "ADM2" { Some(1500u64) } else { None },
+                    "client_kind": if *n == "Milagros Oficina" { "quicksupport" } else { "desktop" }
                 })
             })
             .collect();
@@ -8777,7 +8778,7 @@ impl Client {
                 .collect();
         }
         // Conexiones SSH directas de ejemplo (la demo usa su propio LOCALAPPDATA).
-        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops"].contains(&v.as_str())) {
+        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops", "folders", "ctxdev", "ctxlook", "ctxdirect", "listfolders"].contains(&v.as_str())) {
             self.cfg.direct_ssh = vec![
                 crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new(), group: None },
                 crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new(), group: None },
@@ -8801,6 +8802,47 @@ impl Client {
             "notifpop" => {
                 self.cfg.devices_tree = false;
                 self.show_notifications = true;
+            }
+            // Carpetas con SSH / RDP directo adentro y menús del botón derecho.
+            pg @ ("folders" | "ctxdev" | "ctxlook" | "ctxdirect" | "listfolders") => {
+                self.cfg.direct_ssh[0].group = Some(Uuid::from_u128(1));
+                self.cfg.direct_rdp[0].group = Some(Uuid::from_u128(1));
+                self.cfg.direct_rdp[1].group = Some(crate::device_menu::MY_DEVICES_GROUP);
+                let pos = point(px(520.), px(190.));
+                let dev = self.devices.iter().find(|d| d.hostname == "ISLA 1").cloned();
+                match pg {
+                    "listfolders" => {
+                        self.cfg.devices_tree = false;
+                        self.devices_filter = crate::shell::DevFilter::Group(Uuid::from_u128(1));
+                    }
+                    "ctxdev" | "ctxlook" => {
+                        if let Some(d) = dev {
+                            self.dev_ctx_menu = Some(DeviceContextMenu {
+                                pos,
+                                device_id: Some(d.id),
+                                agenda_id: None,
+                                history_idx: None,
+                                hostname: d.hostname.clone(),
+                                connection_id: d.public_code.clone(),
+                                submenu: Some(if pg == "ctxdev" { "connect" } else { "look" }),
+                                direct: None,
+                            });
+                        }
+                    }
+                    "ctxdirect" => {
+                        self.dev_ctx_menu = Some(DeviceContextMenu {
+                            pos,
+                            device_id: None,
+                            agenda_id: None,
+                            history_idx: None,
+                            hostname: "Servidor de archivos".into(),
+                            connection_id: String::new(),
+                            submenu: Some("connect"),
+                            direct: Some((crate::client_type::ClientType::Rdp, Uuid::from_u128(911))),
+                        });
+                    }
+                    _ => {}
+                }
             }
             "dssh" => self.direct_ssh_edit = Some(None),
             "drdp" => self.direct_rdp_edit = Some(None),
