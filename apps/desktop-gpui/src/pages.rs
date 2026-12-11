@@ -986,6 +986,7 @@ impl Client {
                                     hostname: host_ctx.clone(),
                                     connection_id: code_ctx.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),
@@ -1037,6 +1038,7 @@ impl Client {
                                                 hostname: host_ctx2.clone(),
                                                 connection_id: code_ctx2.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         })),
@@ -1141,6 +1143,7 @@ impl Client {
                                     hostname: h_ctx.clone(),
                                     connection_id: c_ctx.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),
@@ -1196,6 +1199,7 @@ impl Client {
                                                 hostname: h_ctx2.clone(),
                                                 connection_id: c_ctx2.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         })),
@@ -1275,6 +1279,7 @@ impl Client {
                                         hostname: h_ctx.clone(),
                                         connection_id: c_ctx.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 }),
@@ -1321,6 +1326,7 @@ impl Client {
                                                     hostname: h_ctx2.clone(),
                                                     connection_id: c_ctx2.clone(),
                                                     submenu: None,
+                                                    direct: None,
                                                 });
                                                 cx.notify();
                                             })),
@@ -2005,6 +2011,7 @@ impl Client {
                                         hostname: host_ctx.clone(),
                                         connection_id: code_ctx.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 }),
@@ -2040,6 +2047,7 @@ impl Client {
                                             hostname: host_ctx2.clone(),
                                             connection_id: code_ctx2.clone(),
                                             submenu: None,
+                                            direct: None,
                                         });
                                         cx.notify();
                                     })),
@@ -2181,6 +2189,7 @@ impl Client {
                                         hostname: h_ctx.clone(),
                                         connection_id: c_ctx.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 }),
@@ -2221,6 +2230,7 @@ impl Client {
                                             hostname: h_ctx2.clone(),
                                             connection_id: c_ctx2.clone(),
                                             submenu: None,
+                                            direct: None,
                                         });
                                         cx.notify();
                                     })),
@@ -2271,6 +2281,7 @@ impl Client {
                                         hostname: alias.clone(),
                                         connection_id: code.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 }),
@@ -2298,6 +2309,7 @@ impl Client {
                                             hostname: alias2.clone(),
                                             connection_id: code2.clone(),
                                             submenu: None,
+                                            direct: None,
                                         });
                                         cx.notify();
                                     })),
@@ -2571,6 +2583,7 @@ impl Client {
                                                 hostname: h_ctx.clone(),
                                                 connection_id: c_ctx.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         }),
@@ -2613,6 +2626,7 @@ impl Client {
                                                     hostname: h_ctx2.clone(),
                                                     connection_id: c_ctx2.clone(),
                                                     submenu: None,
+                                                    direct: None,
                                                 });
                                                 cx.notify();
                                             })),
@@ -2666,6 +2680,7 @@ impl Client {
                                                 hostname: alias.clone(),
                                                 connection_id: code.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         }),
@@ -2710,6 +2725,7 @@ impl Client {
                                                     hostname: alias2.clone(),
                                                     connection_id: code2.clone(),
                                                     submenu: None,
+                                                    direct: None,
                                                 });
                                                 cx.notify();
                                             })),

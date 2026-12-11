@@ -156,6 +156,9 @@ pub struct DirectSsh {
     pub user: String,
     #[serde(default)]
     pub services: Vec<LocalServiceEntry>,
+    /// Carpeta de la libreta donde se muestra (solo en esta PC). `None`: «SSH directo».
+    #[serde(default)]
+    pub group: Option<uuid::Uuid>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -196,6 +199,9 @@ pub struct DirectRdp {
     /// Carpeta que se comparte; vacía = Descargas.
     #[serde(default)]
     pub shared_folder: Option<String>,
+    /// Carpeta de la libreta donde se muestra (solo en esta PC). `None`: «RDP directo».
+    #[serde(default)]
+    pub group: Option<uuid::Uuid>,
 }
 
 fn default_rdp_port() -> u16 {

@@ -23,6 +23,7 @@ impl Client {
     pub fn open_direct_rdp_dialog(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         self.add_hub = None;
         self.plus_menu_open = false;
+        self.direct_new_group = None;
         let e = id.and_then(|id| self.cfg.direct_rdp.iter().find(|e| e.id == id).cloned());
         let has_pw = e.as_ref().is_some_and(|e| self.cfg.device_passwords.contains_key(&e.secret_key()));
         let mk = |window: &mut Window, cx: &mut Context<Self>, ph: &'static str, val: String, mask: bool| {
@@ -155,6 +156,7 @@ impl Client {
             clipboard: self.drdp_clipboard,
             share_folder: self.drdp_share,
             shared_folder: Some(self.drdp_folder_in.read(cx).value().trim().to_string()).filter(|s| !s.is_empty()),
+            group: self.cfg.direct_rdp.iter().find(|e| e.id == id).map(|e| e.group).unwrap_or(self.direct_new_group),
         };
         if let Some(e) = self.cfg.direct_rdp.iter_mut().find(|e| e.id == id) {
             *e = entry.clone();
@@ -187,6 +189,11 @@ impl Client {
 
     /// Abre la conexión RDP directa guardada en una pestaña (cliente integrado).
     pub fn open_direct_rdp(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.open_direct_rdp_opts(id, None, cx);
+    }
+
+    /// Igual, eligiendo pantalla completa o ventana solo esta vez (menú del botón derecho).
+    pub fn open_direct_rdp_opts(&mut self, id: Uuid, fullscreen: Option<bool>, cx: &mut Context<Self>) {
         let Some(e) = self.cfg.direct_rdp.iter().find(|e| e.id == id).cloned() else { return };
         let password = if e.user.is_empty() { None } else { self.cfg.secret(&e.secret_key()) };
         let launch = RdpLaunch {
@@ -197,7 +204,7 @@ impl Client {
             user: e.user.clone(),
             password,
             known_fingerprint: e.cert_fingerprint.clone(),
-            fullscreen: e.fullscreen,
+            fullscreen: fullscreen.unwrap_or(e.fullscreen),
             clipboard: e.clipboard,
             shared_folder: e.share_folder.then(|| crate::rdp_channels::shared_folder_path(e.shared_folder.as_deref())),
             dark: self.dark,

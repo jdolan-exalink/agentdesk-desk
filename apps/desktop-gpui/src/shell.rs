@@ -182,8 +182,14 @@ impl Client {
             || self.service_popup.is_some()
             || self.force_update_popup.is_some()
             || self.windows_session_picker.is_some()
+            || self.dev_ctx_menu.is_some()
+            || self.grp_ctx_menu.is_some()
+            || self.direct_delete_confirm.is_some()
         {
             self.add_hub = None;
+            self.dev_ctx_menu = None;
+            self.grp_ctx_menu = None;
+            self.direct_delete_confirm = None;
             self.ai_cfg_open = false;
             self.palette_open = false;
             self.plus_menu_open = false;
@@ -2338,6 +2344,7 @@ impl Client {
                                     hostname: host_ctx.clone(),
                                     connection_id: code_ctx.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),
@@ -2419,6 +2426,7 @@ impl Client {
                                                 hostname: host_ctx2.clone(),
                                                 connection_id: code_ctx2.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         })),
@@ -2521,6 +2529,7 @@ impl Client {
                                 hostname: h1.clone(),
                                 connection_id: code1.clone(),
                                 submenu: None,
+                                direct: None,
                             });
                             cx.notify();
                         }),
@@ -2643,6 +2652,7 @@ impl Client {
                                         hostname: label.clone(),
                                         connection_id: code2.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 })),
@@ -3666,16 +3676,18 @@ impl Client {
                         )
                         .child(
                             item("add-hub-ssh", IconName::SquareTerminal, 0xA855F7, "SSH directo", "Host, usuario y contraseña, sin agente")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_hub = None;
                                     this.open_direct_ssh_dialog(None, window, cx);
+                                    this.direct_new_group = group;
                                 })),
                         )
                         .child(
                             item("add-hub-rdp", IconName::AppWindow, crate::direct_rdp::RDP_COLOR, "RDP directo", "Escritorio remoto de Windows, sin agente")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_hub = None;
                                     this.open_direct_rdp_dialog(None, window, cx);
+                                    this.direct_new_group = group;
                                 })),
                         )
                         .child(
@@ -3728,6 +3740,7 @@ impl Client {
             hostname: label,
             connection_id: code,
             submenu: sub,
+            direct: None,
         };
         let (l1, l2, l3, l4, l5) = (label.clone(), label.clone(), label.clone(), label.clone(), label.clone());
         let (c1, c2) = (code.clone(), code.clone());
@@ -4236,6 +4249,7 @@ impl Client {
                                     hostname: l4.clone(),
                                     connection_id: code.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),

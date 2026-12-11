@@ -5,7 +5,9 @@ mod ai_config;
 mod ai_context_ui;
 mod ai_copilot;
 mod calendar_ui;
+mod client_type;
 mod config;
+mod device_menu;
 mod consent_ui;
 mod windows_sessions;
 mod direct_ssh;
@@ -410,6 +412,8 @@ pub struct DeviceContextMenu {
     pub hostname: String,
     pub connection_id: String,
     pub submenu: Option<&'static str>,
+    /// Conexión directa (SSH o RDP guardada en esta PC) en vez de un equipo del servidor.
+    pub direct: Option<(crate::client_type::ClientType, Uuid)>,
 }
 
 #[derive(Clone)]
@@ -715,6 +719,8 @@ pub struct Client {
     pub direct_ssh_save_tx: tokio::sync::mpsc::UnboundedSender<(String, String, String)>,
     /// Diálogo de conexión SSH directa: `Some(None)` nueva, `Some(Some(id))` editar.
     pub direct_ssh_edit: Option<Option<Uuid>>,
+    /// Carpeta donde va una conexión directa nueva (se abrió con el + de esa carpeta).
+    pub direct_new_group: Option<Uuid>,
     pub dssh_name_in: Entity<InputState>,
     pub dssh_host_in: Entity<InputState>,
     pub dssh_port_in: Entity<InputState>,
@@ -835,6 +841,10 @@ pub struct Client {
     pub wol_watch: Option<(Uuid, String, Instant)>,
     /// Confirmación para borrar un equipo desconectado (id, nombre).
     pub delete_confirm: Option<(Uuid, String)>,
+    /// Conexión directa por borrar (pide confirmación).
+    pub direct_delete_confirm: Option<(crate::client_type::ClientType, Uuid)>,
+    /// Conexión directa marcada en la libreta (clic simple).
+    pub selected_direct: Option<Uuid>,
     pub devices_filter: shell::DevFilter,
     pub drawer_tab: &'static str,
     pub monitor_tab: &'static str,
@@ -1086,6 +1096,7 @@ impl Client {
             ssh_prompt: None,
             direct_ssh_save_tx: dssh_tx,
             direct_ssh_edit: None,
+            direct_new_group: None,
             dssh_name_in: mk(window, cx, "Nombre (ej. VPS producción)", "", false),
             dssh_host_in: mk(window, cx, "Host o IP (ej. 203.0.113.10)", "", false),
             dssh_port_in: mk(window, cx, "22", "22", false),
@@ -1181,6 +1192,8 @@ impl Client {
             dev_events: Default::default(),
             wol_watch: None,
             delete_confirm: None,
+            direct_delete_confirm: None,
+            selected_direct: None,
             devices_filter: shell::DevFilter::All,
             drawer_tab: "general",
             monitor_tab: "alerts",
@@ -6061,11 +6074,15 @@ impl Render for Client {
         let acct_pop = self.render_account_menu_overlay(p, cx);
         let reconn_pop = self.render_reconnect_dialog(p, cx);
         let viewport = window.viewport_size();
-        let ctx_pop = self.render_device_context_menu(p, viewport, cx);
+        let ctx_pop = match self.dev_ctx_menu.clone() {
+            Some(m) if m.direct.is_some() => self.render_direct_context_menu(m, p, viewport, cx),
+            _ => self.render_device_context_menu(p, viewport, cx).map(IntoElement::into_any_element),
+        };
         let grp_ctx_pop = self.render_group_context_menu(p, viewport, cx);
         let add_hub_pop = self.render_add_hub(p, cx);
         let local_pw_pop = self.render_local_pw_dialog(p, cx);
         let delete_pop = self.render_delete_confirm(p, cx);
+        let direct_delete_pop = self.render_direct_delete_confirm(p, cx);
         let edit_pop = self.render_edit_device_dialog(p, cx);
         let group_modal_pop = self.render_group_modal(p, cx);
         let share_group_pop = self.render_share_group_modal(p, cx);
@@ -6177,6 +6194,7 @@ impl Render for Client {
             .when_some(add_hub_pop, |this, pop| this.child(pop.occlude()))
             .when_some(local_pw_pop, |this, pop| this.child(pop.occlude()))
             .when_some(delete_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(direct_delete_pop, |this, pop| this.child(pop.occlude()))
             .when(self.login_open, |this| this.child(self.render_login_dialog(p, cx).occlude()))
             .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx).occlude()))
             .when_some(term_pop, |this, pop| this.child(pop.occlude()))
@@ -8661,12 +8679,12 @@ impl Client {
         // Conexiones SSH directas de ejemplo (la demo usa su propio LOCALAPPDATA).
         if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops"].contains(&v.as_str())) {
             self.cfg.direct_ssh = vec![
-                crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new() },
-                crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new() },
+                crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new(), group: None },
+                crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new(), group: None },
             ];
             self.cfg.direct_rdp = vec![
-                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None, clipboard: true, share_folder: true, shared_folder: None },
-                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None, clipboard: true, share_folder: false, shared_folder: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None, clipboard: true, share_folder: true, shared_folder: None, group: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None, clipboard: true, share_folder: false, shared_folder: None, group: None },
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {

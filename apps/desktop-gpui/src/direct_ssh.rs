@@ -17,6 +17,7 @@ impl Client {
     pub fn open_direct_ssh_dialog(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         self.add_hub = None;
         self.plus_menu_open = false;
+        self.direct_new_group = None;
         let e = id.and_then(|id| self.cfg.direct_ssh.iter().find(|e| e.id == id).cloned());
         let has_pw = e.as_ref().is_some_and(|e| self.cfg.device_passwords.contains_key(&e.secret_key()));
         let mk = |window: &mut Window, cx: &mut Context<Self>, ph: &'static str, val: String, mask: bool| {
@@ -91,6 +92,7 @@ impl Client {
             port,
             user,
             services: self.dssh_services.clone(),
+            group: self.cfg.direct_ssh.iter().find(|e| e.id == id).map(|e| e.group).unwrap_or(self.direct_new_group),
         };
         if let Some(e) = self.cfg.direct_ssh.iter_mut().find(|e| e.id == id) {
             *e = entry.clone();
