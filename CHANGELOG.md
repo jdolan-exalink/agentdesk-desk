@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.19 — 2026-12-11
+
+- Servidores con Escritorio remoto: AgentDesk ya no se abre en cada usuario que entra por RDP. Arranca solo en la consola y siempre minimizado en la bandeja.
+- Un solo AgentDesk abierto por equipo. Si otro usuario ya lo tiene abierto, te avisa en vez de abrir otro.
+- Después de actualizarse vuelve a la bandeja; ya no aparece adelante de los usuarios. Tampoco salta al frente al terminar una sesión entrante.
+- Conectar a un equipo Windows entra siempre a la consola. Se quitó la opción de entrar a la sesión de Escritorio remoto de otro usuario.
+
 ## 0.3.18 — 2026-12-11
 
 - Dispositivos: las carpetas aceptan cualquier tipo de cliente. Podés arrastrar (o «Mover a») las conexiones SSH directo y RDP directo a cualquier carpeta, también a Mis Dispositivos. Se guardan solo en esta PC.
