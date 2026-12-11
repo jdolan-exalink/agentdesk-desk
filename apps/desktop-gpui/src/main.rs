@@ -3136,8 +3136,9 @@ impl Client {
                         .map_err(|e| e.to_string())?
                         .error_for_status()
                         .map_err(|e| e.to_string())?
-                        .json::<Vec<DeviceDto>>()
+                        .json::<Vec<serde_json::Value>>()
                         .map_err(|e| e.to_string())
+                        .map(crate::client_type::parse_device_list)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -8741,6 +8742,9 @@ impl Client {
                     "idle_secs": if *n == "ADM2" { Some(1500u64) } else { None },
                     "client_kind": if *n == "Milagros Oficina" { "quicksupport" } else { "desktop" }
                 })
+            })
+            .map(|v| {
+                crate::client_type::quicksupport_kind(v)
             })
             .collect();
         self.devices = serde_json::from_value(serde_json::Value::Array(devs)).unwrap_or_default();

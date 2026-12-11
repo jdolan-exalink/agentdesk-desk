@@ -5202,6 +5202,7 @@ pub fn fetch_devices(base: &str, tok: &str) -> Result<Vec<agentdesk_protocol::De
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?
-        .json::<Vec<agentdesk_protocol::DeviceDto>>()
+        .json::<Vec<serde_json::Value>>()
         .map_err(|e| e.to_string())
+        .map(crate::client_type::parse_device_list)
 }

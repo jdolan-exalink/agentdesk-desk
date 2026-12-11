@@ -837,10 +837,6 @@ pub struct DeviceDto {
     /// Tareas automáticas que acepta: "signed" | "all" | "off"; `None` = agente anterior a 0.2.0.
     #[serde(default)]
     pub task_policy: Option<String>,
-    /// Programa que registró el equipo: "desktop" (AgentDesk) o "quicksupport". Vacío en
-    /// servidores que todavía no lo mandan.
-    #[serde(default)]
-    pub client_kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

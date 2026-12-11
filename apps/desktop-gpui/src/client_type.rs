@@ -27,7 +27,7 @@ pub enum ClientType {
 impl ClientType {
     /// Tipo de un equipo registrado en el servidor.
     pub fn of_device(d: &agentdesk_protocol::DeviceDto) -> Self {
-        Self::from_kinds(&d.kind, &d.client_kind)
+        Self::from_kinds(&d.kind, "")
     }
 
     pub fn from_kinds(kind: &str, client_kind: &str) -> Self {
@@ -87,6 +87,27 @@ impl ClientType {
     }
 }
 
+/// El servidor manda aparte el programa que registró cada equipo (`client_kind`, que no
+/// está en `DeviceDto` para no atar servidor y cliente a la misma versión del protocolo).
+/// Un QuickSupport queda con `kind = "quicksupport"`, que el resto de la app trata como
+/// un escritorio más (solo distingue `"server"`).
+pub fn quicksupport_kind(mut v: serde_json::Value) -> serde_json::Value {
+    let qs = v.get("client_kind").and_then(|c| c.as_str()).is_some_and(|c| c.eq_ignore_ascii_case("quicksupport"));
+    if let Some(obj) = v.as_object_mut() {
+        let server = obj.get("kind").and_then(|k| k.as_str()) == Some("server");
+        if qs && !server {
+            obj.insert("kind".into(), "quicksupport".into());
+        }
+    }
+    v
+}
+
+/// Lista de `/api/v1/devices` → equipos, marcando los QuickSupport. Una fila que no se
+/// entiende se saltea en vez de perder la lista entera.
+pub fn parse_device_list(list: Vec<serde_json::Value>) -> Vec<agentdesk_protocol::DeviceDto> {
+    list.into_iter().filter_map(|v| serde_json::from_value(quicksupport_kind(v)).ok()).collect()
+}
+
 /// Chip del tipo de cliente: icono de color y, si `with_label`, el nombre. Siempre con
 /// tooltip, así en la vista angosta (solo icono) igual se sabe qué es.
 pub fn type_chip(id: impl Into<ElementId>, t: ClientType, with_label: bool, p: Palette) -> Stateful<Div> {
@@ -120,5 +141,16 @@ mod tests {
         assert_eq!(ClientType::from_kinds("desktop", "quicksupport"), ClientType::QuickSupport);
         assert_eq!(ClientType::from_kinds("quicksupport", ""), ClientType::QuickSupport);
         assert_eq!(ClientType::from_kinds("server", ""), ClientType::LinuxAgent);
+    }
+
+    #[test]
+    fn quicksupport_rows_get_their_kind() {
+        let v = serde_json::json!({"kind": "desktop", "client_kind": "quicksupport"});
+        assert_eq!(super::quicksupport_kind(v)["kind"], "quicksupport");
+        let v = serde_json::json!({"kind": "desktop", "client_kind": "desktop"});
+        assert_eq!(super::quicksupport_kind(v)["kind"], "desktop");
+        // Servidores viejos no mandan client_kind.
+        let v = serde_json::json!({"kind": "server"});
+        assert_eq!(super::quicksupport_kind(v)["kind"], "server");
     }
 }
