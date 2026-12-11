@@ -2741,7 +2741,7 @@ impl Client {
             "general" => {
                 body = body
                     .child(kv("Sistema", format!("{} ({})", d.os_name, d.os_arch)))
-                    .child(kv("Tipo", d.kind.clone()))
+                    .child(kv("Tipo", crate::client_type::ClientType::of_device(&d).label().to_string()))
                     .child(kv(
                         "Propietario",
                         d.owner_email.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "Sin asignar".into()),
