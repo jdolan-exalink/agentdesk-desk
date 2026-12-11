@@ -256,6 +256,7 @@ impl Client {
                 let addr = rdp_addr::address(&e.host, e.port);
                 let target = if e.user.is_empty() { addr } else { format!("{} · {addr}", e.user) };
                 let title = if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() };
+                let title_drag = title.clone();
                 div()
                     .id(SharedString::from(format!("drdp-{id}")))
                     .group("drdp-row")
@@ -302,7 +303,13 @@ impl Client {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_direct_rdp(id, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| this.open_direct_rdp_dialog(Some(id), window, cx)),
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.open_direct_menu(crate::client_type::ClientType::Rdp, id, ev.position, cx)
+                        }),
+                    )
+                    .on_drag(
+                        crate::device_menu::DirectDrag { kind: crate::client_type::ClientType::Rdp, id, label: title_drag, p },
+                        |d, _, _, cx| cx.new(|_| d.clone()),
                     )
             })
             .collect()

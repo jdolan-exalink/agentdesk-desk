@@ -137,6 +137,7 @@ impl Client {
                     format!("{}@{}:{}", e.user, e.host, e.port)
                 };
                 let title = if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() };
+                let title_drag = title.clone();
                 div()
                     .id(SharedString::from(format!("dssh-{id}")))
                     .group("dssh-row")
@@ -200,7 +201,13 @@ impl Client {
                     .on_click(cx.listener(move |this, _, _, cx| this.open_direct_ssh(id, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| this.open_direct_ssh_dialog(Some(id), window, cx)),
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.open_direct_menu(crate::client_type::ClientType::Ssh, id, ev.position, cx)
+                        }),
+                    )
+                    .on_drag(
+                        crate::device_menu::DirectDrag { kind: crate::client_type::ClientType::Ssh, id, label: title_drag, p },
+                        |d, _, _, cx| cx.new(|_| d.clone()),
                     )
             })
             .collect()
