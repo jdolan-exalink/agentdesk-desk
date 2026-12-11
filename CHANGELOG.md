@@ -4,6 +4,14 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.18 — 2026-12-11
+
+- Dispositivos: las carpetas aceptan cualquier tipo de cliente. Podés arrastrar (o «Mover a») las conexiones SSH directo y RDP directo a cualquier carpeta, también a Mis Dispositivos. Se guardan solo en esta PC.
+- Botón derecho sobre un equipo: Conectar (Contraseña de AgentDesk, Solicitar confirmación, Sesión de Windows, Transferir archivos), Mostrar detalles, Editar, Mover a, Color e icono, Enviar mensaje, Copiar ID y Eliminar.
+- Botón derecho sobre SSH directo o RDP directo: ya no abre la configuración, abre un menú con Conectar, Editar, Mover a, Copiar dirección y Eliminar.
+- Nueva columna Tipo con ícono: AgentDesk, QuickSupport, Agente Linux, SSH directo o RDP directo.
+- Escape cierra los menús del botón derecho.
+
 ## 0.3.17 — 2026-12-09
 
 - Mientras estás conectado a un equipo, ese equipo ya no se suspende ni apaga la pantalla. Al desconectar vuelve a su configuración de energía normal.
