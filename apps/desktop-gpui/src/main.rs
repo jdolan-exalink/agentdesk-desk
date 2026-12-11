@@ -5,7 +5,9 @@ mod ai_config;
 mod ai_context_ui;
 mod ai_copilot;
 mod calendar_ui;
+mod client_type;
 mod config;
+mod device_menu;
 mod consent_ui;
 mod windows_sessions;
 mod direct_ssh;
@@ -410,6 +412,8 @@ pub struct DeviceContextMenu {
     pub hostname: String,
     pub connection_id: String,
     pub submenu: Option<&'static str>,
+    /// Conexión directa (SSH o RDP guardada en esta PC) en vez de un equipo del servidor.
+    pub direct: Option<(crate::client_type::ClientType, Uuid)>,
 }
 
 #[derive(Clone)]
@@ -715,6 +719,8 @@ pub struct Client {
     pub direct_ssh_save_tx: tokio::sync::mpsc::UnboundedSender<(String, String, String)>,
     /// Diálogo de conexión SSH directa: `Some(None)` nueva, `Some(Some(id))` editar.
     pub direct_ssh_edit: Option<Option<Uuid>>,
+    /// Carpeta donde va una conexión directa nueva (se abrió con el + de esa carpeta).
+    pub direct_new_group: Option<Uuid>,
     pub dssh_name_in: Entity<InputState>,
     pub dssh_host_in: Entity<InputState>,
     pub dssh_port_in: Entity<InputState>,
@@ -835,6 +841,10 @@ pub struct Client {
     pub wol_watch: Option<(Uuid, String, Instant)>,
     /// Confirmación para borrar un equipo desconectado (id, nombre).
     pub delete_confirm: Option<(Uuid, String)>,
+    /// Conexión directa por borrar (pide confirmación).
+    pub direct_delete_confirm: Option<(crate::client_type::ClientType, Uuid)>,
+    /// Conexión directa marcada en la libreta (clic simple).
+    pub selected_direct: Option<Uuid>,
     pub devices_filter: shell::DevFilter,
     pub drawer_tab: &'static str,
     pub monitor_tab: &'static str,
@@ -1086,6 +1096,7 @@ impl Client {
             ssh_prompt: None,
             direct_ssh_save_tx: dssh_tx,
             direct_ssh_edit: None,
+            direct_new_group: None,
             dssh_name_in: mk(window, cx, "Nombre (ej. VPS producción)", "", false),
             dssh_host_in: mk(window, cx, "Host o IP (ej. 203.0.113.10)", "", false),
             dssh_port_in: mk(window, cx, "22", "22", false),
@@ -1181,6 +1192,8 @@ impl Client {
             dev_events: Default::default(),
             wol_watch: None,
             delete_confirm: None,
+            direct_delete_confirm: None,
+            selected_direct: None,
             devices_filter: shell::DevFilter::All,
             drawer_tab: "general",
             monitor_tab: "alerts",
@@ -3123,8 +3136,9 @@ impl Client {
                         .map_err(|e| e.to_string())?
                         .error_for_status()
                         .map_err(|e| e.to_string())?
-                        .json::<Vec<DeviceDto>>()
+                        .json::<Vec<serde_json::Value>>()
                         .map_err(|e| e.to_string())
+                        .map(crate::client_type::parse_device_list)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -6061,11 +6075,15 @@ impl Render for Client {
         let acct_pop = self.render_account_menu_overlay(p, cx);
         let reconn_pop = self.render_reconnect_dialog(p, cx);
         let viewport = window.viewport_size();
-        let ctx_pop = self.render_device_context_menu(p, viewport, cx);
+        let ctx_pop = match self.dev_ctx_menu.clone() {
+            Some(m) if m.direct.is_some() => self.render_direct_context_menu(m, p, viewport, cx),
+            _ => self.render_device_context_menu(p, viewport, cx).map(IntoElement::into_any_element),
+        };
         let grp_ctx_pop = self.render_group_context_menu(p, viewport, cx);
         let add_hub_pop = self.render_add_hub(p, cx);
         let local_pw_pop = self.render_local_pw_dialog(p, cx);
         let delete_pop = self.render_delete_confirm(p, cx);
+        let direct_delete_pop = self.render_direct_delete_confirm(p, cx);
         let edit_pop = self.render_edit_device_dialog(p, cx);
         let group_modal_pop = self.render_group_modal(p, cx);
         let share_group_pop = self.render_share_group_modal(p, cx);
@@ -6148,6 +6166,7 @@ impl Render for Client {
                                         .id("notif-backdrop")
                                         .absolute()
                                         .inset_0()
+                                        .occlude()
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
@@ -6161,38 +6180,39 @@ impl Render for Client {
                             .when(show_notif, |this| this.child(self.render_notifications_panel(cx))),
                     ),
             )
-            .when_some(incoming_pop, |this, pop| this.child(pop))
-            .when_some(mac_perms_pop, |this, pop| this.child(pop))
-            .when_some(search_pop, |this, pop| this.child(pop))
-            .when_some(plus_pop, |this, pop| this.child(pop))
-            .when_some(acct_pop, |this, pop| this.child(pop))
-            .when_some(ctx_pop, |this, pop| this.child(pop))
-            .when_some(grp_ctx_pop, |this, pop| this.child(pop))
-            .when_some(edit_pop, |this, pop| this.child(pop))
-            .when_some(group_modal_pop, |this, pop| this.child(pop))
-            .when_some(share_group_pop, |this, pop| this.child(pop))
-            .when_some(add_comp_pop, |this, pop| this.child(pop))
-            .when_some(add_contact_pop, |this, pop| this.child(pop))
-            .when_some(add_hub_pop, |this, pop| this.child(pop))
-            .when_some(local_pw_pop, |this, pop| this.child(pop))
-            .when_some(delete_pop, |this, pop| this.child(pop))
-            .when(self.login_open, |this| this.child(self.render_login_dialog(p, cx)))
-            .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx)))
-            .when_some(term_pop, |this, pop| this.child(pop))
-            .when_some(connect_auth_pop, |this, pop| this.child(pop))
-            .when_some(windows_sessions_pop, |this, pop| this.child(pop))
-            .when_some(reconn_pop, |this, pop| this.child(pop))
-            .when_some(palette_pop, |this, pop| this.child(pop))
-            .when_some(ai_cfg_pop, |this, pop| this.child(pop))
-            .when_some(ssh_pop, |this, pop| this.child(pop))
-            .when_some(agent_pop, |this, pop| this.child(pop))
-            .when_some(dssh_pop, |this, pop| this.child(pop))
-            .when_some(drdp_pop, |this, pop| this.child(pop))
-            .when_some(svc_pop, |this, pop| this.child(pop))
-            .when_some(force_upd_pop, |this, pop| this.child(pop))
-            .when_some(cal_editor_pop, |this, pop| this.child(pop))
-            .when_some(csv_import_pop, |this, pop| this.child(pop))
-            .when_some(reminders_pop, |this, pop| this.child(pop))
+            .when_some(incoming_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(mac_perms_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(search_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(plus_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(acct_pop, |this, pop| this.child(div().absolute().inset_0().occlude().child(pop)))
+            .when_some(ctx_pop, |this, pop| this.child(div().absolute().inset_0().occlude().child(pop)))
+            .when_some(grp_ctx_pop, |this, pop| this.child(div().absolute().inset_0().occlude().child(pop)))
+            .when_some(edit_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(group_modal_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(share_group_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(add_comp_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(add_contact_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(add_hub_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(local_pw_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(delete_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(direct_delete_pop, |this, pop| this.child(pop.occlude()))
+            .when(self.login_open, |this| this.child(self.render_login_dialog(p, cx).occlude()))
+            .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx).occlude()))
+            .when_some(term_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(connect_auth_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(windows_sessions_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(reconn_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(palette_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(ai_cfg_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(ssh_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(agent_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(dssh_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(drdp_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(svc_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(force_upd_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(cal_editor_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(csv_import_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(reminders_pop, |this, pop| this.child(pop.occlude()))
             // Versión instalada, discreta abajo a la derecha.
             .child(
                 div()
@@ -6398,11 +6418,13 @@ impl Client {
         let online = dev.as_ref().is_some_and(|d| d.status.to_lowercase().contains("online"));
         let cur_group = dev.as_ref().and_then(|d| d.group_id);
         let is_local = dev.as_ref().is_some_and(|d| self.is_local_device(d));
+        let ctype = dev.as_ref().map(crate::client_type::ClientType::of_device);
         let n_items = 6
-            + usize::from(did_opt.is_some())
-            + usize::from(did_opt.is_some() && online)
+            + 2 * usize::from(dev.is_some())
+            + 2 * usize::from(did_opt.is_some() && online)
             + usize::from(dev.is_some() && !online)
-            + usize::from(is_local);
+            + usize::from(is_local)
+            + usize::from(!conn_code.trim().is_empty());
         let menu_h = HEAD + n_items as f32 * ROW + 28.;
         let left_px = x.min(vw - MENU_W - SUB_W - 12.).max(8.);
         let top_px = y.min(vh - menu_h - 8.).max(8.);
@@ -6464,22 +6486,7 @@ impl Client {
             sub_div = Some(
                 sub_box(p)
                     .mt(px(HEAD))
-                    .child(item("ctx-conn-confirm", IconName::MousePointer2, "Control remoto (solicitar confirmación)", false, false).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.dev_ctx_menu = None;
-                            if let Some(did) = did_opt.filter(|id| this.devices.iter().any(|d| d.id == *id)) {
-                                this.start_managed_session_opts(did, None, true, h1.clone(), None, true, false, cx);
-                            } else if let Some(idx) = hidx_opt {
-                                this.reconnect_from_history_opts(idx, true, Some(window), cx);
-                            } else if !c_conf.trim().is_empty() {
-                                this.initiate_connect_by_id_opts(c_conf.clone(), true, true, Some(window), cx);
-                            } else {
-                                this.connect_status = "El contacto no tiene un ID de conexión.".into();
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(item("ctx-conn-pw", IconName::KeyRound, "Con contraseña", false, false).on_click(cx.listener(
+                    .child(item("ctx-conn-pw", IconName::KeyRound, "Contraseña de AgentDesk", false, false).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.dev_ctx_menu = None;
                             let code = if c_pw.trim().is_empty() { h2.clone() } else { c_pw.clone() };
@@ -6495,31 +6502,61 @@ impl Client {
                             cx.notify();
                         },
                     )))
+                    .child(item("ctx-conn-confirm", IconName::Hand, "Solicitar confirmación", false, false).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.dev_ctx_menu = None;
+                            if let Some(did) = did_opt.filter(|id| this.devices.iter().any(|d| d.id == *id)) {
+                                this.start_managed_session_opts(did, None, true, h1.clone(), None, true, false, cx);
+                            } else if let Some(idx) = hidx_opt {
+                                this.reconnect_from_history_opts(idx, true, Some(window), cx);
+                            } else if !c_conf.trim().is_empty() {
+                                this.initiate_connect_by_id_opts(c_conf.clone(), true, true, Some(window), cx);
+                            } else {
+                                this.connect_status = "El contacto no tiene un ID de conexión.".into();
+                            }
+                            cx.notify();
+                        }),
+                    ))
                     .when_some(win_did, |d, did| {
-                        d.child(item("ctx-conn-rdp", IconName::Monitor, "Elegir sesión de Windows (RDP)…", false, false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.dev_ctx_menu = None;
-                                this.pick_windows_session = true;
-                                this.start_managed_session_opts(did, None, true, h5.clone(), None, false, false, cx);
-                                cx.notify();
-                            }),
-                        ))
+                        d.child(
+                            div()
+                                .id("ctx-conn-rdp")
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .h(px(ROW - 2.))
+                                .px(px(10.))
+                                .rounded(px(7.))
+                                .cursor_pointer()
+                                .text_sm()
+                                .hover(|s| s.bg(rgb(p.raised)))
+                                .child(crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(p.muted)))
+                                .child(div().flex_1().child("Sesión de Windows…"))
+                                .tooltip(crate::ui::tip("Elegir a qué sesión de Windows entrar (consola o usuarios de Escritorio remoto)"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dev_ctx_menu = None;
+                                    this.pick_windows_session = true;
+                                    this.start_managed_session_opts(did, None, true, h5.clone(), None, false, false, cx);
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when_some(did_opt, |d, did| {
-                        d.child(item("ctx-conn-view", IconName::Eye, "Solo ver", false, false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.dev_ctx_menu = None;
-                                this.start_managed_session_with_panel(did, None, false, h3.clone(), None, cx);
-                                cx.notify();
-                            },
-                        )))
-                        .child(item("ctx-files", IconName::FolderUp, "Transferir archivos", false, false).on_click(
+                        d.child(item("ctx-files", IconName::FolderUp, "Transferir archivos", false, false).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.dev_ctx_menu = None;
                                 this.start_managed_session_with_panel(did, None, true, h4.clone(), Some("files"), cx);
                                 cx.notify();
                             }),
                         ))
+                        .child(div().my(px(3.)).h(px(1.)).bg(rgb(p.border)))
+                        .child(item("ctx-conn-view", IconName::Eye, "Solo ver", false, false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.dev_ctx_menu = None;
+                                this.start_managed_session_with_panel(did, None, false, h3.clone(), None, cx);
+                                cx.notify();
+                            },
+                        )))
                         .child(item("ctx-term", IconName::SquareTerminal, "Terminal remota", false, false).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.dev_ctx_menu = None;
@@ -6598,6 +6635,60 @@ impl Client {
                 );
             }
             sub_div = Some(move_box);
+        } else if menu.submenu == Some("look") {
+            if let Some(d) = dev.clone() {
+                let did = d.id;
+                let head = |t: &'static str| div().px(px(6.)).pt(px(4.)).text_xs().font_semibold().text_color(rgb(p.faint)).child(t);
+                let mut colors = div().flex().flex_wrap().gap(px(6.)).px(px(6.)).py(px(4.));
+                for hex in crate::ui::DEVICE_COLORS {
+                    let active = d.accent_color.eq_ignore_ascii_case(hex);
+                    let (ic, hs) = (d.icon_kind.clone(), hex.to_string());
+                    let swatch = crate::ui::hex_color(hex);
+                    colors = colors.child(
+                        div()
+                            .id(SharedString::from(format!("ctx-col-{}", if hex.is_empty() { "auto" } else { hex })))
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(if active { p.text } else { p.border }))
+                            .cursor_pointer()
+                            .when_some(swatch, |x, c| x.bg(rgb(c)))
+                            .when(swatch.is_none(), |x| {
+                                x.child(Icon::new(IconName::Sparkles).size(px(12.)).text_color(rgb(p.muted)))
+                            })
+                            .tooltip(crate::ui::tip(if hex.is_empty() { "Automático" } else { hex }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dev_ctx_menu = None;
+                                this.update_device_appearance(did, ic.clone(), hs.clone(), cx);
+                            })),
+                    );
+                }
+                let mut icons = div().flex().flex_wrap().gap(px(4.)).px(px(6.)).py(px(4.));
+                for (k, icon, lbl) in [
+                    ("desktop", IconName::Monitor, "PC"),
+                    ("laptop", IconName::Laptop, "Portátil"),
+                    ("server", IconName::Server, "Servidor"),
+                    ("database", IconName::Database, "Base de datos"),
+                    ("network", IconName::Network, "Red"),
+                    ("cloud", IconName::Cloud, "Nube"),
+                    ("camera", IconName::Camera, "Cámara"),
+                ] {
+                    let active = d.icon_kind == k;
+                    let col_now = d.accent_color.clone();
+                    icons = icons.child(
+                        crate::ui::icon_btn_sm(SharedString::from(format!("ctx-ic-{k}")), icon, lbl, active, p).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.dev_ctx_menu = None;
+                                this.update_device_appearance(did, k.to_string(), col_now.clone(), cx);
+                            },
+                        )),
+                    );
+                }
+                sub_div = Some(sub_box(p).mt(px(HEAD + 4. * ROW)).child(head("COLOR")).child(colors).child(head("ICONO")).child(icons));
+            }
         }
 
         fn open_sub(this: &mut Client, which: &'static str, cx: &mut Context<Client>) {
@@ -6687,7 +6778,10 @@ impl Client {
                                                             .child(head_id.clone()),
                                                     )
                                                 }),
-                                        ),
+                                        )
+                                        .when_some(ctype, |d, t| {
+                                            d.child(div().flex_1()).child(crate::client_type::type_chip("ctx-type", t, false, p))
+                                        }),
                                 )
                                 .child(
                                     item("ctx-connect", IconName::Cable, "Conectar", false, true)
@@ -6699,24 +6793,6 @@ impl Client {
                                         }))
                                         .on_click(cx.listener(|this, _, _, cx| open_sub(this, "connect", cx))),
                                 )
-                                .when_some(did_opt.filter(|_| online), |d, did| {
-                                    d.child(
-                                        item("ctx-terminal", IconName::SquareTerminal, "Terminal remota", false, false)
-                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.dev_ctx_menu = None;
-                                                this.open_terminal_popup(did, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        item("ctx-services", IconName::Globe, "Servicios web / proxy", false, false)
-                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.dev_ctx_menu = None;
-                                                this.open_service_popup_for_device(did, window, cx);
-                                            })),
-                                    )
-                                })
                                 .child(
                                     item("ctx-details", IconName::Info, "Mostrar detalles", false, false)
                                         .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
@@ -6752,15 +6828,16 @@ impl Client {
                                             .on_click(cx.listener(|this, _, _, cx| open_sub(this, "move", cx))),
                                     )
                                 })
-                                .when(is_local, |d| {
+                                .when(dev.is_some(), |d| {
                                     d.child(
-                                        item("ctx-local-pw", IconName::KeyRound, "Fijar contraseña", false, false)
-                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.dev_ctx_menu = None;
-                                                this.local_pw_dialog = true;
-                                                cx.notify();
-                                            })),
+                                        item("ctx-look", IconName::Palette, "Color e icono", false, true)
+                                            .when(menu.submenu == Some("look"), |d| d.bg(rgb(p.raised)))
+                                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                                if *h {
+                                                    open_sub(this, "look", cx);
+                                                }
+                                            }))
+                                            .on_click(cx.listener(|this, _, _, cx| open_sub(this, "look", cx))),
                                     )
                                 })
                                 .child(
@@ -6783,6 +6860,49 @@ impl Client {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.dev_ctx_menu = None;
                                                 this.trigger_wol(did, h_wol.clone(), cx);
+                                            })),
+                                    )
+                                })
+                                .when(did_opt.is_some_and(|_| online) || is_local, |d| d.child(div().my(px(3.)).h(px(1.)).bg(rgb(p.border))))
+                                .when_some(did_opt.filter(|_| online), |d, did| {
+                                    d.child(
+                                        item("ctx-terminal", IconName::SquareTerminal, "Terminal remota", false, false)
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.dev_ctx_menu = None;
+                                                this.open_terminal_popup(did, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        item("ctx-services", IconName::Globe, "Servicios web / proxy", false, false)
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.dev_ctx_menu = None;
+                                                this.open_service_popup_for_device(did, window, cx);
+                                            })),
+                                    )
+                                })
+                                .when(is_local, |d| {
+                                    d.child(
+                                        item("ctx-local-pw", IconName::KeyRound, "Fijar contraseña", false, false)
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.dev_ctx_menu = None;
+                                                this.local_pw_dialog = true;
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(!conn_code.trim().is_empty(), |d| {
+                                    let raw: String = conn_code.chars().filter(|c| !c.is_whitespace()).collect();
+                                    d.child(
+                                        item("ctx-copy-id", IconName::Copy, "Copiar ID", false, false)
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.dev_ctx_menu = None;
+                                                cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
+                                                this.server_status = "ID copiado al portapapeles".into();
+                                                cx.notify();
                                             })),
                                     )
                                 })
@@ -8619,8 +8739,12 @@ impl Client {
                     "status": if i % 3 == 0 { "offline" } else { "online" }, "last_heartbeat_at": now,
                     "group_id": if i < 8 { Some(Uuid::from_u128((i % 4) as u128 + 1)) } else { None },
                     "icon_kind": if n.starts_with("SERVER") { "server" } else { "desktop" },
-                    "idle_secs": if *n == "ADM2" { Some(1500u64) } else { None }
+                    "idle_secs": if *n == "ADM2" { Some(1500u64) } else { None },
+                    "client_kind": if *n == "Milagros Oficina" { "quicksupport" } else { "desktop" }
                 })
+            })
+            .map(|v| {
+                crate::client_type::quicksupport_kind(v)
             })
             .collect();
         self.devices = serde_json::from_value(serde_json::Value::Array(devs)).unwrap_or_default();
@@ -8658,14 +8782,14 @@ impl Client {
                 .collect();
         }
         // Conexiones SSH directas de ejemplo (la demo usa su propio LOCALAPPDATA).
-        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops"].contains(&v.as_str())) {
+        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops", "folders", "ctxdev", "ctxlook", "ctxdirect", "listfolders"].contains(&v.as_str())) {
             self.cfg.direct_ssh = vec![
-                crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new() },
-                crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new() },
+                crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new(), group: None },
+                crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new(), group: None },
             ];
             self.cfg.direct_rdp = vec![
-                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None, clipboard: true, share_folder: true, shared_folder: None },
-                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None, clipboard: true, share_folder: false, shared_folder: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(911), name: "Servidor de archivos".into(), host: "10.1.1.20".into(), port: 3389, user: "EMPRESA\\juan".into(), fullscreen: true, cert_fingerprint: None, clipboard: true, share_folder: true, shared_folder: None, group: None },
+                crate::config::DirectRdp { id: Uuid::from_u128(912), name: "Terminal server".into(), host: "ts.example.com".into(), port: 3390, user: String::new(), fullscreen: false, cert_fingerprint: None, clipboard: true, share_folder: false, shared_folder: None, group: None },
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {
@@ -8682,6 +8806,47 @@ impl Client {
             "notifpop" => {
                 self.cfg.devices_tree = false;
                 self.show_notifications = true;
+            }
+            // Carpetas con SSH / RDP directo adentro y menús del botón derecho.
+            pg @ ("folders" | "ctxdev" | "ctxlook" | "ctxdirect" | "listfolders") => {
+                self.cfg.direct_ssh[0].group = Some(Uuid::from_u128(1));
+                self.cfg.direct_rdp[0].group = Some(Uuid::from_u128(1));
+                self.cfg.direct_rdp[1].group = Some(crate::device_menu::MY_DEVICES_GROUP);
+                let pos = point(px(520.), px(190.));
+                let dev = self.devices.iter().find(|d| d.hostname == "ISLA 1").cloned();
+                match pg {
+                    "listfolders" => {
+                        self.cfg.devices_tree = false;
+                        self.devices_filter = crate::shell::DevFilter::Group(Uuid::from_u128(1));
+                    }
+                    "ctxdev" | "ctxlook" => {
+                        if let Some(d) = dev {
+                            self.dev_ctx_menu = Some(DeviceContextMenu {
+                                pos,
+                                device_id: Some(d.id),
+                                agenda_id: None,
+                                history_idx: None,
+                                hostname: d.hostname.clone(),
+                                connection_id: d.public_code.clone(),
+                                submenu: Some(if pg == "ctxdev" { "connect" } else { "look" }),
+                                direct: None,
+                            });
+                        }
+                    }
+                    "ctxdirect" => {
+                        self.dev_ctx_menu = Some(DeviceContextMenu {
+                            pos,
+                            device_id: None,
+                            agenda_id: None,
+                            history_idx: None,
+                            hostname: "Servidor de archivos".into(),
+                            connection_id: String::new(),
+                            submenu: Some("connect"),
+                            direct: Some((crate::client_type::ClientType::Rdp, Uuid::from_u128(911))),
+                        });
+                    }
+                    _ => {}
+                }
             }
             "dssh" => self.direct_ssh_edit = Some(None),
             "drdp" => self.direct_rdp_edit = Some(None),

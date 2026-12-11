@@ -2,6 +2,7 @@ pub mod audio;
 pub mod recording;
 pub mod h264;
 pub mod hostdiag;
+pub mod keep_awake;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod overlay;
 pub mod printing;
@@ -16,6 +17,7 @@ pub use audio::{
     spawn_voice_capture_worker_with, AudioCodecSel, AudioPlayer, VOICE_SEQ_FLAG,
 };
 pub use h264::{supports_h264_decode, MfH264Decoder, MfH264Encoder};
+pub use keep_awake::KeepAwake;
 pub use printing::{enumerate_printers, print_file_to_printer};
 pub use stream::{
     h264_annexb_has_idr, FrameAdmission,

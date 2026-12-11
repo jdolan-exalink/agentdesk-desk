@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-agent"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-protocol",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-bench"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-protocol",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-capture"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-opus",
  "agentdesk-protocol",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-desktop"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-desktop-gpui"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -411,6 +411,7 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpdr",
  "ironrdp-rdpdr-native",
+ "ironrdp-rdpsnd",
  "ironrdp-session",
  "ironrdp-svc",
  "ironrdp-tls",
@@ -436,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-host"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -464,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-identity"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
@@ -483,14 +484,14 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-opus"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "agentdesk-protocol"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "bincode",
  "chrono",
@@ -502,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-quicksupport"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-capture",
  "agentdesk-identity",
@@ -533,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-rmm"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-protocol",
  "anyhow",
@@ -549,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-transport"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-protocol",
@@ -5839,6 +5840,21 @@ dependencies = [
  "ironrdp-dvc",
  "ironrdp-pdu",
  "ironrdp-svc",
+ "tracing",
+]
+
+[[package]]
+name = "ironrdp-rdpsnd"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96e87a8b2a50e2be2203b7db13c6038b598f7b741080da5fc2854c111dbdc855"
+dependencies = [
+ "bitflags 2.13.2",
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "sha1 0.11.0",
  "tracing",
 ]
 

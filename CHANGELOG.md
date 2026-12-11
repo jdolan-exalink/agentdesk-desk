@@ -4,6 +4,15 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.17 — 2026-12-09
+
+- Mientras estás conectado a un equipo, ese equipo ya no se suspende ni apaga la pantalla. Al desconectar vuelve a su configuración de energía normal.
+- Agenda: el + de cada carpeta ahora está pegado al nombre, a la derecha.
+- RDP directo: al cerrar la pestaña te pregunta si querés Desconectar o Cerrar sesión de Windows, para no dejar sesiones abiertas. También hay un botón de cerrar sesión en la barra.
+- Equipos Windows con agente: en «Sesiones de Windows» podés hacer que las sesiones RDP desconectadas se cierren solas a los 30 minutos.
+- RDP directo: la carpeta compartida ya aparece en Windows, y la carpeta se elige con el explorador.
+- Los menús y avisos que están encima de una sesión ya no hacen clic en lo que hay detrás.
+
 ## 0.3.16 — 2026-12-08
 
 - RDP directo: portapapeles compartido. Copiá y pegá texto e imágenes entre tu PC y el equipo, y en Windows también archivos: copiás en el Explorador de un lado y pegás en el otro.

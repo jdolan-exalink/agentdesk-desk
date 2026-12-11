@@ -182,8 +182,14 @@ impl Client {
             || self.service_popup.is_some()
             || self.force_update_popup.is_some()
             || self.windows_session_picker.is_some()
+            || self.dev_ctx_menu.is_some()
+            || self.grp_ctx_menu.is_some()
+            || self.direct_delete_confirm.is_some()
         {
             self.add_hub = None;
+            self.dev_ctx_menu = None;
+            self.grp_ctx_menu = None;
+            self.direct_delete_confirm = None;
             self.ai_cfg_open = false;
             self.palette_open = false;
             self.plus_menu_open = false;
@@ -1908,6 +1914,10 @@ impl Client {
                 .on_drop(cx.listener(|this, d: &DevDrag, _, cx| {
                     this.move_device_to_group(d.device_id, None, cx);
                 }))
+                .drag_over::<crate::device_menu::DirectDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(MY_DEVICES_COLOR)))
+                .on_drop(cx.listener(|this, d: &crate::device_menu::DirectDrag, _, cx| {
+                    this.move_direct_to_group(d.kind, d.id, Some(crate::device_menu::MY_DEVICES_GROUP), cx);
+                }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.devices_filter = DevFilter::Ungrouped;
                     this.go(Page::Devices, cx);
@@ -1936,6 +1946,10 @@ impl Client {
                             this.move_device_to_group(dr.device_id, Some(gid), cx);
                         }))
                 })
+                .drag_over::<crate::device_menu::DirectDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(p.accent)))
+                .on_drop(cx.listener(move |this, dr: &crate::device_menu::DirectDrag, _, cx| {
+                    this.move_direct_to_group(dr.kind, dr.id, Some(gid), cx);
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.devices_filter = DevFilter::Group(gid);
                     this.go(Page::Devices, cx);
@@ -2338,6 +2352,7 @@ impl Client {
                                     hostname: host_ctx.clone(),
                                     connection_id: code_ctx.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),
@@ -2419,6 +2434,7 @@ impl Client {
                                                 hostname: host_ctx2.clone(),
                                                 connection_id: code_ctx2.clone(),
                                                 submenu: None,
+                                                direct: None,
                                             });
                                             cx.notify();
                                         })),
@@ -2441,7 +2457,19 @@ impl Client {
             })
             .cloned()
             .collect();
-        if devs.is_empty() {
+        // Conexiones directas (SSH / RDP de esta PC) que se pusieron en esta carpeta.
+        let mut dirs: Vec<_> = self
+            .direct_items()
+            .into_iter()
+            .filter(|it| match filter {
+                DevFilter::All => true,
+                DevFilter::Ungrouped => it.group == Some(crate::device_menu::MY_DEVICES_GROUP),
+                DevFilter::Group(gid) => it.group == Some(gid),
+                DevFilter::Favorites | DevFilter::Recent => false,
+            })
+            .collect();
+        dirs.sort_by_key(|it| it.title.to_lowercase());
+        if devs.is_empty() && dirs.is_empty() {
             table = table.child(
                 div()
                     .px(px(20.))
@@ -2521,6 +2549,7 @@ impl Client {
                                 hostname: h1.clone(),
                                 connection_id: code1.clone(),
                                 submenu: None,
+                                direct: None,
                             });
                             cx.notify();
                         }),
@@ -2547,7 +2576,19 @@ impl Client {
                                             .child(div().text_sm().font_semibold().truncate().child(label.clone()))
                                             .when(is_local, |d| d.child(local_badge(p))),
                                     )
-                                    .child(div().text_xs().text_color(rgb(p.muted)).truncate().child(owner)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .min_w_0()
+                                            .child(
+                                                Icon::new(crate::client_type::ClientType::of_device(&d).icon())
+                                                    .size(px(11.))
+                                                    .text_color(rgb(crate::client_type::ClientType::of_device(&d).color(p))),
+                                            )
+                                            .child(div().text_xs().text_color(rgb(p.muted)).truncate().child(owner)),
+                                    ),
                             ),
                     )
                     .child(div().w(px(104.)).flex_none().font_family(MONO).text_sm().child(group_id(&d.public_code)))
@@ -2643,12 +2684,16 @@ impl Client {
                                         hostname: label.clone(),
                                         connection_id: code2.clone(),
                                         submenu: None,
+                                        direct: None,
                                     });
                                     cx.notify();
                                 })),
                             ),
                     ),
             );
+        }
+        for it in dirs {
+            table = table.child(self.direct_list_row(&it, compact, p, cx));
         }
         list.child(table)
     }
@@ -2702,7 +2747,7 @@ impl Client {
             "general" => {
                 body = body
                     .child(kv("Sistema", format!("{} ({})", d.os_name, d.os_arch)))
-                    .child(kv("Tipo", d.kind.clone()))
+                    .child(kv("Tipo", crate::client_type::ClientType::of_device(&d).label().to_string()))
                     .child(kv(
                         "Propietario",
                         d.owner_email.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "Sin asignar".into()),
@@ -3666,16 +3711,18 @@ impl Client {
                         )
                         .child(
                             item("add-hub-ssh", IconName::SquareTerminal, 0xA855F7, "SSH directo", "Host, usuario y contraseña, sin agente")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_hub = None;
                                     this.open_direct_ssh_dialog(None, window, cx);
+                                    this.direct_new_group = group;
                                 })),
                         )
                         .child(
                             item("add-hub-rdp", IconName::AppWindow, crate::direct_rdp::RDP_COLOR, "RDP directo", "Escritorio remoto de Windows, sin agente")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_hub = None;
                                     this.open_direct_rdp_dialog(None, window, cx);
+                                    this.direct_new_group = group;
                                 })),
                         )
                         .child(
@@ -3728,6 +3775,7 @@ impl Client {
             hostname: label,
             connection_id: code,
             submenu: sub,
+            direct: None,
         };
         let (l1, l2, l3, l4, l5) = (label.clone(), label.clone(), label.clone(), label.clone(), label.clone());
         let (c1, c2) = (code.clone(), code.clone());
@@ -3893,7 +3941,7 @@ impl Client {
                 )
                 .child(Icon::new(IconName::Folders).size(px(18.)).text_color(rgb(0xF5A524)))
                 .child(div().text_sm().font_semibold().child("Todos los grupos"))
-                .child(div().flex_1())
+                // El + va pegado al nombre, a su derecha (no al borde de la lista).
                 .child(
                     icon_btn_sm("tree-all-add", IconName::Plus, "Agregar grupo, dispositivo o usuario", false, p)
                         .text_color(rgb(p.success))
@@ -3902,6 +3950,7 @@ impl Client {
                             this.open_add_hub(None, cx);
                         })),
                 )
+                .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(p.faint)).child(format!(
                     "{}/{}",
                     self.devices.iter().filter(|d| d.status.to_lowercase().contains("online")).count(),
@@ -3939,8 +3988,17 @@ impl Client {
 
         let local_unsaved = self.local_unsaved();
         let mut local_row = local_unsaved.then(|| self.render_local_unsaved_row(62., p, cx));
+        // Conexiones directas (SSH / RDP de esta PC): van en la carpeta que se eligió.
+        let mut directs = self.direct_items();
+        directs.sort_by_key(|it| it.title.to_lowercase());
+        let direct_match = |it: &crate::device_menu::DirectItem, q: &str| {
+            it.title.to_lowercase().contains(q) || it.target.to_lowercase().contains(q)
+        };
         for (g, mut devs) in sections {
             let key = g.as_ref().map(|g| g.id.to_string()).unwrap_or_else(|| "none".into());
+            let gkey = Some(g.as_ref().map(|g| g.id).unwrap_or(crate::device_menu::MY_DEVICES_GROUP));
+            let mut dirs: Vec<crate::device_menu::DirectItem> =
+                directs.iter().filter(|it| it.group == gkey && !self.direct_in_type_folder(it.group)).cloned().collect();
             devs.sort_by_key(|d| (!self.is_local_device(d), !d.status.to_lowercase().contains("online"), d.hostname.to_lowercase()));
             let label_of = |d: &agentdesk_protocol::DeviceDto| {
                 self.agenda
@@ -3956,7 +4014,8 @@ impl Client {
                     devs.retain(|d| {
                         label_of(d).to_lowercase().contains(&q) || d.public_code.replace(' ', "").contains(&q.replace(' ', ""))
                     });
-                    if devs.is_empty() {
+                    dirs.retain(|it| direct_match(it, &q));
+                    if devs.is_empty() && dirs.is_empty() {
                         continue;
                     }
                 }
@@ -4028,7 +4087,6 @@ impl Client {
                             .tooltip(tip(share_tip.clone())),
                     )
                 })
-                .child(div().flex_1())
                 .when(writable, |d| {
                     d.child(
                         icon_btn_sm(SharedString::from(format!("tree-add-{key}")), IconName::Plus, "Agregar aquí", false, p)
@@ -4038,11 +4096,12 @@ impl Client {
                             })),
                     )
                 })
+                .child(div().flex_1())
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgb(p.faint))
-                        .child(format!("{online_n}/{}", devs.len())),
+                        .child(format!("{online_n}/{}", devs.len() + dirs.len())),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| *k == key2) {
@@ -4060,6 +4119,15 @@ impl Client {
                     .drag_over::<DevDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(accent)))
                     .on_drop(cx.listener(move |this, d: &DevDrag, _, cx| {
                         this.move_device_to_group(d.device_id, gid_opt, cx);
+                    }));
+            }
+            // Las conexiones directas se pueden poner en cualquier carpeta (es solo de esta PC).
+            {
+                let accent = if is_mine_default { MY_DEVICES_COLOR } else { p.accent };
+                row = row
+                    .drag_over::<crate::device_menu::DirectDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(accent)))
+                    .on_drop(cx.listener(move |this, d: &crate::device_menu::DirectDrag, _, cx| {
+                        this.move_direct_to_group(d.kind, d.id, gkey, cx);
                     }));
             }
             if let Some(g) = &g {
@@ -4087,7 +4155,7 @@ impl Client {
                     tree = tree.child(r);
                 }
             }
-            if devs.is_empty() && !(is_mine_default && local_unsaved) {
+            if devs.is_empty() && dirs.is_empty() && !(is_mine_default && local_unsaved) {
                 tree = tree.child(
                     div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child(if is_mine_default {
                         "Arrastrá equipos acá para sacarlos de su grupo"
@@ -4110,6 +4178,7 @@ impl Client {
                 let drag = DevDrag { device_id: did, label: label.clone(), online, p };
                 let version = cols.version.then(|| self.render_device_version(&d, "dt", p, cx));
                 let id_cell = tree_id_cell(did, &d.public_code, !cols.id_below, rowg.clone(), p, cx);
+                let ctype = crate::client_type::ClientType::of_device(&d);
                 // Nombre (+ «este equipo» e inactividad cuando no hay columna de estado).
                 let name_line = div()
                     .flex()
@@ -4119,6 +4188,9 @@ impl Client {
                     .min_w_0()
                     .child(div().flex_1().min_w_0().text_sm().truncate().text_color(rgb(if online { p.text } else { p.muted })).child(label))
                     .when(is_local, |d| d.child(local_badge(p)))
+                    .when(!cols.kind, |x| {
+                        x.child(crate::client_type::type_chip(SharedString::from(format!("tree-ty-{did}")), ctype, false, p))
+                    })
                     .when(!cols.status && !cols.id_below && state_col == p.warning, |d| {
                         d.child(div().flex_none().text_xs().text_color(rgb(p.warning)).child(state_txt.clone()))
                     });
@@ -4177,6 +4249,16 @@ impl Client {
                         )
                         .child(name_col)
                         .children(id_col)
+                        .when(cols.kind, |r| {
+                            r.child(
+                                div().w(px(TREE_TYPE_W)).flex_none().flex().child(crate::client_type::type_chip(
+                                    SharedString::from(format!("tree-ty-{did}")),
+                                    ctype,
+                                    true,
+                                    p,
+                                )),
+                            )
+                        })
                         .children(status_cell)
                         .when(!cols.id_below, |r| r.child(div().flex_1()))
                         .children(version)
@@ -4216,6 +4298,7 @@ impl Client {
                         .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             this.selected_device_id = Some(did);
+                            this.selected_direct = None;
                             // Doble clic conecta, como en la lista.
                             if ev.click_count() >= 2 && online {
                                 this.start_managed_session(did, None, true, l3.clone(), cx);
@@ -4235,75 +4318,40 @@ impl Client {
                                     hostname: l4.clone(),
                                     connection_id: code.clone(),
                                     submenu: None,
+                                    direct: None,
                                 });
                                 cx.notify();
                             }),
                         ),
                 );
             }
-        }
-
-        // Carpeta «SSH directo»: servidores sin agente (host:puerto).
-        {
-            let collapsed = self.cfg.tree_collapsed.iter().any(|k| k == "dssh");
-            tree = tree.child(
-                div()
-                    .id("tree-g-dssh")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(36.))
-                    .px(px(8.))
-                    .ml(px(18.))
-                    .mt(px(2.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.raised)))
-                    .child(
-                        Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                            .size(px(14.))
-                            .text_color(rgb(p.faint)),
-                    )
-                    .child(Icon::new(IconName::SquareTerminal).size(px(18.)).text_color(rgb(p.accent)))
-                    .child(div().text_sm().font_semibold().child("SSH directo"))
-                    .child(div().flex_1())
-                    .child(
-                        icon_btn_sm("tree-dssh-add", IconName::Plus, "Nueva conexión SSH directa", false, p).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_direct_ssh_dialog(None, window, cx);
-                            },
-                        )),
-                    )
-                    .child(div().text_xs().text_color(rgb(p.faint)).child(self.cfg.direct_ssh.len().to_string()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == "dssh") {
-                            this.cfg.tree_collapsed.remove(i);
-                        } else {
-                            this.cfg.tree_collapsed.push("dssh".into());
-                        }
-                        let _ = this.cfg.save(&this.config_path);
-                        cx.notify();
-                    })),
-            );
-            if !collapsed {
-                if self.cfg.direct_ssh.is_empty() {
-                    tree = tree.child(
-                        div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child("Servidores sin agente: + para agregar host y usuario"),
-                    );
-                }
-                for r in self.direct_ssh_rows(52., p, cx) {
-                    tree = tree.child(r);
-                }
+            for it in dirs {
+                tree = tree.child(self.direct_tree_row(&it, cols, reserve, p, cx));
             }
         }
 
-        // Carpeta «RDP directo»: equipos Windows sin agente (Escritorio remoto a host:puerto).
-        {
-            let collapsed = self.cfg.tree_collapsed.iter().any(|k| k == "drdp");
+        // Carpetas «SSH directo» y «RDP directo»: lo que no se movió a otra carpeta.
+        for kind in [crate::client_type::ClientType::Ssh, crate::client_type::ClientType::Rdp] {
+            let is_ssh = kind == crate::client_type::ClientType::Ssh;
+            let key: &'static str = if is_ssh { "dssh" } else { "drdp" };
+            let collapsed = q.is_empty() && self.cfg.tree_collapsed.iter().any(|k| k == key);
+            let mut items: Vec<_> =
+                directs.iter().filter(|it| it.kind == kind && self.direct_in_type_folder(it.group)).cloned().collect();
+            if !q.is_empty() && !kind.label().to_lowercase().contains(&q) {
+                items.retain(|it| direct_match(it, &q));
+                if items.is_empty() {
+                    continue;
+                }
+            }
+            let folder_icon = if is_ssh {
+                Icon::new(IconName::SquareTerminal).size(px(18.)).text_color(rgb(p.accent))
+            } else {
+                crate::os_icons::os_logo("windows").size(px(18.)).text_color(rgb(crate::direct_rdp::RDP_COLOR))
+            };
+            let kcol = kind.color(p);
             tree = tree.child(
                 div()
-                    .id("tree-g-drdp")
+                    .id(SharedString::from(format!("tree-g-{key}")))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -4312,6 +4360,8 @@ impl Client {
                     .ml(px(18.))
                     .mt(px(2.))
                     .rounded(px(8.))
+                    .border_1()
+                    .border_color(transparent_black())
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(p.raised)))
                     .child(
@@ -4319,37 +4369,62 @@ impl Client {
                             .size(px(14.))
                             .text_color(rgb(p.faint)),
                     )
-                    .child(crate::os_icons::os_logo("windows").size(px(18.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
-                    .child(div().text_sm().font_semibold().child("RDP directo"))
-                    .child(div().flex_1())
+                    .child(folder_icon)
+                    .child(div().text_sm().font_semibold().child(kind.label()))
                     .child(
-                        icon_btn_sm("tree-drdp-add", IconName::Plus, "Nueva conexión RDP directa", false, p).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                cx.stop_propagation();
+                        icon_btn_sm(
+                            SharedString::from(format!("tree-{key}-add")),
+                            IconName::Plus,
+                            if is_ssh { "Nueva conexión SSH directa" } else { "Nueva conexión RDP directa" },
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if is_ssh {
+                                this.open_direct_ssh_dialog(None, window, cx);
+                            } else {
                                 this.open_direct_rdp_dialog(None, window, cx);
-                            },
-                        )),
+                            }
+                        })),
                     )
-                    .child(div().text_xs().text_color(rgb(p.faint)).child(self.cfg.direct_rdp.len().to_string()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == "drdp") {
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(rgb(p.faint)).child(items.len().to_string()))
+                    // Soltar acá una conexión de este tipo la devuelve a su carpeta.
+                    .drag_over::<crate::device_menu::DirectDrag>(move |s, d, _, _| {
+                        if d.kind == kind {
+                            s.bg(rgb(p.active)).border_color(rgb(kcol))
+                        } else {
+                            s
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, d: &crate::device_menu::DirectDrag, _, cx| {
+                        if d.kind == kind {
+                            this.move_direct_to_group(d.kind, d.id, None, cx);
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == key) {
                             this.cfg.tree_collapsed.remove(i);
                         } else {
-                            this.cfg.tree_collapsed.push("drdp".into());
+                            this.cfg.tree_collapsed.push(key.into());
                         }
                         let _ = this.cfg.save(&this.config_path);
                         cx.notify();
                     })),
             );
-            if !collapsed {
-                if self.cfg.direct_rdp.is_empty() {
-                    tree = tree.child(
-                        div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child("Windows sin agente: + para agregar host y usuario"),
-                    );
-                }
-                for r in self.direct_rdp_rows(52., p, cx) {
-                    tree = tree.child(r);
-                }
+            if collapsed {
+                continue;
+            }
+            if items.is_empty() {
+                tree = tree.child(div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child(if is_ssh {
+                    "Servidores sin agente: + para agregar host y usuario"
+                } else {
+                    "Windows sin agente: + para agregar host y usuario"
+                }));
+            }
+            for it in items {
+                tree = tree.child(self.direct_tree_row(&it, cols, reserve, p, cx));
             }
         }
 
@@ -4388,6 +4463,7 @@ impl Client {
                         .child(div().w(px(16.)).flex_none())
                         .child(head("NOMBRE", cols.name_w))
                         .child(head("ID", TREE_ID_W))
+                        .when(cols.kind, |d| d.child(head("TIPO", TREE_TYPE_W)))
                         .when(cols.status, |d| d.child(head("ESTADO", TREE_STATUS_W))),
                 )
         });
@@ -4521,6 +4597,7 @@ impl Render for DevDrag {
 const DRAWER_RESERVE: f32 = 360.;
 const TREE_ID_W: f32 = 118.;
 const TREE_STATUS_W: f32 = 120.;
+const TREE_TYPE_W: f32 = 118.;
 const TREE_VER_W: f32 = 64.;
 
 /// Qué columnas del árbol de la agenda entran en el ancho disponible. El ID va pegado al
@@ -4529,6 +4606,8 @@ const TREE_VER_W: f32 = 64.;
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TreeCols {
     name_w: f32,
+    /// Columna «Tipo» (si no entra, el tipo va como icono al lado del nombre).
+    kind: bool,
     status: bool,
     version: bool,
     id_below: bool,
@@ -4545,12 +4624,14 @@ impl TreeCols {
         const NAME_MAX: f32 = 340.;
         let id_below = rest < NAME_MIN + TREE_ID_W + 10.;
         let status = !id_below && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + 20.;
-        let version = status && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + TREE_VER_W + 40.;
+        let kind = status && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + TREE_TYPE_W + 30.;
+        let version = kind && rest >= NAME_MIN + TREE_ID_W + TREE_STATUS_W + TREE_TYPE_W + TREE_VER_W + 40.;
         let used = if id_below { 0. } else { TREE_ID_W + 10. }
+            + if kind { TREE_TYPE_W + 10. } else { 0. }
             + if status { TREE_STATUS_W + 10. } else { 0. }
             + if version { TREE_VER_W + 10. } else { 0. };
         let name_w = (rest - used).clamp(NAME_MIN.min(rest.max(0.)), NAME_MAX);
-        Self { name_w, status, version, id_below }
+        Self { name_w, kind, status, version, id_below }
     }
 }
 
@@ -4597,8 +4678,8 @@ mod tree_cols_tests {
 
     #[test]
     fn wide_window_shows_everything() {
-        let c = TreeCols::for_width(1400., 0.);
-        assert!(c.status && c.version && !c.id_below);
+        let c = TreeCols::for_width(1600., 0.);
+        assert!(c.kind && c.status && c.version && !c.id_below);
         assert_eq!(c.name_w, 340.);
     }
 
@@ -4607,6 +4688,14 @@ mod tree_cols_tests {
         let c = TreeCols::for_width(1060., super::DRAWER_RESERVE);
         assert!(!c.id_below);
         assert!(c.status && !c.version);
+    }
+
+    #[test]
+    fn type_column_goes_before_status() {
+        let c = TreeCols::for_width(1180., super::DRAWER_RESERVE);
+        assert!(c.status && c.kind && !c.version, "{c:?}");
+        let c = TreeCols::for_width(1060., super::DRAWER_RESERVE);
+        assert!(c.status && !c.kind, "{c:?}");
     }
 
     #[test]
@@ -4624,11 +4713,309 @@ mod tree_cols_tests {
                 // Si hay columnas a la derecha del nombre, entran en el ancho.
                 if !c.id_below {
                     let rest = w as f32 - 24. - 105. - 78. - (8. + r);
-                    let used = c.name_w + 128. + if c.status { 130. } else { 0. } + if c.version { 74. } else { 0. };
+                    let used = c.name_w
+                        + 128.
+                        + if c.kind { 128. } else { 0. }
+                        + if c.status { 130. } else { 0. }
+                        + if c.version { 74. } else { 0. };
                     assert!(used <= rest + 0.5, "w={w} r={r} {c:?}");
                 }
             }
         }
+    }
+}
+
+impl Client {
+    /// Fila de la vista de lista para una conexión directa (mismas columnas que un equipo).
+    fn direct_list_row(&mut self, it: &crate::device_menu::DirectItem, compact: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        use crate::client_type::ClientType;
+        let (kind, id) = (it.kind, it.id);
+        let rowg = SharedString::from(format!("dlx-{id}"));
+        let is_sel = self.selected_direct == Some(id);
+        let is_ssh = kind == ClientType::Ssh;
+        let gname_tag = it.group.and_then(|g| self.groups.iter().find(|x| x.id == g)).map(|g| g.name.clone());
+        let tile_icon: Icon = if is_ssh { Icon::new(IconName::SquareTerminal) } else { crate::os_icons::os_logo("windows") };
+        let col = kind.color(p);
+        let drag = crate::device_menu::DirectDrag { kind, id, label: it.title.clone(), p };
+        div()
+            .id(SharedString::from(format!("row-dx-{id}")))
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+            .group(rowg.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(52.))
+            .px(px(20.))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .cursor_pointer()
+            .when(is_sel, |s| s.bg(rgb(p.active)))
+            .when(!is_sel, |s| s.hover(|s| s.bg(rgb(p.raised))))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                this.selected_direct = Some(id);
+                this.selected_device_id = None;
+                if ev.click_count() >= 2 {
+                    this.open_direct(kind, id, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.selected_device_id = None;
+                    this.open_direct_menu(kind, id, ev.position, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(30.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .bg(rgba((col << 8) | 0x1F))
+                            .text_color(rgb(col))
+                            .child(tile_icon.size(px(16.))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(div().text_sm().font_semibold().truncate().child(it.title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .child(Icon::new(kind.icon()).size(px(11.)).text_color(rgb(col)))
+                                    .child(div().text_xs().text_color(rgb(col)).child(kind.label()))
+                                    .child(div().text_xs().font_family(MONO).text_color(rgb(p.muted)).truncate().child(it.target.clone())),
+                            ),
+                    ),
+            )
+            .child(div().w(px(104.)).flex_none().text_sm().text_color(rgb(p.faint)).child("—"))
+            .child(div().w(px(104.)).flex_none().text_sm().text_color(rgb(p.faint)).child("Sin agente"))
+            .when(!compact, |r| {
+                r.child(
+                    div()
+                        .w(px(110.))
+                        .flex_none()
+                        .min_w_0()
+                        .when_some(gname_tag, |x, g| x.child(tag(g, p)))
+                        .when(it.group.is_none_or(|g| g == crate::device_menu::MY_DEVICES_GROUP), |x| {
+                            x.child(div().text_color(rgb(p.faint)).child("—"))
+                        }),
+                )
+                .child(div().w(px(92.)).flex_none())
+                .child(div().w(px(76.)).flex_none().text_color(rgb(p.faint)).child("—"))
+            })
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .gap(px(2.))
+                    .when(!is_sel, |x| x.opacity(0.).group_hover(rowg, |s| s.opacity(1.)))
+                    .when(is_ssh, |x| {
+                        x.child(
+                            icon_btn_sm(SharedString::from(format!("dlx-files-{id}")), IconName::FolderUp, "Archivos (SFTP)", false, p)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_direct_ssh_files(id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        icon_btn_sm(
+                            SharedString::from(format!("dlx-go-{id}")),
+                            if is_ssh { IconName::SquareTerminal } else { IconName::MousePointer2 },
+                            "Conectar",
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_direct(kind, id, cx);
+                        })),
+                    )
+                    .child(
+                        icon_btn_sm(SharedString::from(format!("dlx-more-{id}")), IconName::Ellipsis, "Más opciones", false, p).on_click(
+                            cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_direct_menu(kind, id, ev.position(), cx);
+                            }),
+                        ),
+                    ),
+            )
+    }
+
+    /// Fila del árbol para una conexión directa (SSH / RDP de esta PC), con las mismas
+    /// columnas que los equipos: nombre, dirección (en lugar del ID), tipo y estado.
+    fn direct_tree_row(
+        &mut self,
+        it: &crate::device_menu::DirectItem,
+        cols: TreeCols,
+        reserve: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        use crate::client_type::{type_chip, ClientType};
+        let (kind, id) = (it.kind, it.id);
+        let rowg = SharedString::from(format!("trow-{id}"));
+        let is_sel = self.selected_direct == Some(id);
+        let is_ssh = kind == ClientType::Ssh;
+        let icon = if is_ssh {
+            Icon::new(IconName::SquareTerminal).size(px(16.)).text_color(rgb(kind.color(p)))
+        } else {
+            crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(kind.color(p)))
+        };
+        let target = div()
+            .id(SharedString::from(format!("tree-x-addr-{id}")))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .truncate()
+            .font_family(MONO)
+            .text_xs()
+            .text_color(rgb(p.muted))
+            .child(it.target.clone())
+            .tooltip(tip(it.target.clone()));
+        let name_line = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .min_w_0()
+            .child(div().flex_1().min_w_0().text_sm().truncate().child(it.title.clone()))
+            .when(it.has_pw, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("tree-x-pw-{id}")))
+                        .child(Icon::new(IconName::KeyRound).size(px(12.)).text_color(rgb(p.faint)))
+                        .tooltip(tip("Contraseña guardada en esta PC")),
+                )
+            })
+            .when(!cols.kind, |d| d.child(type_chip(SharedString::from(format!("tree-x-ty-{id}")), kind, false, p)));
+        let (name_col, id_col) = if cols.id_below {
+            (div().flex().flex_col().flex_1().min_w_0().child(name_line).child(target), None)
+        } else {
+            (
+                div().flex().flex_none().w(px(cols.name_w)).min_w_0().child(name_line),
+                Some(div().flex().flex_none().w(px(TREE_ID_W)).min_w_0().overflow_hidden().child(target)),
+            )
+        };
+        let drag = crate::device_menu::DirectDrag { kind, id, label: it.title.clone(), p };
+        let has_services = it.has_services;
+        div()
+            .id(SharedString::from(format!("tree-x-{id}")))
+            .group(rowg.clone())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(if cols.id_below { 46. } else { 36. }))
+            .pl(px(62.))
+            .pr(px(8. + reserve))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(is_sel, |s| s.bg(rgb(p.active)))
+            .when(!is_sel, |s| s.hover(|s| s.bg(rgb(p.raised))))
+            // Sin agente no hay estado en línea: el lugar del punto queda vacío.
+            .child(div().w(px(7.)).flex_none())
+            .child(icon)
+            .child(name_col)
+            .children(id_col)
+            .when(cols.kind, |r| r.child(div().w(px(TREE_TYPE_W)).flex_none().flex().child(type_chip(
+                SharedString::from(format!("tree-x-ty-{id}")),
+                kind,
+                true,
+                p,
+            ))))
+            .when(cols.status, |r| {
+                r.child(
+                    div()
+                        .w(px(TREE_STATUS_W))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(p.faint))
+                        .child("Sin agente"),
+                )
+            })
+            .when(!cols.id_below, |r| r.child(div().flex_1()))
+            .when(cols.version, |r| r.child(div().w(px(TREE_VER_W)).flex_none()))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .w(px(68.))
+                    .justify_end()
+                    .when(!is_sel, |x| x.opacity(0.).group_hover(rowg, |s| s.opacity(1.)))
+                    .when(is_ssh, |x| {
+                        x.child(
+                            icon_btn_sm(SharedString::from(format!("tree-x-files-{id}")), IconName::FolderUp, "Archivos (SFTP)", false, p)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_direct_ssh_files(id, cx);
+                                })),
+                        )
+                        .when(has_services, |x| {
+                            x.child(
+                                icon_btn_sm(SharedString::from(format!("tree-x-svc-{id}")), IconName::Globe, "Servicios web / proxy", true, p)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_service_popup_for_direct_ssh(id, window, cx);
+                                    })),
+                            )
+                        })
+                    })
+                    .child(
+                        icon_btn_sm(
+                            SharedString::from(format!("tree-x-go-{id}")),
+                            if is_ssh { IconName::SquareTerminal } else { IconName::MousePointer2 },
+                            "Conectar",
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_direct(kind, id, cx);
+                        })),
+                    ),
+            )
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                this.selected_direct = Some(id);
+                this.selected_device_id = None;
+                // Doble clic conecta, igual que con los equipos.
+                if ev.click_count() >= 2 {
+                    this.open_direct(kind, id, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.selected_device_id = None;
+                    this.open_direct_menu(kind, id, ev.position, cx);
+                }),
+            )
     }
 }
 
@@ -4815,6 +5202,7 @@ pub fn fetch_devices(base: &str, tok: &str) -> Result<Vec<agentdesk_protocol::De
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?
-        .json::<Vec<agentdesk_protocol::DeviceDto>>()
+        .json::<Vec<serde_json::Value>>()
         .map_err(|e| e.to_string())
+        .map(crate::client_type::parse_device_list)
 }

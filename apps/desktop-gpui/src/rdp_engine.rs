@@ -66,7 +66,29 @@ pub enum RdpCmd {
     /// Mensaje del portapapeles del sistema para el canal CLIPRDR.
     Clipboard(ironrdp_cliprdr::backend::ClipboardMessage),
     Close,
+    /// Cierra la sesión de Windows (no solo desconectar): abre Ejecutar y escribe `logoff`.
+    /// RDP no tiene un mensaje de «cerrar sesión» del lado del cliente; si en 20 s el equipo
+    /// no terminó la sesión, se desconecta igual.
+    Logoff,
 }
+
+/// Teclas para cerrar la sesión de Windows, con el momento (desde que se pidió) de cada paso.
+fn logoff_script() -> Vec<(Duration, Vec<Operation>)> {
+    let sc = |vk| vk_to_scancode(vk).expect("tecla conocida");
+    let (win, r, enter) = (sc(0x5B), sc(0x52), sc(0x0D));
+    let mut typed = Vec::new();
+    for ch in "logoff".chars() {
+        typed.push(Operation::UnicodeKeyPressed(ch));
+        typed.push(Operation::UnicodeKeyReleased(ch));
+    }
+    vec![
+        (Duration::ZERO, vec![Operation::KeyPressed(win), Operation::KeyPressed(r), Operation::KeyReleased(r), Operation::KeyReleased(win)]),
+        (Duration::from_millis(1200), typed),
+        (Duration::from_millis(1600), vec![Operation::KeyPressed(enter), Operation::KeyReleased(enter)]),
+    ]
+}
+
+const LOGOFF_GIVE_UP: Duration = Duration::from_secs(20);
 
 type ErasedStream = Box<dyn AsyncReadWrite + Unpin + Send + Sync>;
 trait AsyncReadWrite: AsyncRead + AsyncWrite {}
@@ -172,6 +194,9 @@ async fn connect(
     let mut connector = connector::ClientConnector::new(config, client_addr);
     if let Some(rdpdr) = channels.rdpdr {
         connector = connector.with_static_channel(rdpdr);
+        // Windows solo habla por RDPDR (unidades) si el cliente también anuncia RDPSND
+        // ([MS-RDPEFS] Appendix A<1>). Sin esto la carpeta compartida nunca aparece.
+        connector = connector.with_static_channel(ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(ironrdp_rdpsnd::client::NoopRdpsndBackend)));
     }
     if let Some(factory) = channels.cliprdr {
         connector.attach_static_channel(ironrdp_cliprdr::Cliprdr::new(factory.build_cliprdr_backend()));
@@ -276,6 +301,9 @@ async fn run(
     let mut tick = tokio::time::interval(FRAME_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_clip_sweep = Instant::now();
+    // Cierre de sesión en curso: pasos pendientes y cuándo darse por vencido.
+    let mut logoff_steps: std::collections::VecDeque<(Instant, Vec<Operation>)> = Default::default();
+    let mut logoff_deadline: Option<Instant> = None;
 
     loop {
         let outputs: Vec<ActiveStageOutput> = tokio::select! {
@@ -304,6 +332,18 @@ async fn run(
                             stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?
                         }
                     }
+                    Some(RdpCmd::Logoff) => {
+                        if logoff_deadline.is_none() {
+                            let now = Instant::now();
+                            logoff_deadline = Some(now + LOGOFF_GIVE_UP);
+                            logoff_steps = logoff_script().into_iter().map(|(at, ops)| (now + at, ops)).collect();
+                        }
+                        // Que no quede nada apretado antes de escribir.
+                        let evs = input.release_all();
+                        if evs.is_empty() { Vec::new() } else {
+                            stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?
+                        }
+                    }
                     Some(RdpCmd::Clipboard(msg)) => clipboard_out(&mut stage, msg)?,
                     Some(RdpCmd::ReleaseAll) => {
                         let evs = input.release_all();
@@ -314,7 +354,24 @@ async fn run(
                 }
             }
             _ = tick.tick() => {
+                if logoff_deadline.is_some_and(|d| Instant::now() >= d) {
+                    if let Ok(outs) = stage.graceful_shutdown() {
+                        for o in outs {
+                            if let ActiveStageOutput::ResponseFrame(f) = o {
+                                let _ = writer.write_all(&f).await;
+                            }
+                        }
+                    }
+                    return Err("No se pudo cerrar la sesión de Windows: quedó desconectada (abierta).".into());
+                }
                 let mut outs = channel_housekeeping(&mut stage, last_clip_sweep.elapsed() >= Duration::from_secs(5))?;
+                while logoff_steps.front().is_some_and(|(at, _)| Instant::now() >= *at) {
+                    let (_, ops) = logoff_steps.pop_front().expect("hay un paso");
+                    let evs = input.apply(ops);
+                    if !evs.is_empty() {
+                        outs.extend(stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?);
+                    }
+                }
                 if last_clip_sweep.elapsed() >= Duration::from_secs(5) {
                     last_clip_sweep = Instant::now();
                 }
@@ -520,6 +577,15 @@ pub fn vk_to_scancode(vk: u16) -> Option<Scancode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logoff_types_logoff_then_enter() {
+        let steps = logoff_script();
+        assert_eq!(steps.len(), 3);
+        let typed: String = steps[1].1.iter().filter_map(|o| match o { Operation::UnicodeKeyPressed(c) => Some(*c), _ => None }).collect();
+        assert_eq!(typed, "logoff");
+        assert!(steps.windows(2).all(|w| w[0].0 < w[1].0));
+    }
 
     #[test]
     fn scancodes() {

@@ -415,8 +415,20 @@ impl SessionTabs {
     }
 
     fn close_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(t) = self.tabs.get(idx).cloned() {
-            t.finish(cx);
+        let Some(t) = self.tabs.get(idx).cloned() else { return };
+        match t {
+            // RDP con la sesión viva: la pestaña pregunta si desconectar o cerrar sesión.
+            Tab::Rdp(r) => {
+                if !r.update(cx, |s, cx| {
+                    let done = s.request_close();
+                    cx.notify();
+                    done
+                }) {
+                    self.active = idx;
+                    cx.notify();
+                }
+            }
+            t => t.finish(cx),
         }
     }
 
