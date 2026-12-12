@@ -2268,6 +2268,11 @@ impl Client {
             .as_ref()
             .map(|a| a.user.display_name.clone())
             .or_else(|| Some(format!("Equipo {}", self.local_connection_id)));
+        // Para el aviso de contraseñas fallidas del servidor: desde qué ID y con qué usuario
+        // se intentó. El ID va solo si ya está asignado (son dígitos y espacios).
+        let own_id = Some(self.local_connection_id.trim().to_string())
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == ' '));
+        let session_token = self.auth.as_ref().map(|a| a.token.clone());
         let flight_key = Self::connect_key(None, &connection_id);
         if self.connect_pending(flight_key.clone(), true) {
             return;
@@ -2278,15 +2283,26 @@ impl Client {
             format!("Conectando a {connection_id}…")
         };
         cx.notify();
+        let http_status = std::sync::Arc::new(std::sync::Mutex::new(None::<u16>));
+        let http_status_bg = http_status.clone();
+        let retry_id = connection_id.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::builder()
+                    let http_status = http_status_bg;
+                    let mut req = reqwest::blocking::Client::builder()
                         .timeout(connect_http_timeout(consent, 12))
                         .build()
                         .map_err(|e| e.to_string())?
-                        .post(format!("{base}/api/v1/sessions/connect-by-id"))
+                        .post(format!("{base}/api/v1/sessions/connect-by-id"));
+                    if let Some(id) = own_id.as_deref() {
+                        req = req.header("X-AgentDesk-Device", id);
+                    }
+                    if let Some(tok) = session_token.as_deref() {
+                        req = req.bearer_auth(tok);
+                    }
+                    let r = req
                         .json(&DirectConnectRequest {
                             connection_id,
                             password,
@@ -2298,9 +2314,15 @@ impl Client {
                         })
                         .send()
                         .map_err(|e| e.to_string())?;
+                    let status = r.status().as_u16();
                     if r.status().is_success() {
                         r.json::<DirectConnectResponse>().map_err(|e| e.to_string())
                     } else {
+                        // 401 (contraseña/token no sirve) y 429 (servidor bloqueó por fallos)
+                        // se marcan para que la reconexión automática no siga insistiendo.
+                        if status == 401 || status == 429 {
+                            *http_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                        }
                         let body = r.text().unwrap_or_default();
                         let msg = serde_json::from_str::<serde_json::Value>(&body)
                             .ok()
@@ -2352,6 +2374,30 @@ impl Client {
                             pop.error = Some(e.clone());
                         }
                         this.connect_status = e;
+                        // Reconexión automática de esta misma conexión: ante 401/429 no se sigue
+                        // reintentando cada 4 s (antes llegaba a 150 intentos y el servidor
+                        // bloqueaba el ID y mandaba el aviso de fuerza bruta).
+                        let status = *http_status.lock().unwrap_or_else(|e| e.into_inner());
+                        let norm = normalize_conn_code(&retry_id);
+                        let auto_here = matches!(
+                            &this.auto_reconnect,
+                            Some((ReconnectTarget::Direct { connection_id, .. }, _, _))
+                                if normalize_conn_code(connection_id) == norm
+                        );
+                        if auto_here {
+                            match status {
+                                Some(401) => {
+                                    // El token venció o la contraseña cambió: pedirla (o usar la
+                                    // guardada) una sola vez, como una conexión nueva.
+                                    this.auto_reconnect = None;
+                                    this.initiate_connect_by_id_opts(retry_id.clone(), allow_control, consent, None, cx);
+                                }
+                                Some(429) => {
+                                    this.auto_reconnect = None;
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 cx.notify();
