@@ -2268,6 +2268,11 @@ impl Client {
             .as_ref()
             .map(|a| a.user.display_name.clone())
             .or_else(|| Some(format!("Equipo {}", self.local_connection_id)));
+        // Para el aviso de contraseñas fallidas del servidor: desde qué ID y con qué usuario
+        // se intentó. El ID va solo si ya está asignado (son dígitos y espacios).
+        let own_id = Some(self.local_connection_id.trim().to_string())
+            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == ' '));
+        let session_token = self.auth.as_ref().map(|a| a.token.clone());
         let flight_key = Self::connect_key(None, &connection_id);
         if self.connect_pending(flight_key.clone(), true) {
             return;
@@ -2282,11 +2287,18 @@ impl Client {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::builder()
+                    let mut req = reqwest::blocking::Client::builder()
                         .timeout(connect_http_timeout(consent, 12))
                         .build()
                         .map_err(|e| e.to_string())?
-                        .post(format!("{base}/api/v1/sessions/connect-by-id"))
+                        .post(format!("{base}/api/v1/sessions/connect-by-id"));
+                    if let Some(id) = own_id.as_deref() {
+                        req = req.header("X-AgentDesk-Device", id);
+                    }
+                    if let Some(tok) = session_token.as_deref() {
+                        req = req.bearer_auth(tok);
+                    }
+                    let r = req
                         .json(&DirectConnectRequest {
                             connection_id,
                             password,
