@@ -491,7 +491,7 @@ impl Client {
                 })),
             );
         let mut groups = self.groups.clone();
-        groups.sort_by_key(|g| (!self.group_is_mine(g), g.name.to_lowercase()));
+        self.sort_groups(&mut groups);
         for g in groups {
             let gid = g.id;
             let color = self.group_color(gid, p);

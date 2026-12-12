@@ -72,6 +72,12 @@ pub struct DesktopConfig {
     /// Color de cada carpeta (id del grupo → "#RRGGBB"). Es preferencia de este equipo.
     #[serde(default)]
     pub group_colors: std::collections::HashMap<String, String>,
+    /// Carpetas ordenadas a mano (ids de grupo); las que no están van al final por nombre.
+    #[serde(default)]
+    pub group_order: Vec<String>,
+    /// Ancho de la columna izquierda de Dispositivos en vista de lista.
+    #[serde(default = "default_groups_col_w")]
+    pub groups_col_w: f32,
     /// Carpetas contraídas en la vista árbol ("none" = Sin grupo).
     #[serde(default)]
     pub tree_collapsed: Vec<String>,
@@ -218,6 +224,10 @@ impl DirectRdp {
     }
 }
 
+fn default_groups_col_w() -> f32 {
+    crate::group_order::COL_W
+}
+
 impl Default for DesktopConfig {
     fn default() -> Self {
         let server_url = "https://agentdesk.dolan.com.ar".to_string();
@@ -236,6 +246,8 @@ impl Default for DesktopConfig {
             devices_tree: false,
             device_passwords: Default::default(),
             group_colors: Default::default(),
+            group_order: Vec::new(),
+            groups_col_w: default_groups_col_w(),
             tree_collapsed: Vec::new(),
             ssh_users: Default::default(),
             windows_session_users: Default::default(),
