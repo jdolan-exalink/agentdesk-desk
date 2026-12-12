@@ -2283,10 +2283,14 @@ impl Client {
             format!("Conectando a {connection_id}…")
         };
         cx.notify();
+        let http_status = std::sync::Arc::new(std::sync::Mutex::new(None::<u16>));
+        let http_status_bg = http_status.clone();
+        let retry_id = connection_id.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let http_status = http_status_bg;
                     let mut req = reqwest::blocking::Client::builder()
                         .timeout(connect_http_timeout(consent, 12))
                         .build()
@@ -2310,9 +2314,15 @@ impl Client {
                         })
                         .send()
                         .map_err(|e| e.to_string())?;
+                    let status = r.status().as_u16();
                     if r.status().is_success() {
                         r.json::<DirectConnectResponse>().map_err(|e| e.to_string())
                     } else {
+                        // 401 (contraseña/token no sirve) y 429 (servidor bloqueó por fallos)
+                        // se marcan para que la reconexión automática no siga insistiendo.
+                        if status == 401 || status == 429 {
+                            *http_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                        }
                         let body = r.text().unwrap_or_default();
                         let msg = serde_json::from_str::<serde_json::Value>(&body)
                             .ok()
@@ -2364,6 +2374,30 @@ impl Client {
                             pop.error = Some(e.clone());
                         }
                         this.connect_status = e;
+                        // Reconexión automática de esta misma conexión: ante 401/429 no se sigue
+                        // reintentando cada 4 s (antes llegaba a 150 intentos y el servidor
+                        // bloqueaba el ID y mandaba el aviso de fuerza bruta).
+                        let status = *http_status.lock().unwrap_or_else(|e| e.into_inner());
+                        let norm = normalize_conn_code(&retry_id);
+                        let auto_here = matches!(
+                            &this.auto_reconnect,
+                            Some((ReconnectTarget::Direct { connection_id, .. }, _, _))
+                                if normalize_conn_code(connection_id) == norm
+                        );
+                        if auto_here {
+                            match status {
+                                Some(401) => {
+                                    // El token venció o la contraseña cambió: pedirla (o usar la
+                                    // guardada) una sola vez, como una conexión nueva.
+                                    this.auto_reconnect = None;
+                                    this.initiate_connect_by_id_opts(retry_id.clone(), allow_control, consent, None, cx);
+                                }
+                                Some(429) => {
+                                    this.auto_reconnect = None;
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 cx.notify();
