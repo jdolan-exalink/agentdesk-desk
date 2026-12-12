@@ -2967,8 +2967,11 @@ mod tests {
             let path = tokio::time::timeout(Duration::from_secs(20), rrx).await.unwrap().unwrap().unwrap();
             assert_eq!(path, "/home/juan/.agentdesk/pegadas/captura-prueba.png");
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
 
             // Avisos: campana, título y notificación OSC 9 por la pasarela de tmux.
             tx.send(Cmd::Data(0, b"printf '\\a'; printf '\\033]2;mi-titulo\\007'; printf '\\033Ptmux;\\033\\033]9;Agente listo\\007\\033\\\\'\r".to_vec())).unwrap();
