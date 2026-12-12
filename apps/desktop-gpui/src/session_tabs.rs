@@ -40,7 +40,9 @@ impl Tab {
     fn unread(&self, cx: &App) -> usize {
         match self {
             Tab::Remote(t) => t.read(cx).unread_chat() as usize,
-            Tab::Ssh(_) | Tab::Rdp(_) => 0,
+            // Consolas con un agente que terminó o espera (sin ver).
+            Tab::Ssh(t) => t.read(cx).attention_count(),
+            Tab::Rdp(_) => 0,
         }
     }
     fn is_closed(&self, cx: &App) -> bool {
@@ -165,6 +167,8 @@ pub struct SessionTabs {
     /// La ventana principal de pestañas (las nuevas conexiones se abren acá).
     pub primary: bool,
     last_title: String,
+    /// Avisos de consolas SSH sin ver (para redibujar los números de las pestañas).
+    last_attention: usize,
     /// Última vez que se anotaron las pestañas para reabrirlas al reiniciar.
     last_saved: std::time::Instant,
     /// Ventana nativa (Windows), para registrar una miniatura por pestaña en la barra.
@@ -200,6 +204,7 @@ impl SessionTabs {
             active: 0,
             primary,
             last_title: String::new(),
+            last_attention: 0,
             last_saved: std::time::Instant::now() - Duration::from_secs(10),
             #[cfg(windows)]
             hwnd: crate::taskbar_tabs::hwnd_of(window),
@@ -307,10 +312,32 @@ impl SessionTabs {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        for t in self.tabs.clone() {
-            if let Tab::Remote(t) = t {
-                t.update(cx, |s, cx| s.drain_events(window, cx));
+        let front = window.is_window_active();
+        let mut attention = 0;
+        let mut ring = false;
+        for (i, t) in self.tabs.clone().into_iter().enumerate() {
+            match t {
+                Tab::Remote(t) => t.update(cx, |s, cx| s.drain_events(window, cx)),
+                // Consolas SSH: si se ven (para los avisos de los agentes) y sus avisos.
+                Tab::Ssh(t) => {
+                    let shown = front && i == self.active;
+                    let (n, r) = t.update(cx, |s, cx| {
+                        s.set_shown(shown, cx);
+                        (s.attention_count(), s.take_attention_request())
+                    });
+                    attention += n;
+                    ring |= r;
+                }
+                Tab::Rdp(_) => {}
             }
+        }
+        if attention != self.last_attention {
+            self.last_attention = attention;
+            cx.notify();
+        }
+        if ring && !front {
+            // Un agente terminó con la ventana en segundo plano: parpadea en la barra de tareas.
+            window.request_attention();
         }
         // Sesiones cerradas (Desconectar en la barra, o terminó del otro lado y se cerró).
         let before = self.tabs.len();
