@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.20 — 2026-12-12
+
+- Barra de tareas (Windows): al pasar el mouse por el icono de AgentDesk, las consolas SSH muestran lo que hay en la terminal, con sus colores, en vez de solo el nombre. Las sesiones de RDP directo también muestran su imagen.
+- Dispositivos: podés ordenar las carpetas arrastrándolas, en árbol y en lista. Mis Dispositivos queda siempre primera y SSH directo / RDP directo al final. El orden se guarda en esta PC.
+- Dispositivos en modo lista: la columna izquierda de carpetas se puede achicar o agrandar arrastrando su borde; doble clic la vuelve al ancho original. Si la lista queda angosta se ocultan Grupo, Versión y CPU para que se lean los nombres.
+
 ## 0.3.19 — 2026-12-11
 
 - Servidores con Escritorio remoto: AgentDesk ya no se abre en cada usuario que entra por RDP. Arranca solo en la consola y siempre minimizado en la bandeja.
