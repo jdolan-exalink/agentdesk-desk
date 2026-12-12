@@ -21,7 +21,8 @@ futures-util.workspace = true
 hex.workspace = true
 hostname.workspace = true
 gpui-kit = "0.11.0"
-image.workspace = true
+# bmp/tiff: capturas del portapapeles (Windows/macOS) que se pasan a PNG antes de subirlas.
+image = { workspace = true, features = ["bmp", "tiff"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true

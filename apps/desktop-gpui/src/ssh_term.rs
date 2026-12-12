@@ -91,7 +91,8 @@ if command -v tmux >/dev/null 2>&1; then \
 T=\"tmux -u -L agentdesk -f /dev/null\"; \
 $T has-session -t $N 2>/dev/null || $T new-session -d -s $N 2>/dev/null; \
 if $T has-session -t $N 2>/dev/null; then \
-for o in \"status off\" \"prefix None\" \"prefix2 None\" \"history-limit 20000\" \"mouse off\" \"set-clipboard off\" \"destroy-unattached off\"; do $T set -g $o >/dev/null 2>&1; done; \
+for o in \"status off\" \"prefix None\" \"prefix2 None\" \"history-limit 20000\" \"mouse off\" \"set-clipboard off\" \"destroy-unattached off\" \
+\"allow-passthrough on\" \"focus-events on\" \"set-titles on\" \"set-titles-string #T\" \"bell-action any\" \"visual-bell off\"; do $T set -g $o >/dev/null 2>&1; done; \
 $T set -s escape-time 0 >/dev/null 2>&1; \
 $T show -g terminal-overrides 2>/dev/null | grep -q smcup@ || $T set -ga terminal-overrides \",xterm*:smcup@:rmcup@\" >/dev/null 2>&1; \
 exec $T attach -d -t $N; \
@@ -107,18 +108,28 @@ fn kill_cmd(key: &str) -> String {
 }
 
 enum Cmd {
-    Data(Vec<u8>),
+    /// Bytes para la consola (subpestaña) `id`.
+    Data(u32, Vec<u8>),
+    /// Nuevo tamaño (todas las subpestañas comparten el área).
     Resize(u16, u16),
     /// Cortar; `true` además termina la sesión persistente del servidor.
     Close(bool),
     /// Abrir un canal con el subsistema SFTP en esta conexión (para el explorador de archivos).
     OpenSftp(tokio::sync::oneshot::Sender<Result<crate::sftp_files::SftpStream, String>>),
+    /// Otra consola en la misma conexión (subpestaña) con su propia sesión de tmux.
+    OpenPane(u32, String),
+    /// Cerrar la subpestaña `id` y terminar su sesión de tmux.
+    ClosePane(u32),
+    /// Subir un archivo al servidor (`nombre`, contenido); responde la ruta completa.
+    Upload(String, Vec<u8>, tokio::sync::oneshot::Sender<Result<String, String>>),
 }
 
 enum Ev {
     Status(String),
     Connected,
-    Data(Vec<u8>),
+    Data(u32, Vec<u8>),
+    /// La consola `id` terminó sola (se escribió `exit`) o no se pudo abrir.
+    PaneEnded(u32, Option<String>),
     Closed(String),
     /// Se cortó el transporte (p. ej. el agente se reinició): reconectar sola.
     Lost(String),
@@ -129,18 +140,94 @@ enum Ev {
 
 /// Respuestas de la terminal hacia el servidor. El canal se cambia en cada reconexión sin
 /// recrear la terminal (así no se pierde el historial).
+type CmdTx = Arc<Mutex<mpsc::UnboundedSender<Cmd>>>;
+
+/// Lo que la terminal avisa mientras procesa la salida (campana, título nuevo).
+#[derive(Default)]
+struct PaneSig {
+    bell: bool,
+    title: Option<String>,
+}
+
 #[derive(Clone)]
-struct Listener(Arc<Mutex<mpsc::UnboundedSender<Cmd>>>);
+struct Listener {
+    tx: CmdTx,
+    pane: u32,
+    sig: Arc<Mutex<PaneSig>>,
+}
 impl Listener {
+    #[cfg(test)]
     fn new(tx: mpsc::UnboundedSender<Cmd>) -> Self {
-        Self(Arc::new(Mutex::new(tx)))
+        Self { tx: Arc::new(Mutex::new(tx)), pane: 0, sig: Default::default() }
     }
 }
 impl EventListener for Listener {
     fn send_event(&self, ev: TermEvent) {
-        if let TermEvent::PtyWrite(s) = ev {
-            let _ = self.0.lock().unwrap().send(Cmd::Data(s.into_bytes()));
+        match ev {
+            TermEvent::PtyWrite(s) => {
+                let _ = self.tx.lock().unwrap().send(Cmd::Data(self.pane, s.into_bytes()));
+            }
+            TermEvent::Bell => self.sig.lock().unwrap().bell = true,
+            TermEvent::Title(t) => self.sig.lock().unwrap().title = Some(t),
+            TermEvent::ResetTitle => self.sig.lock().unwrap().title = Some(String::new()),
+            _ => {}
         }
+    }
+}
+
+/// Una consola (subpestaña) de la conexión: su terminal y su sesión de tmux en el servidor.
+struct Pane {
+    id: u32,
+    /// Clave de su sesión persistente (tmux) en el servidor.
+    key: String,
+    term: Term<Listener>,
+    parser: Processor,
+    sig: Arc<Mutex<PaneSig>>,
+    osc: crate::ssh_signals::OscSniffer,
+    /// Título que puso el programa (se muestra en la subpestaña).
+    title: String,
+    /// Agente de IA que se arrancó en esta consola (habilita el aviso por silencio).
+    agent: Option<&'static str>,
+    /// Desde cuándo escribe sin parar (pausas de menos de 3 s no cuentan) y la última salida.
+    busy_since: Option<std::time::Instant>,
+    last_out: Option<std::time::Instant>,
+    /// Último aviso (para no repetir).
+    last_alert: Option<std::time::Instant>,
+    /// Hay un aviso sin ver (punto en la subpestaña y en la pestaña) y su texto.
+    attention: bool,
+    alert_msg: String,
+    /// Último estado de foco informado al programa (CSI I / CSI O), si lo pidió.
+    focus_sent: Option<bool>,
+}
+
+impl Pane {
+    fn new(id: u32, key: String, tx: CmdTx, cols: usize, rows: usize) -> Self {
+        let sig: Arc<Mutex<PaneSig>> = Default::default();
+        let listener = Listener { tx, pane: id, sig: sig.clone() };
+        Self {
+            id,
+            key,
+            term: Term::new(TermConfig::default(), &Size { cols, rows }, listener),
+            parser: Processor::new(),
+            sig,
+            osc: Default::default(),
+            title: String::new(),
+            agent: None,
+            busy_since: None,
+            last_out: None,
+            last_alert: None,
+            attention: false,
+            alert_msg: String::new(),
+            focus_sent: None,
+        }
+    }
+
+    /// Texto de la línea del cursor (el prompt y lo que se está escribiendo).
+    fn cursor_line(&self) -> String {
+        let line = self.term.grid().cursor.point.line;
+        let cols = self.term.columns();
+        let row = &self.term.grid()[line];
+        (0..cols).map(|c| row[Column(c)].c).collect::<String>().trim_end().to_string()
     }
 }
 
@@ -178,10 +265,21 @@ pub struct SshTerm {
     launch: SshLaunch,
     phase: Phase,
     status: String,
-    term: Term<Listener>,
-    parser: Processor,
-    /// Canal que usa la terminal para responder (se apunta al de cada conexión).
-    listener: Listener,
+    /// Consolas de esta conexión (subpestañas); siempre hay al menos una.
+    panes: Vec<Pane>,
+    /// Subpestaña que se ve.
+    active: usize,
+    next_pane: u32,
+    /// Canal que usan las terminales para responder (se apunta al de cada conexión).
+    cmd_tx: CmdTx,
+    /// La pestaña se ve (es la activa de su ventana y la ventana está al frente).
+    shown: bool,
+    /// Aviso corto en la cabecera (subida de imágenes, errores) y hasta cuándo.
+    toast: Option<(String, bool, std::time::Instant)>,
+    /// Subidas en curso.
+    uploading: usize,
+    /// Hubo un aviso: la ventana de pestañas pide atención (parpadea en la barra de tareas).
+    want_attention: bool,
     /// El canal real hacia la sesión SSH (se crea al conectar).
     live_tx: Option<mpsc::UnboundedSender<Cmd>>,
     cols: usize,
@@ -221,22 +319,48 @@ pub struct SshTerm {
 
 impl SshTerm {
     pub fn new(launch: SshLaunch, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (cmd_tx, _) = mpsc::unbounded_channel();
-        let listener = Listener::new(cmd_tx);
-        let term = Term::new(TermConfig::default(), &Size { cols: 100, rows: 30 }, listener.clone());
+        let (tx, _) = mpsc::unbounded_channel();
+        let cmd_tx: CmdTx = Arc::new(Mutex::new(tx));
         let focus = cx.focus_handle();
         let mut launch = launch;
-        if launch.persist_key.as_deref().is_none_or(|k| k.is_empty()) {
-            launch.persist_key = Some(new_persist_key());
+        // `persist_key` puede traer varias claves separadas por coma: la primera es la consola
+        // principal y las demás, las subpestañas que estaban abiertas.
+        let mut keys: Vec<String> = launch
+            .persist_key
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .collect();
+        if keys.is_empty() {
+            keys.push(new_persist_key());
         }
+        launch.persist_key = keys.first().cloned();
+        let panes: Vec<Pane> =
+            keys.into_iter().enumerate().map(|(i, k)| Pane::new(i as u32, k, cmd_tx.clone(), 100, 30)).collect();
+        let next_pane = panes.len() as u32;
         let initial_services = launch.initial_services.clone();
+        // Un reloj por pestaña: avisos por silencio y foco informado a los programas.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
         let mut s = Self {
             launch,
             phase: Phase::Login,
             status: String::new(),
-            term,
-            parser: Processor::new(),
-            listener,
+            panes,
+            active: 0,
+            next_pane,
+            cmd_tx,
+            shown: true,
+            toast: None,
+            uploading: 0,
+            want_attention: false,
             live_tx: None,
             cols: 100,
             rows: 30,
@@ -419,6 +543,71 @@ impl SshTerm {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Subpestañas: una por consola abierta en este equipo, con el punto de aviso.
+    fn render_panes_strip(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut strip = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(30.))
+            .px(px(8.))
+            .bg(rgb(0x0B0E14))
+            .border_b_1()
+            .border_color(rgb(0x1E2430));
+        for (i, pane) in self.panes.iter().enumerate() {
+            let on = i == self.active;
+            let label = if pane.title.is_empty() { format!("Consola {}", i + 1) } else { format!("{} · {}", i + 1, pane.title) };
+            let tip_text = if pane.attention {
+                pane.alert_msg.clone()
+            } else {
+                pane.agent.map(|a| format!("{a} · Ctrl+RePág / Ctrl+AvPág para cambiar")).unwrap_or_else(|| "Ctrl+RePág / Ctrl+AvPág para cambiar".into())
+            };
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("ssh-pane-{}", pane.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .max_w(px(220.))
+                    .pl(px(9.))
+                    .pr(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .bg(rgb(if on { 0x1A2130 } else { 0x0F131B }))
+                    .border_1()
+                    .border_color(rgb(if on { p.accent } else { 0x1E2430 }))
+                    .text_color(rgb(if on { 0xE9ECF2 } else { 0x8C95A8 }))
+                    .hover(|s| s.text_color(rgb(0xE9ECF2)))
+                    .tooltip(tip(tip_text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_pane(i, cx)))
+                    .child(Icon::new(if pane.agent.is_some() { IconName::Bot } else { IconName::SquareTerminal }).size(px(12.)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .when(pane.attention, |d| d.child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(p.warning))))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ssh-pane-x-{}", pane.id)))
+                            .flex_none()
+                            .p(px(2.))
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(rgb(0x2A3142)))
+                            .tooltip(tip("Cerrar esta consola (Ctrl+Shift+W)"))
+                            .child(Icon::new(IconName::X).size(px(11.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_pane(i, cx);
+                            })),
+                    ),
+            );
+        }
+        strip.child(
+            icon_btn_sm("ssh-new-pane-strip", IconName::Plus, "Otra consola en este equipo (Ctrl+Shift+T)", false, p)
+                .on_click(cx.listener(|this, _, _, cx| this.add_pane(cx))),
+        )
     }
 
     fn render_services_dropdown(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -630,7 +819,7 @@ impl SshTerm {
         if self.phase != Phase::Live {
             return None;
         }
-        let content = self.term.renderable_content();
+        let content = self.panes[self.active].term.renderable_content();
         let off = content.display_offset as i32;
         let mut rows: Vec<Vec<(String, u32, u32, bool)>> = vec![Vec::new(); self.rows];
         for cell in content.display_iter {
@@ -672,7 +861,8 @@ impl SshTerm {
         if self.closed || matches!(self.phase, Phase::Ended(_)) || self.launch.server_url.starts_with("tcp://") {
             return None;
         }
-        let key = self.launch.persist_key.clone().unwrap_or_default();
+        // Las claves de todas las subpestañas, separadas por coma (la primera es la principal).
+        let key = self.panes.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(",");
         Some(if self.launch.direct_addr.is_some() {
             crate::session_restore::SavedTab::DirectSsh { entry_id: self.launch.device_id, user: self.launch.user.clone(), persist_key: key }
         } else {
@@ -721,7 +911,7 @@ impl SshTerm {
         }
         // Cada intento usa un canal de comandos nuevo; la terminal (y su historial) sigue.
         let (tx, rx) = mpsc::unbounded_channel();
-        *self.listener.0.lock().unwrap() = tx.clone();
+        *self.cmd_tx.lock().unwrap() = tx.clone();
         self.live_tx = Some(tx);
         if self.was_live && self.phase == Phase::Live {
             // Se sigue viendo la pantalla de antes con el aviso de reconexión.
@@ -734,8 +924,9 @@ impl SshTerm {
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Ev>();
         let l = self.launch.clone();
         let (cols, rows) = (self.cols as u32, self.rows as u32);
+        let panes: Vec<(u32, String)> = self.panes.iter().map(|p| (p.id, p.key.clone())).collect();
         crate::host::runtime().spawn(async move {
-            let res = run_ssh(l, password, cols, rows, rx, ev_tx.clone()).await;
+            let res = run_ssh(l, password, panes, cols, rows, rx, ev_tx.clone()).await;
             let _ = ev_tx.send(match res {
                 Ok(()) => Ev::Closed("La sesión SSH terminó.".into()),
                 Err(SshErr::Auth(e)) => Ev::AuthFailed(e),
@@ -779,9 +970,8 @@ impl SshTerm {
                                     this.open_files(cx);
                                 }
                             }
-                            Ev::Data(d) => {
-                                this.parser.advance(&mut this.term, &d);
-                            }
+                            Ev::Data(id, d) => this.on_output(id, &d, cx),
+                            Ev::PaneEnded(id, why) => this.on_pane_ended(id, why),
                             Ev::AuthFailed(e) => {
                                 this.reconnecting = None;
                                 this.pending_save = None;
@@ -835,7 +1025,7 @@ impl SshTerm {
                 return;
             }
         }
-        let sender = self.listener.0.clone();
+        let sender = self.cmd_tx.clone();
         let opener: crate::sftp_files::Opener = Arc::new(move || {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let _ = sender.lock().unwrap().send(Cmd::OpenSftp(tx));
@@ -890,25 +1080,319 @@ impl SshTerm {
         .detach();
     }
 
+    /// Bytes para la consola que se ve.
     fn send(&self, bytes: Vec<u8>) {
+        self.send_to(self.panes[self.active].id, bytes);
+    }
+
+    fn send_to(&self, pane: u32, bytes: Vec<u8>) {
         if let Some(tx) = &self.live_tx {
-            let _ = tx.send(Cmd::Data(bytes));
+            let _ = tx.send(Cmd::Data(pane, bytes));
         }
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+    /// Pega texto en la consola `pane` (con «bracketed paste» si el programa lo pidió: así un
+    /// agente de IA recibe una ruta de imagen como adjunto y no como teclas sueltas).
+    fn paste_text(&mut self, pane: u32, text: &str) {
+        let Some(p) = self.panes.iter_mut().find(|p| p.id == pane) else { return };
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
-            self.send(format!("\x1b[200~{text}\x1b[201~").into_bytes());
+        let bytes = if p.term.mode().contains(TermMode::BRACKETED_PASTE) {
+            format!("\x1b[200~{text}\x1b[201~").into_bytes()
         } else {
-            self.send(text.into_bytes());
+            text.into_bytes()
+        };
+        p.term.scroll_display(Scroll::Bottom);
+        self.send_to(pane, bytes);
+    }
+
+    /// Ctrl+Shift+V, Shift+Insert, clic derecho o el botón Pegar: texto como siempre; si en el
+    /// portapapeles hay una imagen (captura) o archivos copiados, se suben al servidor y se
+    /// pega la ruta.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        if let Some(text) = item.text().filter(|t| !t.is_empty()) {
+            let id = self.panes[self.active].id;
+            self.paste_text(id, &text);
+            return;
         }
-        self.term.scroll_display(Scroll::Bottom);
+        for e in item.entries() {
+            match e {
+                ClipboardEntry::Image(img) => {
+                    self.upload_image(img.format, img.bytes.clone(), cx);
+                    return;
+                }
+                ClipboardEntry::ExternalPaths(p) => {
+                    self.upload_paths(p.paths().to_vec(), cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Sube una imagen del portapapeles como `~/.agentdesk/pegadas/captura-….ext`.
+    fn upload_image(&mut self, format: gpui_kit::ImageFormat, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        use gpui_kit::ImageFormat as F;
+        let (ext, bytes) = match format {
+            F::Png => ("png", bytes),
+            F::Jpeg => ("jpg", bytes),
+            F::Webp => ("webp", bytes),
+            F::Gif => ("gif", bytes),
+            F::Svg => ("svg", bytes),
+            // BMP, TIFF y demás: los agentes no los leen todos, se pasan a PNG.
+            _ => match to_png(&bytes) {
+                Some(png) => ("png", png),
+                None => {
+                    self.show_toast("No se pudo leer la imagen del portapapeles", true, cx);
+                    return;
+                }
+            },
+        };
+        let name = format!("captura-{}-{}.{ext}", chrono::Local::now().format("%Y%m%d-%H%M%S"), &Uuid::new_v4().simple().to_string()[..4]);
+        let pane = self.panes[self.active].id;
+        self.upload(name, bytes, pane, cx);
+    }
+
+    /// Sube archivos locales (arrastrados a la consola o copiados) y pega sus rutas.
+    fn upload_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        const MAX: u64 = 100 * 1024 * 1024;
+        let pane = self.panes[self.active].id;
+        for path in paths.into_iter().take(10) {
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !meta.is_file() {
+                self.show_toast(&format!("{fname}: solo se pueden subir archivos (no carpetas)"), true, cx);
+                continue;
+            }
+            if meta.len() > MAX {
+                self.show_toast(&format!("{fname}: es muy grande (más de 100 MB); usá Archivos"), true, cx);
+                continue;
+            }
+            let name = format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), safe_file_name(&fname));
+            cx.spawn(async move |this, cx| {
+                let read = cx.background_executor().spawn(async move { std::fs::read(&path) }).await;
+                let _ = this.update(cx, |this, cx| match read {
+                    Ok(bytes) => this.upload(name, bytes, pane, cx),
+                    Err(e) => this.show_toast(&format!("{fname}: {e}"), true, cx),
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Sube `bytes` a `~/.agentdesk/pegadas/<name>` por la conexión SSH y pega la ruta en la
+    /// consola `pane` al terminar.
+    fn upload(&mut self, name: String, bytes: Vec<u8>, pane: u32, cx: &mut Context<Self>) {
+        let Some(tx) = self.live_tx.clone().filter(|_| self.phase == Phase::Live && self.reconnecting.is_none()) else {
+            self.show_toast("La consola no está conectada", true, cx);
+            return;
+        };
+        let kb = bytes.len().div_ceil(1024);
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        if tx.send(Cmd::Upload(name.clone(), bytes, rtx)).is_err() {
+            self.show_toast("La consola no está conectada", true, cx);
+            return;
+        }
+        self.uploading += 1;
+        self.show_toast(&format!("Subiendo {name} ({kb} KB)…"), false, cx);
+        cx.spawn(async move |this, cx| {
+            let res = rrx.await.unwrap_or_else(|_| Err("se cortó la conexión".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.uploading = this.uploading.saturating_sub(1);
+                match res {
+                    Ok(path) => {
+                        this.paste_text(pane, &format!("{} ", shell_quote(&path)));
+                        this.show_toast(&format!("Pegado: {path}"), false, cx);
+                    }
+                    Err(e) => this.show_toast(&format!("No se pudo subir {name}: {e}"), true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn show_toast(&mut self, text: &str, error: bool, cx: &mut Context<Self>) {
+        let secs = if error { 8 } else { 5 };
+        self.toast = Some((text.to_string(), error, std::time::Instant::now() + Duration::from_secs(secs)));
+        cx.notify();
+    }
+
+    /// Salida de la consola `id`: se dibuja y se miran los avisos (campana, OSC 9/777/99).
+    fn on_output(&mut self, id: u32, d: &[u8], cx: &mut Context<Self>) {
+        let Some(idx) = self.panes.iter().position(|p| p.id == id) else { return };
+        let now = std::time::Instant::now();
+        let mut alerts = {
+            let p = &mut self.panes[idx];
+            let msgs = p.osc.feed(d);
+            p.parser.advance(&mut p.term, d);
+            if p.last_out.is_none_or(|t| now.duration_since(t) > Duration::from_secs(3)) {
+                p.busy_since = Some(now);
+            }
+            p.last_out = Some(now);
+            let sig = std::mem::take(&mut *p.sig.lock().unwrap());
+            if let Some(t) = sig.title {
+                p.title = t.trim().chars().take(60).collect();
+            }
+            let mut v = msgs;
+            if sig.bell && v.is_empty() {
+                v.push(String::new());
+            }
+            v
+        };
+        if let Some(m) = alerts.pop() {
+            self.alert(idx, m, cx);
+        }
+    }
+
+    /// La consola `id` terminó sola (o no se pudo abrir): se saca su subpestaña. Si era la
+    /// última, termina la conexión entera (lo avisa la tarea de la sesión).
+    fn on_pane_ended(&mut self, id: u32, why: Option<String>) {
+        if self.panes.len() <= 1 {
+            return;
+        }
+        if let Some(idx) = self.panes.iter().position(|p| p.id == id) {
+            self.panes.remove(idx);
+            if idx < self.active || self.active >= self.panes.len() {
+                self.active = self.active.saturating_sub(1).min(self.panes.len() - 1);
+            }
+        }
+        if let Some(w) = why {
+            self.toast = Some((w, true, std::time::Instant::now() + Duration::from_secs(8)));
+        }
+    }
+
+    /// Aviso de la consola `idx` (un agente terminó o espera): si no se está viendo, suena,
+    /// marca la subpestaña y la pestaña y pide atención a la ventana.
+    fn alert(&mut self, idx: usize, msg: String, cx: &mut Context<Self>) {
+        let visible = self.shown && idx == self.active;
+        let p = &mut self.panes[idx];
+        p.busy_since = None;
+        if visible || p.last_alert.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        p.last_alert = Some(std::time::Instant::now());
+        p.attention = true;
+        p.alert_msg = if msg.is_empty() { "La consola pidió atención".into() } else { msg };
+        if crate::ssh_signals::sound_enabled() {
+            crate::ssh_signals::play_sound();
+        }
+        self.want_attention = true;
+        cx.notify();
+    }
+
+    /// Cada segundo: avisos por silencio (un agente dejó de escribir después de trabajar un
+    /// rato), foco informado a los programas y avisos de la cabecera vencidos.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.toast.as_ref().is_some_and(|t| std::time::Instant::now() >= t.2) {
+            self.toast = None;
+            cx.notify();
+        }
+        if self.phase != Phase::Live || self.reconnecting.is_some() {
+            return;
+        }
+        for idx in 0..self.panes.len() {
+            let p = &self.panes[idx];
+            let (Some(agent), Some(b), Some(l)) = (p.agent, p.busy_since, p.last_out) else { continue };
+            if l.duration_since(b) >= Duration::from_secs(12) && l.elapsed() >= Duration::from_secs(5) {
+                self.alert(idx, format!("{agent} terminó o espera tu respuesta"), cx);
+            }
+        }
+        self.sync_focus();
+    }
+
+    /// Informa a cada programa si su consola se ve o no (CSI I / CSI O), si lo pidió: Codex,
+    /// por ejemplo, solo avisa cuando la terminal no tiene el foco.
+    fn sync_focus(&mut self) {
+        if self.phase != Phase::Live || self.live_tx.is_none() {
+            return;
+        }
+        let mut out = Vec::new();
+        for (i, p) in self.panes.iter_mut().enumerate() {
+            if !p.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+                p.focus_sent = None;
+                continue;
+            }
+            let want = self.shown && i == self.active;
+            if p.focus_sent != Some(want) {
+                p.focus_sent = Some(want);
+                out.push((p.id, if want { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() }));
+            }
+        }
+        for (id, b) in out {
+            self.send_to(id, b);
+        }
+    }
+
+    /// La ventana de pestañas avisa si esta pestaña se ve (activa y con la ventana al frente).
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.panes[self.active].attention = false;
+        }
+        self.sync_focus();
+        cx.notify();
+    }
+
+    /// Consolas con avisos sin ver (para el número en la pestaña).
+    pub fn attention_count(&self) -> usize {
+        self.panes.iter().filter(|p| p.attention).count()
+    }
+
+    /// ¿Hubo un aviso nuevo para llamar la atención de la ventana? (una vez por aviso).
+    pub fn take_attention_request(&mut self) -> bool {
+        std::mem::take(&mut self.want_attention)
+    }
+
+    /// Nueva consola en el mismo equipo (subpestaña): otro canal en la misma conexión, sin
+    /// volver a pedir la contraseña, con su propia sesión de tmux.
+    fn add_pane(&mut self, cx: &mut Context<Self>) {
+        if self.phase != Phase::Live || self.panes.len() >= 8 {
+            return;
+        }
+        let id = self.next_pane;
+        self.next_pane += 1;
+        let key = new_persist_key();
+        self.panes.push(Pane::new(id, key.clone(), self.cmd_tx.clone(), self.cols, self.rows));
+        if let Some(tx) = &self.live_tx {
+            let _ = tx.send(Cmd::OpenPane(id, key));
+        }
+        self.select_pane(self.panes.len() - 1, cx);
+    }
+
+    /// Cierra la subpestaña `idx` (y su sesión de tmux). La última no: se cierra la pestaña.
+    fn close_pane(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.panes.len() <= 1 || idx >= self.panes.len() {
+            return;
+        }
+        let p = self.panes.remove(idx);
+        if let Some(tx) = &self.live_tx {
+            let _ = tx.send(Cmd::ClosePane(p.id));
+        }
+        if idx < self.active || self.active >= self.panes.len() {
+            self.active = self.active.saturating_sub(1).min(self.panes.len() - 1);
+        }
+        let a = self.active;
+        self.select_pane(a, cx);
+    }
+
+    fn select_pane(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.panes.len() {
+            return;
+        }
+        self.active = idx;
+        if self.shown {
+            self.panes[idx].attention = false;
+        }
+        self.want_focus = true;
+        self.sync_focus();
+        cx.notify();
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(s) = self.term.selection_to_string().filter(|s| !s.is_empty()) {
+        if let Some(s) = self.panes[self.active].term.selection_to_string().filter(|s| !s.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(s));
             return true;
         }
@@ -922,7 +1406,7 @@ impl SshTerm {
         let col = ((x / self.cell_w) as usize).min(self.cols.saturating_sub(1));
         let row = ((y / LINE_H) as usize).min(self.rows.saturating_sub(1));
         let side = if (x / self.cell_w).fract() < 0.5 { Side::Left } else { Side::Right };
-        let off = self.term.grid().display_offset() as i32;
+        let off = self.panes[self.active].term.grid().display_offset() as i32;
         (TPoint::new(Line(row as i32 - off), Column(col)), side)
     }
 
@@ -1009,19 +1493,39 @@ impl SshTerm {
                     self.paste(cx);
                     return;
                 }
+                // Subpestañas: nueva consola en el mismo equipo y cerrar la actual.
+                "t" => {
+                    self.add_pane(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "w" if self.panes.len() > 1 => {
+                    let a = self.active;
+                    self.close_pane(a, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 _ => {}
             }
+        }
+        // Ctrl+RePág / Ctrl+AvPág: subpestaña anterior / siguiente.
+        if m.control && !m.shift && (k.key == "pageup" || k.key == "pagedown") && self.panes.len() > 1 {
+            let n = self.panes.len();
+            let i = if k.key == "pageup" { (self.active + n - 1) % n } else { (self.active + 1) % n };
+            self.select_pane(i, cx);
+            cx.stop_propagation();
+            return;
         }
         if m.shift && k.key == "insert" {
             self.paste(cx);
             return;
         }
         if m.shift && (k.key == "pageup" || k.key == "pagedown") {
-            self.term.scroll_display(if k.key == "pageup" { Scroll::PageUp } else { Scroll::PageDown });
+            self.panes[self.active].term.scroll_display(if k.key == "pageup" { Scroll::PageUp } else { Scroll::PageDown });
             cx.notify();
             return;
         }
-        let app = self.term.mode().contains(TermMode::APP_CURSOR);
+        let app = self.panes[self.active].term.mode().contains(TermMode::APP_CURSOR);
         let arrow = |c: char| if app { format!("\x1bO{c}") } else { format!("\x1b[{c}") };
         let seq: Option<String> = match k.key.as_str() {
             "enter" => Some("\r".into()),
@@ -1076,9 +1580,16 @@ impl SshTerm {
         } else {
             None
         };
+        if k.key == "enter" {
+            // ¿Se arrancó un agente de IA? (habilita el aviso cuando deja de trabajar).
+            let p = &mut self.panes[self.active];
+            if let Some(a) = crate::ssh_signals::agent_in_line(&p.cursor_line()) {
+                p.agent = Some(a);
+            }
+        }
         if let Some(b) = bytes {
-            self.term.selection = None;
-            self.term.scroll_display(Scroll::Bottom);
+            self.panes[self.active].term.selection = None;
+            self.panes[self.active].term.scroll_display(Scroll::Bottom);
             self.send(b);
             cx.stop_propagation();
             cx.notify();
@@ -1116,12 +1627,52 @@ impl SshTerm {
         if cols != self.cols || rows != self.rows {
             self.cols = cols;
             self.rows = rows;
-            self.term.resize(Size { cols, rows });
+            for p in &mut self.panes {
+                p.term.resize(Size { cols, rows });
+            }
             if let Some(tx) = &self.live_tx {
                 let _ = tx.send(Cmd::Resize(cols as u16, rows as u16));
             }
         }
     }
+}
+
+/// Imagen en otro formato (BMP, TIFF…) pasada a PNG.
+fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// Nombre de archivo sin espacios ni caracteres raros (para el servidor y para pegarlo).
+fn safe_file_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let s = s.trim_start_matches('.').to_string();
+    let s: String = s.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
+    if s.is_empty() { "archivo".into() } else { s }
+}
+
+/// Ruta lista para pegar en un shell (entre comillas simples si hace falta).
+fn shell_quote(path: &str) -> String {
+    if !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+~:@,=".contains(c)) {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+/// Script que guarda lo que llega por la entrada en `~/.agentdesk/pegadas/<name>` (solo para
+/// el usuario), borra lo que tenga más de 7 días y devuelve la ruta completa.
+fn upload_cmd(name: &str) -> String {
+    // En `sh` para no depender del shell del usuario (fish, csh); `name` ya viene limpio.
+    format!(
+        "exec sh -c 'umask 077; d=\"$HOME/.agentdesk/pegadas\"; mkdir -p \"$d\" && cat > \"$d/{name}\" && \
+(find \"$d\" -type f -mtime +7 -delete 2>/dev/null; true) && printf \"%s\" \"$d/{name}\"'"
+    )
 }
 
 fn default_key_path() -> Option<std::path::PathBuf> {
@@ -1250,6 +1801,7 @@ fn ws_base(server: &str) -> String {
 async fn run_ssh(
     l: SshLaunch,
     password: Option<String>,
+    panes: Vec<(u32, String)>,
     cols: u32,
     rows: u32,
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
@@ -1381,26 +1933,46 @@ async fn run_ssh(
             format!("Ingresá la contraseña de {}.", l.user)
         }));
     }
-    let mut ch = session.channel_open_session().await?;
-    ch.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await?;
-    match l.persist_key.as_deref().filter(|k| !k.is_empty()) {
-        Some(k) => ch.exec(false, persistent_shell_cmd(k)).await?,
-        None => ch.request_shell(false).await?,
+    // 3) Una consola (canal con pty y tmux) por subpestaña, todas en esta conexión.
+    let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(u32, bool)>();
+    let mut open: std::collections::HashMap<u32, (String, mpsc::UnboundedSender<PaneCmd>)> = Default::default();
+    for (id, key) in panes {
+        let ch = open_pane_channel(&session, &key, cols, rows).await?;
+        open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
     }
     let _ = ev.send(Ev::Connected);
+    let (mut cur_cols, mut cur_rows) = (cols, rows);
     let mut exited = false;
     loop {
         tokio::select! {
-            msg = ch.wait() => match msg {
-                Some(russh::ChannelMsg::Data { data }) => { let _ = ev.send(Ev::Data(data.to_vec())); }
-                Some(russh::ChannelMsg::ExtendedData { data, .. }) => { let _ = ev.send(Ev::Data(data.to_vec())); }
-                Some(russh::ChannelMsg::ExitStatus { .. }) | Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) => { exited = true; break }
-                None => break,
-                _ => {}
-            },
+            d = done_rx.recv() => {
+                let Some((id, ok)) = d else { break };
+                // Cerrada desde acá (ya no está en la lista): nada que hacer.
+                if open.remove(&id).is_none() {
+                    continue;
+                }
+                if !ok {
+                    // El canal se cortó sin terminar: se cayó la conexión.
+                    break;
+                }
+                if open.is_empty() {
+                    exited = true;
+                    break;
+                }
+                let _ = ev.send(Ev::PaneEnded(id, None));
+            }
             c = cmds.recv() => match c {
-                Some(Cmd::Data(b)) => { ch.data(&b[..]).await?; }
-                Some(Cmd::Resize(c, r)) => { let _ = ch.window_change(c as u32, r as u32, 0, 0).await; }
+                Some(Cmd::Data(id, b)) => {
+                    if let Some((_, t)) = open.get(&id) {
+                        let _ = t.send(PaneCmd::Data(b));
+                    }
+                }
+                Some(Cmd::Resize(c, r)) => {
+                    (cur_cols, cur_rows) = (c as u32, r as u32);
+                    for (_, t) in open.values() {
+                        let _ = t.send(PaneCmd::Resize(cur_cols, cur_rows));
+                    }
+                }
                 Some(Cmd::OpenSftp(reply)) => {
                     let r = async {
                         let sc = session.channel_open_session().await.map_err(|e| format!("SFTP: {e}"))?;
@@ -1410,23 +1982,38 @@ async fn run_ssh(
                     .await;
                     let _ = reply.send(r);
                 }
+                Some(Cmd::OpenPane(id, key)) => match open_pane_channel(&session, &key, cur_cols, cur_rows).await {
+                    Ok(ch) => {
+                        open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
+                    }
+                    Err(e) => {
+                        let _ = ev.send(Ev::PaneEnded(id, Some(format!("No se pudo abrir otra consola: {e}"))));
+                    }
+                },
+                Some(Cmd::ClosePane(id)) => {
+                    if let Some((key, t)) = open.remove(&id) {
+                        let _ = t.send(PaneCmd::Close);
+                        kill_pane_session(&session, &key).await;
+                    }
+                }
+                Some(Cmd::Upload(name, bytes, reply)) => match session.channel_open_session().await {
+                    Ok(uc) => {
+                        tokio::spawn(async move {
+                            let _ = reply.send(upload_on(uc, &name, bytes).await);
+                        });
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                    }
+                },
                 Some(Cmd::Close(kill)) => {
-                    if kill {
-                        if let Some(k) = l.persist_key.as_deref().filter(|k| !k.is_empty()) {
-                            if let Ok(kc) = session.channel_open_session().await {
-                                let _ = kc.exec(true, kill_cmd(k)).await;
-                                let mut kc = kc;
-                                let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                                    while let Some(m) = kc.wait().await {
-                                        if matches!(m, russh::ChannelMsg::ExitStatus { .. } | russh::ChannelMsg::Close) {
-                                            break;
-                                        }
-                                    }
-                                })
-                                .await;
-                            }
+                    for (key, t) in open.values() {
+                        let _ = t.send(PaneCmd::Close);
+                        if kill {
+                            kill_pane_session(&session, key).await;
                         }
                     }
+                    open.clear();
                     exited = true;
                     break
                 }
@@ -1434,7 +2021,9 @@ async fn run_ssh(
             }
         }
     }
-    let _ = ch.close().await;
+    for (_, t) in open.values() {
+        let _ = t.send(PaneCmd::Close);
+    }
     if let Some(p) = &pump {
         p.abort();
     }
@@ -1445,6 +2034,123 @@ async fn run_ssh(
         return Err(SshErr::Lost("el servidor dejó de responder".into()));
     }
     Ok(())
+}
+
+/// Órdenes para la tarea de una consola.
+enum PaneCmd {
+    Data(Vec<u8>),
+    Resize(u32, u32),
+    Close,
+}
+
+/// Abre el canal de una consola: pty y la sesión persistente de tmux `key` (sin clave, el
+/// shell de siempre).
+async fn open_pane_channel(
+    session: &russh::client::Handle<Handler>,
+    key: &str,
+    cols: u32,
+    rows: u32,
+) -> Result<russh::Channel<russh::client::Msg>, russh::Error> {
+    let ch = session.channel_open_session().await?;
+    ch.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await?;
+    if key.is_empty() {
+        ch.request_shell(false).await?;
+    } else {
+        ch.exec(false, persistent_shell_cmd(key)).await?;
+    }
+    Ok(ch)
+}
+
+/// Tarea de una consola: lleva su salida a la pestaña y le pasa lo que se escribe. Al terminar
+/// avisa `(id, true)` si la consola terminó sola o `(id, false)` si se cortó el canal; si se
+/// cerró desde acá no avisa.
+fn spawn_pane(
+    id: u32,
+    mut ch: russh::Channel<russh::client::Msg>,
+    ev: mpsc::UnboundedSender<Ev>,
+    done: mpsc::UnboundedSender<(u32, bool)>,
+) -> mpsc::UnboundedSender<PaneCmd> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let ok;
+        loop {
+            tokio::select! {
+                msg = ch.wait() => match msg {
+                    Some(russh::ChannelMsg::Data { data }) => { let _ = ev.send(Ev::Data(id, data.to_vec())); }
+                    Some(russh::ChannelMsg::ExtendedData { data, .. }) => { let _ = ev.send(Ev::Data(id, data.to_vec())); }
+                    Some(russh::ChannelMsg::ExitStatus { .. }) | Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) => { ok = true; break }
+                    None => { ok = false; break }
+                    _ => {}
+                },
+                c = rx.recv() => match c {
+                    Some(PaneCmd::Data(b)) => {
+                        if ch.data(&b[..]).await.is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    Some(PaneCmd::Resize(c, r)) => { let _ = ch.window_change(c, r, 0, 0).await; }
+                    Some(PaneCmd::Close) | None => {
+                        let _ = ch.close().await;
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = done.send((id, ok));
+    });
+    tx
+}
+
+/// Termina la sesión de tmux de una consola (cerrar a propósito).
+async fn kill_pane_session(session: &russh::client::Handle<Handler>, key: &str) {
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut kc) = session.channel_open_session().await {
+        let _ = kc.exec(true, kill_cmd(key)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(m) = kc.wait().await {
+                if matches!(m, russh::ChannelMsg::ExitStatus { .. } | russh::ChannelMsg::Close) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+}
+
+/// Sube `bytes` por un canal `exec` (no hace falta sftp-server) y devuelve la ruta completa.
+async fn upload_on(mut ch: russh::Channel<russh::client::Msg>, name: &str, bytes: Vec<u8>) -> Result<String, String> {
+    ch.exec(true, upload_cmd(name)).await.map_err(|e| e.to_string())?;
+    ch.data(&bytes[..]).await.map_err(|e| e.to_string())?;
+    ch.eof().await.map_err(|e| e.to_string())?;
+    let (mut out, mut err, mut code) = (Vec::new(), Vec::new(), None);
+    let waited = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(m) = ch.wait().await {
+            match m {
+                russh::ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                russh::ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
+                russh::ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    let _ = ch.close().await;
+    if waited.is_err() && code.is_none() {
+        return Err("el servidor no respondió".into());
+    }
+    let path = String::from_utf8_lossy(&out).trim().to_string();
+    match code {
+        Some(0) if path.starts_with('/') => Ok(path),
+        Some(0) => Err("respuesta inesperada del servidor".into()),
+        c => {
+            let e = String::from_utf8_lossy(&err).trim().to_string();
+            Err(if e.is_empty() { format!("el servidor no pudo guardarlo (código {})", c.map(|c| c as i64).unwrap_or(-1)) } else { e })
+        }
+    }
 }
 
 async fn end_session(l: &SshLaunch, sid: Uuid) -> Result<(), reqwest::Error> {
@@ -1543,7 +2249,33 @@ impl Render for SshTerm {
             }))
             .child(div().text_xs().text_color(rgb(0x8C95A8)).font_family(MONO).child(self.launch.public_code.clone()))
             .child(div().flex_1())
-            .child(div().text_xs().text_color(rgb(0x8C95A8)).child("Seleccionar copia · clic derecho pega · Ctrl+Shift+C/V"))
+            .child(match self.toast.clone() {
+                // Aviso de la subida de imágenes (o un error).
+                Some((t, err, _)) => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .max_w(px(520.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .bg(rgb(if err { 0x2A1414 } else { 0x13201A }))
+                    .text_xs()
+                    .text_color(rgb(if err { 0xF5C4C4 } else { 0xC9F2D8 }))
+                    .child(
+                        Icon::new(if err { IconName::TriangleAlert } else if self.uploading > 0 { IconName::Upload } else { IconName::ImageUp })
+                            .size(px(13.))
+                            .text_color(rgb(if err { p.danger } else { p.success })),
+                    )
+                    .child(div().min_w_0().truncate().child(t)),
+                None => div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(0x8C95A8))
+                    .child("Seleccionar copia · Ctrl+Shift+V pega texto o imágenes · Ctrl+Shift+T otra consola"),
+            })
             .when(has_client, |d| {
                 let open = self.services_open;
                 let badge = if active_proxy_count > 0 && svc_total > 0 {
@@ -1606,7 +2338,32 @@ impl Render for SshTerm {
                 )
             })
             .when(self.phase == Phase::Live, |d| {
+                let sound = crate::ssh_signals::sound_enabled();
                 d.child(
+                    icon_btn_sm("ssh-new-pane", IconName::SquarePlus, "Otra consola en este equipo (Ctrl+Shift+T)", false, p)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_pane(cx))),
+                )
+                .child(
+                    icon_btn_sm(
+                        "ssh-sound",
+                        if sound { IconName::Bell } else { IconName::BellOff },
+                        if sound {
+                            "Sonido cuando un agente de IA termina: activado (clic para silenciar)"
+                        } else {
+                            "Sonido cuando un agente de IA termina: silenciado (clic para activar)"
+                        },
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        crate::ssh_signals::set_sound_enabled(!sound);
+                        if !sound {
+                            crate::ssh_signals::play_sound();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
                     icon_btn_sm("ssh-files", IconName::FolderUp, "Archivos (subir y bajar por SFTP)", false, p)
                         .on_click(cx.listener(|this, _, _, cx| this.open_files(cx))),
                 )
@@ -1765,7 +2522,7 @@ impl Render for SshTerm {
                 )))
                 .into_any_element(),
             Phase::Live => {
-                let content = self.term.renderable_content();
+                let content = self.panes[self.active].term.renderable_content();
                 let sel = content.selection;
                 let cursor = content.cursor.point;
                 let off = content.display_offset as i32;
@@ -1896,7 +2653,7 @@ impl Render for SshTerm {
                         } else {
                             SelectionType::Simple
                         };
-                        this.term.selection = Some(Selection::new(ty, pt, side));
+                        this.panes[this.active].term.selection = Some(Selection::new(ty, pt, side));
                         this.selecting = true;
                         cx.notify();
                     }),
@@ -1904,7 +2661,7 @@ impl Render for SshTerm {
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                     if this.selecting && ev.pressed_button == Some(MouseButton::Left) {
                         let (pt, side) = this.cell_at(ev.position);
-                        if let Some(s) = this.term.selection.as_mut() {
+                        if let Some(s) = this.panes[this.active].term.selection.as_mut() {
                             s.update(pt, side);
                         }
                         cx.notify();
@@ -1931,11 +2688,11 @@ impl Render for SshTerm {
                     let dy = f32::from(ev.delta.pixel_delta(px(LINE_H)).y);
                     let lines = (dy / LINE_H).round() as i32;
                     if lines != 0 {
-                        if this.term.mode().contains(TermMode::ALT_SCREEN) {
+                        if this.panes[this.active].term.mode().contains(TermMode::ALT_SCREEN) {
                             let key = if lines > 0 { "\x1b[A" } else { "\x1b[B" };
                             this.send(key.repeat(lines.unsigned_abs() as usize).into_bytes());
                         } else {
-                            this.term.scroll_display(Scroll::Delta(lines));
+                            this.panes[this.active].term.scroll_display(Scroll::Delta(lines));
                         }
                         cx.notify();
                     }
@@ -1945,6 +2702,8 @@ impl Render for SshTerm {
         };
 
         let proxies_pop = self.render_services_dropdown(p, cx);
+        let strip = (self.panes.len() > 1 && self.phase == Phase::Live).then(|| self.render_panes_strip(p, cx));
+        let live = self.phase == Phase::Live;
 
         div()
             .id("ssh-term")
@@ -1962,7 +2721,16 @@ impl Render for SshTerm {
             .flex_col()
             .bg(rgb(BG))
             .child(header)
+            .when_some(strip, |d, st| d.child(st))
             .child(body)
+            // Arrastrar archivos (capturas, logs) a la consola: se suben y se pega la ruta.
+            .when(live, |d| {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(rgb(p.accent)))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.upload_paths(paths.paths().to_vec(), cx);
+                    }))
+            })
             .when_some(proxies_pop, |d, pop| d.child(pop))
             .when_some(self.copilot.clone(), |d, c| d.child(c))
     }
@@ -2001,7 +2769,7 @@ mod tests {
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();
-            let task = tokio::spawn(run_ssh(l, Some("test1234".into()), 80, 24, rx, etx));
+            let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, String::new())], 80, 24, rx, etx));
             let mut term = Term::new(TermConfig::default(), &Size { cols: 80, rows: 24 }, Listener::new(tx.clone()));
             let mut parser: Processor = Processor::new();
             let mut connected = false;
@@ -2011,15 +2779,15 @@ mod tests {
                 let ev = tokio::time::timeout_at(deadline, erx.recv()).await.expect("timeout").expect("canal");
                 match ev {
                     Ev::Connected => connected = true,
-                    Ev::Data(d) => {
+                    Ev::Data(_, d) => {
                         parser.advance(&mut term, &d);
                         if !sent {
                             sent = true;
-                            tx.send(Cmd::Data(b"echo AGENTDESK_$((40+2))\r".to_vec())).unwrap();
+                            tx.send(Cmd::Data(0, b"echo AGENTDESK_$((40+2))\r".to_vec())).unwrap();
                         }
                     }
                     Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
-                    Ev::Status(_) => {}
+                    Ev::Status(_) | Ev::PaneEnded(..) => {}
                 }
                 let text: String = term
                     .grid()
@@ -2065,7 +2833,7 @@ mod tests {
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_ssh(l, Some("test1234".into()), 80, 24, rx, etx));
+        let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, key.to_string())], 80, 24, rx, etx));
         let mut term = Term::new(TermConfig::default(), &Size { cols: 80, rows: 24 }, Listener::new(tx.clone()));
         let mut parser: Processor = Processor::new();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -2073,12 +2841,12 @@ mod tests {
         loop {
             let ev = tokio::time::timeout_at(deadline, erx.recv()).await.expect("timeout").expect("canal");
             match ev {
-                Ev::Data(d) => {
+                Ev::Data(_, d) => {
                     parser.advance(&mut term, &d);
                     if !sent {
                         sent = true;
                         tokio::time::sleep(Duration::from_millis(500)).await;
-                        tx.send(Cmd::Data(cmd.as_bytes().to_vec())).unwrap();
+                        tx.send(Cmd::Data(0, cmd.as_bytes().to_vec())).unwrap();
                     }
                 }
                 Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
@@ -2117,4 +2885,113 @@ mod tests {
         });
     }
 
+
+    /// Subpestañas, subida de archivos y avisos por la misma conexión (mismo sshd con tmux):
+    /// otra consola con su tmux, `Upload` guarda en ~/.agentdesk/pegadas con permiso 600, la
+    /// campana, el título y un OSC 9 envuelto para tmux llegan a la terminal de AgentDesk, y
+    /// cerrar la subpestaña termina su sesión de tmux.
+    #[::core::prelude::v1::test]
+    #[ignore]
+    fn ssh_subpanes_upload_and_signals() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (k0, k1) = (new_persist_key(), new_persist_key());
+            let l = SshLaunch {
+                device_id: Uuid::nil(),
+                hostname: "demo".into(),
+                public_code: "DEMO".into(),
+                user: "juan".into(),
+                device_password: None,
+                server_url: "tcp://127.0.0.1:2222".into(),
+                auth_token: String::new(),
+                dark: true,
+                known_fingerprint: None,
+                on_fingerprint: Arc::new(|_, _| {}),
+                password: None,
+                remember: false,
+                on_password_ok: None,
+                direct_addr: None,
+                persist_key: None,
+                client: None,
+                initial_services: Vec::new(),
+                open_files: false,
+            };
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (etx, mut erx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, k0.clone())], 80, 24, rx, etx));
+            let ctx: CmdTx = Arc::new(Mutex::new(tx.clone()));
+            let mut panes = vec![Pane::new(0, k0.clone(), ctx.clone(), 80, 24), Pane::new(1, k1.clone(), ctx.clone(), 80, 24)];
+            let text = |p: &Pane| -> String { p.term.grid().display_iter().map(|c| c.c).collect() };
+            let mut osc_msgs: Vec<String> = Vec::new();
+            // Espera hasta que `pred` se cumpla procesando la salida de las dos consolas.
+            macro_rules! wait_for {
+                ($what:expr, $pred:expr) => {{
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                    loop {
+                        if $pred(&panes, &osc_msgs) {
+                            break;
+                        }
+                        let ev = tokio::time::timeout_at(deadline, erx.recv()).await.expect($what).expect("canal");
+                        match ev {
+                            Ev::Data(id, d) => {
+                                let p = &mut panes[id as usize];
+                                osc_msgs.extend(p.osc.feed(&d));
+                                p.parser.advance(&mut p.term, &d);
+                                let sig = std::mem::take(&mut *p.sig.lock().unwrap());
+                                if sig.bell {
+                                    osc_msgs.push(format!("BELL{id}"));
+                                }
+                                if let Some(t) = sig.title {
+                                    p.title = t;
+                                }
+                            }
+                            Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
+                            Ev::PaneEnded(id, why) => panic!("consola {id} terminó: {why:?}"),
+                            _ => {}
+                        }
+                    }
+                }};
+            }
+            wait_for!("primera consola", |p: &Vec<Pane>, _: &Vec<String>| text(&p[0]).contains('$'));
+            tx.send(Cmd::OpenPane(1, k1.clone())).unwrap();
+            wait_for!("segunda consola", |p: &Vec<Pane>, _: &Vec<String>| text(&p[1]).contains('$'));
+            tx.send(Cmd::Data(1, b"echo DOS_$((1+1))\r".to_vec())).unwrap();
+            tx.send(Cmd::Data(0, b"echo UNO_$((0+1))\r".to_vec())).unwrap();
+            wait_for!("eco en cada consola", |p: &Vec<Pane>, _: &Vec<String>| text(&p[1]).contains("DOS_2") && text(&p[0]).contains("UNO_1"));
+            assert!(!text(&panes[0]).contains("DOS_2"), "la salida de una consola apareció en la otra");
+
+            // Subida (como una captura pegada).
+            let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+            let (rtx, rrx) = tokio::sync::oneshot::channel();
+            tx.send(Cmd::Upload("captura-prueba.png".into(), bytes.clone(), rtx)).unwrap();
+            let path = tokio::time::timeout(Duration::from_secs(20), rrx).await.unwrap().unwrap().unwrap();
+            assert_eq!(path, "/home/juan/.agentdesk/pegadas/captura-prueba.png");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+            // Avisos: campana, título y notificación OSC 9 por la pasarela de tmux.
+            tx.send(Cmd::Data(0, b"printf '\\a'; printf '\\033]2;mi-titulo\\007'; printf '\\033Ptmux;\\033\\033]9;Agente listo\\007\\033\\\\'\r".to_vec())).unwrap();
+            wait_for!("avisos", |p: &Vec<Pane>, m: &Vec<String>| {
+                m.iter().any(|x| x == "BELL0") && m.iter().any(|x| x == "Agente listo") && p[0].title == "mi-titulo"
+            });
+
+            // Cerrar la subpestaña termina su tmux; la otra sigue.
+            tx.send(Cmd::ClosePane(1)).unwrap();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let has = |k: &str| {
+                std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("su juan -c 'tmux -L agentdesk has-session -t {}' >/dev/null 2>&1; echo $?", tmux_session(k)))
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+                    .unwrap_or(false)
+            };
+            assert!(!has(&k1), "la sesión de tmux de la subpestaña sigue viva");
+            assert!(has(&k0), "la consola principal se cerró");
+            tx.send(Cmd::Close(true)).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
+            assert!(!has(&k0));
+        });
+    }
 }
