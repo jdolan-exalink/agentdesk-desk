@@ -34,6 +34,7 @@ mod shell;
 mod sso_ui;
 mod ssh;
 mod sftp_files;
+mod ssh_signals;
 mod ssh_term;
 mod theme;
 mod tickets_ui;
