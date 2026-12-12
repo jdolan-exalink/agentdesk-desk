@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.21 — 2026-12-12
+
+- Consolas SSH: Ctrl+Shift+V con una captura en el portapapeles la sube al servidor y pega la ruta, lista para Claude Code, Codex u opencode. También podés arrastrar archivos a la consola. Los archivos quedan en ~/.agentdesk/pegadas y se borran a los 7 días.
+- Consolas SSH: Ctrl+Shift+T (o el botón +) abre otra consola en el mismo equipo sin volver a conectar ni pedir la contraseña. Ctrl+Shift+W la cierra y Ctrl+RePág/AvPág cambia entre ellas. Al reiniciar se vuelven a abrir todas.
+- Consolas SSH: cuando un agente de IA termina o espera tu respuesta en una consola que no estás mirando, suena un aviso, la pestaña muestra un número y la ventana parpadea en la barra de tareas. La campana de la cabecera lo silencia.
+
 ## 0.3.20 — 2026-12-12
 
 - Barra de tareas (Windows): al pasar el mouse por el icono de AgentDesk, las consolas SSH muestran lo que hay en la terminal, con sus colores, en vez de solo el nombre. Las sesiones de RDP directo también muestran su imagen.
