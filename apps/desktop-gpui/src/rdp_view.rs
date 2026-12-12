@@ -64,6 +64,10 @@ pub struct RdpView {
     /// Sesión actual (las viejas que siguen mandando eventos se ignoran).
     gen: u64,
     frame: Option<Arc<RenderImage>>,
+    /// Copia de la imagen para la miniatura de la barra de tareas (como mucho cada 2 s):
+    /// (número de copia, ancho, alto, BGRA).
+    thumb: Option<(u64, u32, u32, Vec<u8>)>,
+    thumb_at: Option<Instant>,
     dims: (u16, u16),
     focus: FocusHandle,
     want_focus: bool,
@@ -107,6 +111,8 @@ impl RdpView {
             cmd: None,
             gen: 0,
             frame: None,
+            thumb: None,
+            thumb_at: None,
             dims: (0, 0),
             focus: cx.focus_handle(),
             want_focus: true,
@@ -151,6 +157,10 @@ impl RdpView {
     }
     pub fn palette(&self) -> Palette {
         if self.launch.dark { DARK } else { LIGHT }
+    }
+    /// Última imagen guardada para la miniatura de la barra de tareas.
+    pub fn last_frame(&self) -> Option<(u64, u32, u32, &[u8])> {
+        self.thumb.as_ref().map(|(s, w, h, b)| (*s, *w, *h, b.as_slice()))
     }
     pub fn entry_id(&self) -> Uuid {
         self.launch.entry_id
@@ -296,6 +306,11 @@ impl RdpView {
             }
             RdpEvent::Frame { width, height, bgra } => {
                 self.dims = (width, height);
+                if cfg!(windows) && self.thumb_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(2)) {
+                    self.thumb_at = Some(Instant::now());
+                    let seq = self.thumb.as_ref().map_or(1, |t| t.0 + 1);
+                    self.thumb = Some((seq, width as u32, height as u32, bgra.clone()));
+                }
                 if let Some(buf) = image::RgbaImage::from_raw(width as u32, height as u32, bgra) {
                     let next = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
                     if let Some(old) = self.frame.replace(next) {

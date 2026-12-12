@@ -18,6 +18,7 @@ mod rdp_view;
 mod term_auth;
 mod file_browser;
 mod host;
+mod group_order;
 mod health_view;
 mod md;
 mod insights_ui;
@@ -508,6 +509,8 @@ pub struct Client {
     pub dark: bool,
     pub brand_logo: Arc<RenderImage>,
     pub sidebar_compact: bool,
+    /// Se está cambiando el ancho de la columna izquierda de Dispositivos (falta guardarlo).
+    pub groups_col_dirty: bool,
     pub show_ai: bool,
     pub show_notifications: bool,
     pub settings_section: &'static str,
@@ -916,6 +919,7 @@ impl Client {
             dark,
             brand_logo: load_brand_logo_image(include_bytes!("../../../logos/agentdesk-icono.png")),
             sidebar_compact: false,
+            groups_col_dirty: false,
             show_ai: false,
             show_notifications: false,
             settings_section: "account",
@@ -6564,7 +6568,7 @@ impl Client {
                     })),
             );
             let mut groups: Vec<_> = self.groups.iter().filter(|g| g.my_permission != "read_only").cloned().collect();
-            groups.sort_by_key(|g| (!self.group_is_mine(g), g.name.to_lowercase()));
+            self.sort_groups(&mut groups);
             for g in groups {
                 let gid = g.id;
                 let color = self.group_color(gid, p);

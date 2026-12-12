@@ -1865,7 +1865,7 @@ impl Client {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(210.))
+            .w(px(self.groups_col_w()))
             .h_full()
             .px(px(10.))
             .py(px(6.))
@@ -1902,7 +1902,7 @@ impl Client {
             );
 
         // Grupos: primero «Mis Dispositivos» (los que no tienen grupo), después los míos
-        // por nombre y al final los compartidos conmigo.
+        // y al final los compartidos conmigo (arrastrándolos se cambia el orden).
         col = col.child(sec("Grupos", None));
         let ungrouped = self.ungrouped_count();
         let on_mine = !on_agenda && filter == DevFilter::Ungrouped;
@@ -1923,9 +1923,9 @@ impl Client {
         );
 
         let mut groups = self.groups.clone();
-        groups.sort_by_key(|g| g.name.to_lowercase());
+        self.sort_groups(&mut groups);
         let (mine, shared): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| self.group_is_mine(g));
-        let group_row = |this: &mut Self, g: crate::DeviceGroupDto, icon: IconName, cx: &mut Context<Self>| {
+        let group_row = |this: &mut Self, g: crate::DeviceGroupDto, index: usize, icon: IconName, cx: &mut Context<Self>| {
             let gid = g.id;
             let gname = g.name.clone();
             let perm = g.my_permission.clone();
@@ -1934,7 +1934,8 @@ impl Client {
             let color = this.group_color(gid, p);
             let shared = !g.shares.is_empty() || !this.group_is_mine(&g);
             let count = this.devices.iter().filter(|d| d.group_id == Some(gid)).count();
-            row(SharedString::from(format!("grp-{gid}")), icon, g.name.clone(), count.to_string(), on)
+            let base = row(SharedString::from(format!("grp-{gid}")), icon, g.name.clone(), count.to_string(), on);
+            this.group_reorderable(base, &g, index, 10., p, cx)
                 .relative()
                 .child(div().absolute().left(px(10.)).top(px(8.)).size(px(16.)).text_color(rgb(color)).child(Icon::new(icon).size(px(16.))))
                 .when(shared, |d| d.child(div().absolute().right(px(28.)).top(px(9.)).text_color(rgb(p.accent)).child(Icon::new(IconName::Cloud).size(px(13.)))))
@@ -1966,8 +1967,8 @@ impl Client {
                     }),
                 )
         };
-        for g in mine {
-            let r = group_row(self, g, IconName::Folder, cx);
+        for (i, g) in mine.into_iter().enumerate() {
+            let r = group_row(self, g, i, IconName::Folder, cx);
             col = col.child(r);
         }
 
@@ -1982,8 +1983,8 @@ impl Client {
                     .child("Nadie compartió grupos con vos."),
             );
         }
-        for g in shared {
-            let r = group_row(self, g, IconName::Users, cx);
+        for (i, g) in shared.into_iter().enumerate() {
+            let r = group_row(self, g, i, IconName::Users, cx);
             col = col.child(r);
         }
 
@@ -2063,7 +2064,7 @@ impl Client {
                     })),
             );
         }
-        div().h_full().child(col)
+        div().h_full().flex_none().child(col)
     }
 
     pub fn render_devices_v2(&mut self, cx: &mut Context<Self>) -> Div {
@@ -2107,8 +2108,12 @@ impl Client {
             .size_full()
             .min_h_0()
             .relative()
+            .on_drag_move::<crate::group_order::ColResize>(cx.listener(Self::groups_col_dragged))
+            .capture_any_mouse_up(cx.listener(Self::groups_col_released))
             .children(groups_col)
             .child(content)
+            // Encima de la lista: si no, sus filas se quedan con el arrastre del borde.
+            .when(!tree_mode, |d| d.child(self.groups_col_handle(p, cx)))
             .when_some(drawer, |d, dr| d.child(dr))
             // Resultado de «Actualizar» desde la lista de equipos.
             .when(self.page == Page::Devices && !self.update_notice.is_empty(), |d| {
@@ -2134,12 +2139,33 @@ impl Client {
             })
     }
 
+    /// Mide el ancho de la lista o del árbol; si cambió, se dibuja de nuevo con las columnas
+    /// que entren.
+    fn width_probe(&self) -> impl IntoElement {
+        let wcell = self.dev_tree_w.clone();
+        canvas(
+            move |b, window, _| {
+                let w = f32::from(b.size.width);
+                if (w - wcell.get()).abs() > 1. {
+                    wcell.set(w);
+                    window.on_next_frame(|w, _| w.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn render_device_list(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let now = now_unix();
         let filter = self.devices_filter;
-        // El detalle del equipo flota encima: la tabla conserva todas sus columnas.
-        let compact = false;
+        // El detalle del equipo flota encima: la tabla conserva todas sus columnas. Solo si la
+        // lista quedó angosta (ventana chica o columna izquierda ancha) salen Grupo, Versión y
+        // CPU, para que el nombre del equipo se lea.
+        let list_w = self.dev_tree_w.get();
+        let compact = list_w > 0. && list_w < LIST_FULL_W;
 
         let mut list = div().flex().flex_col().flex_1().min_w_0().h_full();
 
@@ -2693,7 +2719,7 @@ impl Client {
         for it in dirs {
             table = table.child(self.direct_list_row(&it, compact, p, cx));
         }
-        list.child(table)
+        list.relative().child(table).child(self.width_probe())
     }
 
     fn render_device_drawer(&mut self, cx: &mut Context<Self>) -> Option<Div> {
@@ -3966,10 +3992,10 @@ impl Client {
                 })),
         );
 
-        // Orden: «Mis Dispositivos» (sin grupo) siempre primero, después mis grupos por
-        // nombre y al final los compartidos conmigo.
+        // Orden: «Mis Dispositivos» (sin grupo) siempre primero, después mis grupos y al
+        // final los compartidos conmigo (arrastrándolos se cambia el orden).
         let mut groups = self.groups.clone();
-        groups.sort_by_key(|g| (!self.group_is_mine(g), g.name.to_lowercase()));
+        self.sort_groups(&mut groups);
         let loose: Vec<_> = self.devices.iter().filter(|d| self.is_ungrouped(d)).cloned().collect();
         let mut sections: Vec<(Option<crate::DeviceGroupDto>, Vec<agentdesk_protocol::DeviceDto>)> = vec![(None, loose)];
         sections.extend(groups.into_iter().map(|g| {
@@ -3992,7 +4018,7 @@ impl Client {
         let direct_match = |it: &crate::device_menu::DirectItem, q: &str| {
             it.title.to_lowercase().contains(q) || it.target.to_lowercase().contains(q)
         };
-        for (g, mut devs) in sections {
+        for (index, (g, mut devs)) in sections.into_iter().enumerate() {
             let key = g.as_ref().map(|g| g.id.to_string()).unwrap_or_else(|| "none".into());
             let gkey = Some(g.as_ref().map(|g| g.id).unwrap_or(crate::device_menu::MY_DEVICES_GROUP));
             let mut dirs: Vec<crate::device_menu::DirectItem> =
@@ -4129,6 +4155,7 @@ impl Client {
                     }));
             }
             if let Some(g) = &g {
+                row = self.group_reorderable(row, g, index, 8., p, cx);
                 let (gid, gname, perm) = (g.id, g.name.clone(), g.my_permission.clone());
                 row = row.on_mouse_down(
                     MouseButton::Right,
@@ -4427,19 +4454,7 @@ impl Client {
         }
 
         // Mide el ancho real del árbol; si cambió, se vuelve a dibujar con las columnas que entren.
-        let wcell = self.dev_tree_w.clone();
-        let probe = canvas(
-            move |b, window, _| {
-                let w = f32::from(b.size.width);
-                if (w - wcell.get()).abs() > 1. {
-                    wcell.set(w);
-                    window.on_next_frame(|w, _| w.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0();
+        let probe = self.width_probe();
 
         let head = |t: &'static str, w: f32| {
             div().w(px(w)).flex_none().text_xs().font_medium().text_color(rgb(p.faint)).child(t)
@@ -4593,6 +4608,8 @@ impl Render for DevDrag {
 /// Botón «+» destacado de las barras de la libreta.
 /// Ancho que tapa el panel de detalle flotante (350 px + 10 de margen) sobre las filas.
 const DRAWER_RESERVE: f32 = 360.;
+/// Desde este ancho la vista de lista muestra también Grupo, Versión y CPU.
+const LIST_FULL_W: f32 = 860.;
 const TREE_ID_W: f32 = 118.;
 const TREE_STATUS_W: f32 = 120.;
 const TREE_TYPE_W: f32 = 118.;
