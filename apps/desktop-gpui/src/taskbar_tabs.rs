@@ -22,9 +22,10 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-    DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HBITMAP, HGDIOBJ, TRANSPARENT,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, ExtTextOutW,
+    GdiFlush, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, ETO_OPTIONS, HBITMAP,
+    HGDIOBJ, TRANSPARENT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -113,6 +114,138 @@ pub fn set_frame(key: u64, w: u32, h: u32, bgra: &[u8]) {
     let Some((tw, th, small)) = downscale(w, h, bgra, THUMB_MAX_W, THUMB_MAX_H) else { return };
     THUMBS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, (tw, th, small));
     send(Cmd::Thumb(key));
+}
+
+/// Un tramo de texto de una terminal: (texto, color de letra, color de fondo, negrita), con
+/// colores `0xRRGGBB`.
+pub type TermRun = (String, u32, u32, bool);
+
+/// Pantalla de una terminal (SSH) de la sesión `key`: se dibuja como se ve en la pestaña
+/// (letra monoespaciada, colores) y se guarda como su imagen, igual que la de un escritorio.
+pub fn set_term_frame(key: u64, rows: &[Vec<TermRun>], bg: u32) {
+    if let Some((w, h, bgra)) = unsafe { render_terminal(rows, bg) } {
+        set_frame(key, w, h, &bgra);
+    }
+}
+
+/// `0xRRGGBB` → COLORREF (`0x00BBGGRR`).
+fn colorref(c: u32) -> windows::Win32::Foundation::COLORREF {
+    windows::Win32::Foundation::COLORREF(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF))
+}
+
+/// Dibuja las filas de una terminal en un mapa de bits BGRA del tamaño real de la pestaña
+/// (Consolas 14 px, 19 px por renglón, margen de 8 px), con GDI en memoria.
+unsafe fn render_terminal(rows: &[Vec<TermRun>], bg: u32) -> Option<(u32, u32, Vec<u8>)> {
+    const FONT_PX: i32 = 14;
+    const LINE_H: i32 = 19;
+    const PAD: i32 = 8;
+    let cols = rows.iter().map(|r| r.iter().map(|t| t.0.chars().count()).sum::<usize>()).max().unwrap_or(0).max(20);
+    let nrows = rows.len().max(5);
+
+    let dc = CreateCompatibleDC(None);
+    if dc.is_invalid() {
+        return None;
+    }
+    let mk_font = |weight: i32| {
+        CreateFontW(-FONT_PX, 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5 /* CLEARTYPE_QUALITY */, 0x31 /* FIXED_PITCH | FF_MODERN */, w!("Consolas"))
+    };
+    let font = mk_font(400);
+    let bold = mk_font(700);
+    let old_font = SelectObject(dc, HGDIOBJ(font.0));
+    // Ancho de celda real de la fuente (Consolas a 14 px ≈ 8 px).
+    let mut sz = windows::Win32::Foundation::SIZE::default();
+    let m: Vec<u16> = "M".encode_utf16().collect();
+    let cw = if GetTextExtentPoint32W(dc, &m, &mut sz).as_bool() && sz.cx > 0 { sz.cx } else { 8 };
+
+    let w = (PAD * 2 + cw * cols as i32).clamp(64, 4096) as u32;
+    let h = (PAD + LINE_H * nrows as i32 + PAD).clamp(48, 4096) as u32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let Ok(bmp) = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+        let _ = DeleteObject(HGDIOBJ(bold.0));
+        let _ = DeleteDC(dc);
+        return None;
+    };
+    let mut out = None;
+    if !bits.is_null() {
+        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+        let bgra = |c: u32| [(c & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, ((c >> 16) & 0xFF) as u8, 0xFF];
+        // Fondo general y fondos de cada tramo, pintados directo en los píxeles.
+        let base = bgra(bg);
+        for c in px.chunks_exact_mut(4) {
+            c.copy_from_slice(&base);
+        }
+        for (ri, runs) in rows.iter().enumerate() {
+            let y0 = PAD + ri as i32 * LINE_H;
+            let mut col = 0i32;
+            for (text, _, rbg, _) in runs {
+                let n = text.chars().count() as i32;
+                if *rbg != bg {
+                    let c = bgra(*rbg);
+                    for y in y0.max(0)..(y0 + LINE_H).min(h as i32) {
+                        for x in (PAD + col * cw).max(0)..(PAD + (col + n) * cw).min(w as i32) {
+                            let i = ((y as u32 * w + x as u32) * 4) as usize;
+                            px[i..i + 4].copy_from_slice(&c);
+                        }
+                    }
+                }
+                col += n;
+            }
+        }
+        let old_bmp = SelectObject(dc, HGDIOBJ(bmp.0));
+        SetBkMode(dc, TRANSPARENT);
+        for (ri, runs) in rows.iter().enumerate() {
+            let y = PAD + ri as i32 * LINE_H + (LINE_H - FONT_PX) / 2 - 1;
+            let mut col = 0i32;
+            for (text, fg, _, is_bold) in runs {
+                let n = text.chars().count() as i32;
+                if !text.trim().is_empty() {
+                    SelectObject(dc, HGDIOBJ(if *is_bold { bold.0 } else { font.0 }));
+                    SetTextColor(dc, colorref(*fg));
+                    // Cada carácter en su celda (así un glifo de otra fuente no corre el resto).
+                    let mut s: Vec<u16> = Vec::with_capacity(text.len());
+                    let mut dx: Vec<i32> = Vec::with_capacity(text.len());
+                    for ch in text.chars() {
+                        let mut buf = [0u16; 2];
+                        let u = ch.encode_utf16(&mut buf);
+                        for (k, unit) in u.iter().enumerate() {
+                            s.push(*unit);
+                            dx.push(if k == 0 && u.len() == 1 { cw } else if k == 0 { 0 } else { cw });
+                        }
+                    }
+                    let _ = ExtTextOutW(dc, PAD + col * cw, y, ETO_OPTIONS(0), None, PCWSTR(s.as_ptr()), s.len() as u32, Some(dx.as_ptr()));
+                }
+                col += n;
+            }
+        }
+        let _ = GdiFlush();
+        SelectObject(dc, old_bmp);
+        // GDI deja el alfa en 0 donde dibuja: todo opaco.
+        let mut v = px.to_vec();
+        for c in v.chunks_exact_mut(4) {
+            c[3] = 255;
+        }
+        out = Some((w, h, v));
+    }
+    SelectObject(dc, old_font);
+    let _ = DeleteObject(HGDIOBJ(font.0));
+    let _ = DeleteObject(HGDIOBJ(bold.0));
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    let _ = DeleteDC(dc);
+    out
 }
 
 /// Olvida la imagen de sesiones que ya no existen.
@@ -389,7 +522,7 @@ unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 }
 
 /// Mapa de bits para la miniatura: la imagen de la sesión ajustada a lo que pide la barra,
-/// o (terminal SSH / todavía sin imagen) un cartel oscuro con el nombre del equipo.
+/// o (todavía sin imagen) un cartel oscuro con el nombre del equipo.
 unsafe fn thumbnail_bitmap(key: u64, label: &str, max_w: u32, max_h: u32) -> Option<HBITMAP> {
     if max_w == 0 || max_h == 0 {
         return None;

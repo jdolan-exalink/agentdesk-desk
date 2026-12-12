@@ -622,6 +622,39 @@ impl SshTerm {
     pub fn palette(&self) -> Palette {
         if self.launch.dark { DARK } else { LIGHT }
     }
+    /// Lo que se ve en la terminal, para la miniatura de la barra de tareas (Windows): un
+    /// número que cambia cuando cambia el contenido, el color de fondo y cada fila como
+    /// tramos (texto, letra, fondo, negrita). `None` si todavía no hay terminal.
+    pub fn thumb_rows(&self) -> Option<(u64, u32, Vec<Vec<(String, u32, u32, bool)>>)> {
+        use std::hash::{Hash, Hasher};
+        if self.phase != Phase::Live {
+            return None;
+        }
+        let content = self.term.renderable_content();
+        let off = content.display_offset as i32;
+        let mut rows: Vec<Vec<(String, u32, u32, bool)>> = vec![Vec::new(); self.rows];
+        for cell in content.display_iter {
+            let row = cell.point.line.0 + off;
+            if row < 0 || row as usize >= self.rows || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let mut fg = color(cell.fg, true);
+            let mut bg = color(cell.bg, false);
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            let ch = if cell.flags.contains(Flags::HIDDEN) || cell.c == '\0' { ' ' } else { cell.c };
+            let bold = cell.flags.contains(Flags::BOLD);
+            let runs = &mut rows[row as usize];
+            match runs.last_mut() {
+                Some(r) if r.1 == fg && r.2 == bg && r.3 == bold => r.0.push(ch),
+                _ => runs.push((ch.to_string(), fg, bg, bold)),
+            }
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        rows.hash(&mut hasher);
+        Some((hasher.finish(), BG, rows))
+    }
     /// Cierra la pestaña. `end_remote` también termina la sesión persistente del servidor
     /// (cerrar a propósito); sin eso queda viva para volver (p. ej. al reiniciar el cliente).
     pub fn finish_with(&mut self, end_remote: bool) {

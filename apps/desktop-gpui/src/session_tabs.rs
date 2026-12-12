@@ -388,12 +388,31 @@ impl SessionTabs {
             if crate::taskbar_tabs::is_registered(hwnd) && self.last_thumb.elapsed() >= Duration::from_secs(2) {
                 self.last_thumb = std::time::Instant::now();
                 for t in &self.tabs {
-                    if let Tab::Remote(r) = t {
-                        let key = t.key();
-                        if let Some((seq, w, h, bgra)) = r.read(cx).last_frame() {
-                            if self.thumb_seq.get(&key) != Some(&seq) {
-                                self.thumb_seq.insert(key, seq);
-                                crate::taskbar_tabs::set_frame(key, w, h, bgra);
+                    let key = t.key();
+                    match t {
+                        Tab::Remote(r) => {
+                            if let Some((seq, w, h, bgra)) = r.read(cx).last_frame() {
+                                if self.thumb_seq.get(&key) != Some(&seq) {
+                                    self.thumb_seq.insert(key, seq);
+                                    crate::taskbar_tabs::set_frame(key, w, h, bgra);
+                                }
+                            }
+                        }
+                        // Consola SSH: se dibuja el texto de la terminal tal como se ve.
+                        Tab::Ssh(s) => {
+                            if let Some((seq, bg, rows)) = s.read(cx).thumb_rows() {
+                                if self.thumb_seq.get(&key) != Some(&seq) {
+                                    self.thumb_seq.insert(key, seq);
+                                    crate::taskbar_tabs::set_term_frame(key, &rows, bg);
+                                }
+                            }
+                        }
+                        Tab::Rdp(r) => {
+                            if let Some((seq, w, h, bgra)) = r.read(cx).last_frame() {
+                                if self.thumb_seq.get(&key) != Some(&seq) {
+                                    self.thumb_seq.insert(key, seq);
+                                    crate::taskbar_tabs::set_frame(key, w, h, bgra);
+                                }
                             }
                         }
                     }
