@@ -13,3 +13,20 @@ Estas copias son las de crates.io sin cambios, salvo:
 
 Se pueden borrar (y sacar del `[patch.crates-io]` del Cargo.toml raíz) cuando IronRDP publique
 versiones que acepten rsa 0.10 estable.
+
+# Parche de ironrdp-connector 0.12.0 (licencias RDS)
+
+Copia de crates.io con un solo cambio en `src/connection.rs` (marcado «AgentDesk»): al
+principio de `ClientConnector::step`, un PDU que llega por el canal MCS de mensajes durante
+el licenciamiento, el multitransporte (si no es un pedido de multitransporte), el
+intercambio de capacidades o la finalización se contesta si es un Auto-Detect Request y si
+no se ignora; la fase sigue esperando su PDU en el canal de E/S.
+
+Sin esto, los Windows Server con licencias de Escritorio remoto (RDS) cortan la conexión
+con `decode during SERVER_NEW_LICENSE/LicenseExchangeState::UpgradeLicense … LicenseHeader
+… securityHeaderFlags: invalid security header flags`: mandan Auto-Detect Requests
+(`SEC_AUTODETECT_REQ`) en medio del licenciamiento y IronRDP los leía como PDU de licencia.
+
+Es el arreglo de IronRDP master (issue 1629, PR 2128, `step_message_channel_pdu`), todavía
+sin publicar en crates.io. Se puede borrar (y sacar del `[patch.crates-io]`) cuando salga
+una versión de `ironrdp-connector` que lo traiga.

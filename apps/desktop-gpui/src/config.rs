@@ -224,6 +224,13 @@ impl DirectRdp {
     }
 }
 
+/// ¿Se conserva este secreto al limpiar las contraseñas de equipos que ya no están en la
+/// lista del servidor? Las claves que son el id de un equipo se conservan si el equipo
+/// sigue en la lista; las demás (conexiones directas `rdp:<id>` / `ssh:<id>`) siempre.
+pub fn keep_saved_secret(key: &str, alive_devices: &std::collections::HashSet<String>) -> bool {
+    key.parse::<uuid::Uuid>().is_err() || alive_devices.contains(key)
+}
+
 fn default_groups_col_w() -> f32 {
     crate::group_order::COL_W
 }
@@ -649,6 +656,17 @@ pub fn install_host_service_elevated(_server_url: &str, _enroll_token: &str) -> 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn device_list_cleanup_keeps_direct_connection_secrets() {
+        let alive_id = uuid::Uuid::new_v4().to_string();
+        let gone_id = uuid::Uuid::new_v4().to_string();
+        let alive: std::collections::HashSet<String> = [alive_id.clone()].into_iter().collect();
+        assert!(super::keep_saved_secret(&alive_id, &alive));
+        assert!(!super::keep_saved_secret(&gone_id, &alive));
+        assert!(super::keep_saved_secret(&format!("rdp:{gone_id}"), &alive));
+        assert!(super::keep_saved_secret(&format!("ssh:{gone_id}"), &alive));
+    }
+
+    #[test]
     fn device_password_roundtrip_is_encrypted() {
         let mut c = super::DesktopConfig::default();
         let id = uuid::Uuid::new_v4();
@@ -736,7 +754,8 @@ impl DesktopConfig {
     pub fn set_secret(&mut self, key: &str, pw: Option<&str>) {
         use base64::Engine as _;
         let key = key.to_string();
-        match pw.map(str::trim).filter(|s| !s.is_empty()) {
+        // Se guarda tal cual: en Windows una contraseña puede empezar o terminar con espacios.
+        match pw.filter(|s| !s.trim().is_empty()) {
             Some(pw) => {
                 if let Some(enc) = agentdesk_identity::protect_local_secret(pw.as_bytes()) {
                     self.device_passwords.insert(key, base64::engine::general_purpose::STANDARD.encode(enc));

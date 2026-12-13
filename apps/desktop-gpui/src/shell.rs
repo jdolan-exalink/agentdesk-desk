@@ -3324,10 +3324,12 @@ impl Client {
             }
         }
         // Contraseñas guardadas de equipos que ya no existen (borrados o vencidos): se olvidan.
+        // Solo las de equipos (clave = id del equipo): las de las conexiones directas
+        // («rdp:<id>», «ssh:<id>») no son de la lista del servidor y se borran con su ficha.
         if !self.devices.is_empty() {
             let alive: std::collections::HashSet<String> = self.devices.iter().map(|d| d.id.to_string()).collect();
             let before = self.cfg.device_passwords.len();
-            self.cfg.device_passwords.retain(|k, _| alive.contains(k));
+            self.cfg.device_passwords.retain(|k, _| crate::config::keep_saved_secret(k, &alive));
             if self.cfg.device_passwords.len() != before {
                 let _ = self.cfg.save(&self.config_path);
             }

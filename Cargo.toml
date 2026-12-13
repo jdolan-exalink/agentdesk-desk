@@ -27,6 +27,8 @@ tray-icon = { path = "vendor/tray-icon" }
 sspi = { path = "vendor/sspi" }
 picky = { path = "vendor/picky" }
 winscard = { path = "vendor/winscard" }
+# Licencias RDS: Auto-Detect Requests en medio del licenciamiento (ver vendor/IRONRDP-PATCHES.md).
+ironrdp-connector = { path = "vendor/ironrdp-connector" }
 
 [workspace.dependencies]
 anyhow = "1.0"
