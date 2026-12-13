@@ -125,10 +125,34 @@ pub enum TransportError {
     Closed,
 }
 
+/// Bytes cifrados que pasaron por un túnel (relay + P2P), para mostrar el consumo de la sesión.
+#[derive(Debug, Default)]
+pub struct TrafficCounters {
+    rx: std::sync::atomic::AtomicU64,
+    tx: std::sync::atomic::AtomicU64,
+}
+
+impl TrafficCounters {
+    pub fn add_rx(&self, n: usize) {
+        self.rx.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn add_tx(&self, n: usize) {
+        self.tx.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// (recibidos, enviados) en bytes.
+    pub fn totals(&self) -> (u64, u64) {
+        (
+            self.rx.load(std::sync::atomic::Ordering::Relaxed),
+            self.tx.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
 pub struct RelayTunnel<S> {
     ws: WebSocketStream<S>,
     noise: NoiseChannel,
     peer_identity: Option<String>,
+    traffic: Option<std::sync::Arc<TrafficCounters>>,
 }
 
 impl RelayTunnel<MaybeTlsStream<tokio::net::TcpStream>> {
@@ -179,7 +203,7 @@ where
             (hs.into_transport()?, peer)
         };
 
-        Ok(Self { ws, noise, peer_identity })
+        Ok(Self { ws, noise, peer_identity, traffic: None })
     }
 
     /// Clave pública Ed25519 (hex) que el otro extremo probó tener en el handshake, o `None`
@@ -188,15 +212,26 @@ where
         self.peer_identity.as_deref()
     }
 
+    /// Cuenta en `t` los bytes que entran y salen por este túnel.
+    pub fn set_traffic(&mut self, t: std::sync::Arc<TrafficCounters>) {
+        self.traffic = Some(t);
+    }
+
     pub async fn send_packet(&mut self, pkt: &DataPacket) -> Result<(), TransportError> {
         let raw = pkt.encode()?;
         let cipher = self.noise.encrypt(&raw)?;
+        if let Some(t) = &self.traffic {
+            t.add_tx(cipher.len());
+        }
         self.ws.send(Message::Binary(cipher.into())).await?;
         Ok(())
     }
 
     pub async fn recv_packet(&mut self) -> Result<DataPacket, TransportError> {
         let cipher = recv_ws_binary(&mut self.ws).await?;
+        if let Some(t) = &self.traffic {
+            t.add_rx(cipher.len());
+        }
         let plain = self.noise.decrypt(&cipher)?;
         Ok(DataPacket::decode(&plain)?)
     }

@@ -49,6 +49,7 @@ mod remote_keys;
 mod reports_ui;
 mod rmm_views;
 mod service_proxy;
+mod session_info;
 mod ui;
 mod updater;
 mod viewer;

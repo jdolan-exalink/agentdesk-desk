@@ -216,6 +216,8 @@ pub struct RemoteSession {
     services_status: String,
     services_needs_pw: bool,
     services_busy: bool,
+    /// Formulario «Nuevo servicio» del chip de servicios.
+    add_svc: Option<crate::session_info::AddServiceForm>,
 
     out_tx: tokio_mpsc::UnboundedSender<DataPacket>,
     file_tx: tokio_mpsc::UnboundedSender<(Vec<PathBuf>, FileDropTarget)>,
@@ -239,6 +241,8 @@ pub struct RemoteSession {
     fps_window_start: Instant,
     fps: f32,
     kbps: f32,
+    /// Bytes cifrados recibidos y enviados en la sesión (para el popup de Info).
+    traffic: Arc<agentdesk_transport::TrafficCounters>,
     rtt_ms: u64,
     jpeg_quality: u8,
     max_fps: u8,
@@ -481,6 +485,8 @@ impl RemoteSession {
             launch.label.clone(),
         );
         let connect_started = Instant::now();
+        let traffic = Arc::new(agentdesk_transport::TrafficCounters::default());
+        let traffic_bg = traffic.clone();
         runtime().spawn(async move {
             let stage = |txt: &str| {
                 let secs = connect_started.elapsed().as_secs_f32();
@@ -505,6 +511,7 @@ impl RemoteSession {
                     return;
                 }
             };
+            tunnel.set_traffic(traffic_bg.clone());
             // SEC-01: el host tiene que probar la identidad que el servidor y esta PC conocen.
             {
                 let (sid, server_url, target, label) = &peer_check;
@@ -753,7 +760,8 @@ impl RemoteSession {
                         // A failed P2P attempt drops the sender. Matching `Some(..)` used to leave the
                         // receiver in place, the next loop polled it again and tokio panicked ("called
                         // after complete"), killing the whole session task: frozen image, no input.
-                        let Ok(ch) = p2p_res else { continue };
+                        let Ok(mut ch) = p2p_res else { continue };
+                        ch.set_traffic(traffic_bg.clone());
                         let peer_label = format!("⚡ P2P Directo ({})", ch.peer_addr().ip());
                         udp_ch = Some(ch);
                         tel_transport.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1039,6 +1047,7 @@ impl RemoteSession {
             services_status: String::new(),
             services_needs_pw: false,
             services_busy: false,
+            add_svc: None,
             out_tx,
             file_tx,
             fs_cmd_tx,
@@ -1056,6 +1065,7 @@ impl RemoteSession {
             fps_window_start: Instant::now(),
             fps: 0.0,
             kbps: 0.0,
+            traffic,
             rtt_ms: 0,
             jpeg_quality: 66,
             max_fps: 25,
@@ -1168,6 +1178,139 @@ impl RemoteSession {
         .detach();
     }
 
+    fn toggle_whiteboard(&mut self) {
+        self.whiteboard_active = !self.whiteboard_active;
+        self.send_control(ControlMessage::WhiteboardToggle {
+            active: self.whiteboard_active || !self.wb_strokes.is_empty(),
+        });
+    }
+
+    /// Abre el popup «Nuevo servicio» (el formulario se crea la primera vez).
+    fn open_add_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_svc.is_none() {
+            self.add_svc = Some(crate::session_info::AddServiceForm::new(window, cx));
+        }
+        if let Some(f) = self.add_svc.as_mut() {
+            f.status.clear();
+            f.busy = false;
+        }
+        self.ui.pop = Some("svcadd");
+    }
+
+    fn save_added_service(&mut self, cx: &mut Context<Self>) {
+        let Some((did, host)) = self.resolved_device_id() else { return };
+        let Some(form) = self.add_svc.as_mut() else { return };
+        if form.busy {
+            return;
+        }
+        form.busy = true;
+        form.status.clear();
+        let target = crate::service_proxy::ServicePopupTarget::Device { device_id: did, hostname: host, online: true };
+        let task = crate::session_info::save_new_service(
+            &target,
+            self.client.clone(),
+            self.server_url.clone(),
+            self.auth_token.clone().unwrap_or_default(),
+            self.add_svc.as_ref().unwrap(),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(svc) => {
+                        this.add_svc = None;
+                        this.ui.pop = None;
+                        this.services.push(svc.clone());
+                        this.launch_proxy_service(svc, cx);
+                    }
+                    Err(e) => {
+                        if let Some(f) = this.add_svc.as_mut() {
+                            f.busy = false;
+                            f.status = e;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Popup de Info: todo lo que antes ensuciaba la barra.
+    fn render_info_card(&mut self, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        use crate::session_info::{fmt_bytes, fmt_elapsed, quality, spaced_code, InfoRow, InfoStat};
+        use gpui_kit::assets::IconName;
+        let (rx, tx) = self.traffic.totals();
+        let dev = crate::session_info::device_details(&self.client, self.device_id, cx);
+        let code = dev
+            .as_ref()
+            .map(|d| d.public_code.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| match &self.target {
+                Some(ReconnectTarget::Direct { connection_id, .. }) => Some(connection_id.clone()),
+                _ => None,
+            })
+            .map(|c| spaced_code(&c))
+            .unwrap_or_default();
+        let lan = dev.as_ref().map(|d| d.lan_ips.join(", ")).unwrap_or_default();
+        let (q_col, q_name) = quality(self.rtt_ms, p);
+        let route = if self.transport_p2p { "P2P directo" } else { "Relay" };
+        let transport = self.transport_label.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string();
+        let monitor = if self.monitors.len() > 1 {
+            format!("{}×{} · monitor {} de {}", self.frame_dims.0, self.frame_dims.1, self.active_monitor + 1, self.monitors.len())
+        } else {
+            format!("{}×{}", self.frame_dims.0, self.frame_dims.1)
+        };
+        let equipo = match &dev {
+            Some(d) if !d.agent_version.is_empty() => format!("{} · agente {}", d.os, d.agent_version),
+            Some(d) => d.os.clone(),
+            None => self.os_name.clone(),
+        };
+        let rows = vec![
+            InfoRow::copy(IconName::Hash, "ID", code),
+            InfoRow::copy(IconName::Network, "IP LAN", lan),
+            InfoRow::new(IconName::ArrowUpDown, "Tráfico", format!("↓ {} · ↑ {}", fmt_bytes(rx), fmt_bytes(tx))),
+            InfoRow::new(
+                IconName::Zap,
+                "Ahora",
+                format!("{:.0} KB/s · {:.0} fps · {}", self.kbps, self.fps, self.active_codec_label),
+            ),
+            InfoRow::new(
+                IconName::ShieldCheck,
+                "Ruta",
+                if transport.is_empty() || transport.contains(route) {
+                    format!("{route} · cifrado E2EE")
+                } else {
+                    format!("{route} · {transport} · cifrado E2EE")
+                },
+            ),
+            InfoRow::new(IconName::Monitor, "Pantalla", monitor),
+            InfoRow::new(IconName::Cpu, "Equipo", equipo),
+        ];
+        let stats = vec![
+            InfoStat { value: fmt_elapsed(self.opened_at.elapsed()), label: "Conectado", color: None },
+            InfoStat { value: fmt_bytes(rx + tx), label: "Consumido", color: None },
+            InfoStat {
+                value: if self.rtt_ms == 0 { "—".into() } else { format!("{} ms", self.rtt_ms) },
+                label: "Latencia",
+                color: Some(q_col),
+            },
+        ];
+        crate::session_info::info_card(
+            self.label.clone(),
+            Some((q_col, q_name)),
+            stats,
+            rows,
+            p,
+            Box::new(cx.listener(|this, _, _, cx| {
+                this.ui.pop = None;
+                cx.notify();
+            })),
+        )
+    }
+
     fn launch_proxy_service(&mut self, svc: crate::service_proxy::ServiceItem, cx: &mut Context<Self>) {
         let Some((did, host)) = self.resolved_device_id() else { return };
         let Some(client_weak) = self.client.clone() else { return };
@@ -1194,6 +1337,8 @@ impl RemoteSession {
                     Err((need_pw, msg)) => {
                         this.services_needs_pw = need_pw;
                         this.services_status = msg;
+                        // Abierto desde el chip: mostrar el error donde se puede resolver.
+                        this.ui.pop = Some("svc");
                     }
                 }
                 cx.notify();
@@ -3374,6 +3519,33 @@ impl RemoteSession {
         use gpui_kit::assets::IconName;
         use gpui_kit::component::Icon;
         let pop = self.ui.pop?;
+        let wrap = |card: Stateful<Div>| {
+            div()
+                .absolute()
+                .top(px(52.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+        };
+        if pop == "info" {
+            let card = self.render_info_card(p, cx);
+            return Some(wrap(card));
+        }
+        if pop == "svcadd" {
+            let form = self.add_svc.as_ref()?;
+            let body = crate::session_info::add_service_card(
+                form,
+                p,
+                Box::new(cx.listener(|this, _, _, cx| this.save_added_service(cx))),
+                Box::new(cx.listener(|this, _, _, cx| {
+                    this.ui.pop = None;
+                    cx.notify();
+                })),
+            );
+            return Some(wrap(floating(p).id("tb-pop").occlude().w(px(400.)).p(px(14.)).child(body)));
+        }
         let is_svc = pop == "svc";
         let mut card = floating(p)
             .id("tb-pop")
@@ -3571,6 +3743,43 @@ impl RemoteSession {
                         ),
                     );
             }
+            "clip" => {
+                card = card
+                    .child(menu_head("Portapapeles", p))
+                    .child(
+                        menu_item("tb-clip-send", IconName::ClipboardCopy, "Enviar mi portapapeles al equipo", None, false, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.pop = None;
+                                if !this.allow_control {
+                                    this.status_line = "Modo solo ver: el portapapeles está deshabilitado".into();
+                                } else if let Some(txt) = read_clipboard_text() {
+                                    this.send_control(ControlMessage::ClipboardText { text: txt });
+                                    this.status_line = "Portapapeles enviado".into();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        menu_item("tb-clip-type", IconName::ClipboardType, "Escribir el texto copiado", Some("teclea".into()), false, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.pop = None;
+                                if this.allow_control {
+                                    this.type_clipboard(cx);
+                                } else {
+                                    this.status_line = "Activá el modo control para escribir".into();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .text_xs()
+                            .text_color(rgb(p.faint))
+                            .child("Ctrl+C / Ctrl+V entre las dos PCs funciona solo; los archivos copiados también."),
+                    );
+            }
             "svc" => {
                 let resolved = self.resolved_device_id();
                 let client_opt = self.client.clone();
@@ -3586,14 +3795,14 @@ impl RemoteSession {
                     .flex_col()
                     .gap(px(5.));
                 if self.services_loading && self.services.is_empty() {
-                    rows = rows.child(div().text_xs().text_color(rgb(p.muted)).py(px(6.)).child("Cargando proxys…"));
+                    rows = rows.child(div().text_xs().text_color(rgb(p.muted)).py(px(6.)).child("Cargando servicios…"));
                 } else if self.services.is_empty() {
                     rows = rows.child(
                         div()
                             .text_xs()
                             .text_color(rgb(p.muted))
                             .py(px(6.))
-                            .child("Sin proxys configurados para este equipo."),
+                            .child("Este equipo todavía no tiene servicios."),
                     );
                 } else {
                     for (idx, svc) in self.services.clone().into_iter().enumerate() {
@@ -3687,7 +3896,7 @@ impl RemoteSession {
                             .items_center()
                             .gap(px(6.))
                             .child(Icon::new(IconName::Globe).size(px(14.)).text_color(rgb(p.accent)))
-                            .child(div().flex_1().text_xs().font_semibold().child("Proxys configurados"))
+                            .child(div().flex_1().text_xs().font_semibold().child("Servicios de este equipo"))
                             .child(
                                 icon_btn_sm("tb-svc-ref", IconName::RefreshCw, "Actualizar lista", false, p).on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -3735,6 +3944,14 @@ impl RemoteSession {
                         }
                     })
                     .child(div().h(px(1.)).bg(rgb(p.border)))
+                    .child(
+                        ghost_btn("tb-svc-add", Some(IconName::Plus), "Agregar servicio", p).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.open_add_service(window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .when_some(resolved.zip(client_opt), |d, ((did, host), w)| {
                         let target = crate::service_proxy::ServicePopupTarget::Device {
                             device_id: did,
@@ -3761,7 +3978,38 @@ impl RemoteSession {
             }
             _ => {
                 let ctl = self.allow_control;
+                let (rec_icon, rec_txt, rec_on) = match &self.rec {
+                    RecState::Off => (IconName::Video, "Grabar la sesión".to_string(), false),
+                    RecState::Asking(_) => (IconName::LoaderCircle, "Esperando permiso para grabar…".to_string(), true),
+                    RecState::On(since, _) => {
+                        let s = since.elapsed().as_secs();
+                        (IconName::CircleStop, format!("Detener la grabación ({}:{:02})", s / 60, s % 60), true)
+                    }
+                };
                 card = card
+                    .child(
+                        menu_item("tb-wb", IconName::PenTool, "Pizarra", None, self.whiteboard_active, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.ui.pop = None;
+                                this.toggle_whiteboard();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(menu_item("tb-rec", rec_icon, rec_txt, None, rec_on, p).on_click(cx.listener(|this, _, _, cx| {
+                        this.ui.pop = None;
+                        this.toggle_recording();
+                        this.ui.last_activity = Instant::now();
+                        cx.notify();
+                    })))
+                    .child(
+                        menu_item("tb-res", IconName::Cpu, "Recursos del equipo", None, self.side_panel == SidePanel::Resources, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_side(SidePanel::Resources);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().h(px(1.)).my(px(4.)).bg(rgb(p.border)))
                     .child(
                         menu_item("tb-lock", IconName::Lock, "Bloquear equipo remoto", None, false, p)
                             .when(!ctl, |d| d.opacity(0.5))
@@ -3840,20 +4088,11 @@ impl RemoteSession {
                     );
             }
         }
-        Some(
-            div()
-                .absolute()
-                .top(px(52.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
-        )
+        Some(wrap(card))
     }
 
     fn render_floating_toolbar(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
-        use crate::ui::{icon_btn, tip, vsep, MONO};
+        use crate::ui::{icon_btn, tip, vsep};
         use gpui_kit::assets::IconName;
         use gpui_kit::component::Icon;
 
@@ -3902,23 +4141,11 @@ impl RemoteSession {
 
         let pop = self.ui.pop;
         let side = self.side_panel;
-        let (q_col, q_name) = if self.rtt_ms == 0 {
-            (p.accent, "Midiendo latencia")
-        } else if self.rtt_ms < 45 {
-            (p.success, "Excelente")
-        } else if self.rtt_ms < 110 {
-            (p.success, "Buena")
-        } else if self.rtt_ms < 200 {
-            (p.warning, "Regular")
-        } else {
-            (p.danger, "Lenta")
-        };
+        let (q_col, q_name) = crate::session_info::quality(self.rtt_ms, p);
         let route = if self.transport_p2p { "P2P" } else { "Relay" };
         let stat_tip = format!(
-            "{q_name} · túnel E2EE · {} · {} · {:.0} KB/s",
-            self.transport_label.trim_start_matches(|c: char| !c.is_alphanumeric()),
-            self.active_codec_label,
-            self.kbps
+            "{q_name} · {route} · {} ms · {:.0} fps · tocá Info para ver el detalle",
+            self.rtt_ms, self.fps
         );
         let pop_btn = |id: &'static str, icon: IconName, label: &'static str, key: &'static str| {
             icon_btn(id, icon, label, pop == Some(key), p)
@@ -3926,57 +4153,22 @@ impl RemoteSession {
         let side_btn = |id: &'static str, icon: IconName, label: &'static str, panel: SidePanel| {
             icon_btn(id, icon, label, side == panel, p)
         };
+        let recording = !matches!(self.rec, RecState::Off);
 
-        let bar = div()
-            .id("session-toolbar")
-            .occlude()
-            .flex()
-            .items_center()
-            .gap_1()
-            .p(px(5.))
-            .rounded_b(px(14.))
-            .border_1()
-            .border_t_0()
-            .border_color(rgb(p.border))
-            .bg(rgba((p.panel << 8) | 0xEB))
-            .shadow_lg()
-            .text_color(rgb(p.text))
-            .aria_label("Herramientas de sesión")
+        let bar = crate::session_info::bar_shell("session-toolbar", p)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .text_sm()
-                    .font_semibold()
-                    .child(Icon::new(IconName::Monitor).size(px(17.)).text_color(rgb(p.muted)))
-                    .child(div().max_w(px(180.)).truncate().child(self.label.clone())),
-            )
-            .child(
-                div()
-                    .id("tb-status")
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .h(px(34.))
-                    .pl_2()
-                    .pr(px(10.))
-                    .rounded(px(9.))
-                    .text_xs()
-                    .font_medium()
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(q_col)))
-                    .child(Icon::new(IconName::Lock).size(px(14.)).text_color(rgb(p.success)))
-                    .child(div().font_family(MONO).text_color(rgb(p.muted)).child(format!(
-                        "{route} · {} ms · {:.0} fps",
-                        self.rtt_ms, self.fps
-                    )))
-                    .tooltip(tip(stat_tip)),
-            )
+            .child(crate::session_info::ident(
+                crate::os_icons::os_logo(&self.os_name).size(px(16.)).text_color(rgb(p.muted)).into_any_element(),
+                self.label.clone(),
+                q_col,
+                stat_tip,
+                recording,
+                p,
+            ))
             .child(vsep(p))
+            // Pantalla y teclado
             .child(
-                pop_btn("tb-mon", IconName::Monitor, "Monitor, calidad y códec", "mon").on_click(cx.listener(
+                pop_btn("tb-mon", IconName::Monitor, "Pantalla: monitor, calidad y códec", "mon").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.ui.pop = if this.ui.pop == Some("mon") { None } else { Some("mon") };
                         cx.notify();
@@ -3992,37 +4184,32 @@ impl RemoteSession {
                     },
                 )),
             )
-            .child(vsep(p))
             .child(
-                pop_btn("tb-kbd", IconName::Keyboard, "Atajos y modo de control", "kbd").on_click(cx.listener(
-                    |this, _, _, cx| {
+                pop_btn("tb-kbd", IconName::Keyboard, "Teclado: atajos, Ctrl+Alt+Supr y modo de control", "kbd").on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.ui.pop = if this.ui.pop == Some("kbd") { None } else { Some("kbd") };
                         cx.notify();
-                    },
-                )),
-            )
-            .child(
-                icon_btn("tb-clip", IconName::Clipboard, "Enviar portapapeles", false, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ui.pop = None;
-                        if !this.allow_control {
-                            this.status_line = "Modo solo ver: el portapapeles está deshabilitado".into();
-                        } else if let Some(txt) = read_clipboard_text() {
-                            this.send_control(ControlMessage::ClipboardText { text: txt });
-                            this.status_line = "Portapapeles enviado".into();
-                        }
-                        cx.notify();
-                    },
-                )),
+                    }),
+                ),
             )
             .child(vsep(p))
+            // Datos: archivos, portapapeles, chat, audio y micrófono
             .child(
-                side_btn("tb-files", IconName::FolderUp, "Explorador de archivos", SidePanel::Files).on_click(cx.listener(
+                side_btn("tb-files", IconName::FolderUp, "Archivos", SidePanel::Files).on_click(cx.listener(
                     |this, _, _, cx| {
+                        this.ui.pop = None;
                         this.open_file_browser(cx);
                         cx.notify();
                     },
                 )),
+            )
+            .child(
+                pop_btn("tb-clip", IconName::Clipboard, "Portapapeles: enviar o escribir el texto copiado", "clip").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.ui.pop = if this.ui.pop == Some("clip") { None } else { Some("clip") };
+                        cx.notify();
+                    }),
+                ),
             )
             .child(
                 side_btn("tb-chat", IconName::MessageSquare, "Chat", SidePanel::Chat)
@@ -4051,18 +4238,6 @@ impl RemoteSession {
                         this.toggle_side(SidePanel::Chat);
                         cx.notify();
                     })),
-            )
-            .child(
-                icon_btn("tb-wb", IconName::PenTool, "Pizarra", self.whiteboard_active, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ui.pop = None;
-                        this.whiteboard_active = !this.whiteboard_active;
-                        this.send_control(ControlMessage::WhiteboardToggle {
-                            active: this.whiteboard_active || !this.wb_strokes.is_empty(),
-                        });
-                        cx.notify();
-                    },
-                )),
             )
             .child(
                 icon_btn(
@@ -4107,92 +4282,52 @@ impl RemoteSession {
                     cx.notify();
                 })),
             )
-            .child({
-                let (icon, tip, active) = match &self.rec {
-                    RecState::Off => (IconName::Video, "Grabar la sesión (el usuario del equipo tiene que aceptar)".to_string(), false),
-                    RecState::Asking(_) => (IconName::LoaderCircle, "Esperando permiso para grabar… (tocá para cancelar)".to_string(), true),
-                    RecState::On(since, _) => {
-                        let s = since.elapsed().as_secs();
-                        (IconName::CircleStop, format!("Detener la grabación ({}:{:02})", s / 60, s % 60), true)
-                    }
-                };
-                icon_btn("tb-rec", icon, tip, active, p).on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.pop = None;
-                    this.toggle_recording();
-                    this.ui.last_activity = Instant::now();
-                    cx.notify();
-                }))
-            })
-            .child(
-                side_btn("tb-res", IconName::Cpu, "Recursos del equipo", SidePanel::Resources).on_click(cx.listener(
+            // Pizarra activa: queda a mano para apagarla (si no, vive en «Más»).
+            .when(self.whiteboard_active, |bar| {
+                bar.child(icon_btn("tb-wb", IconName::PenTool, "Apagar la pizarra", true, p).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.toggle_side(SidePanel::Resources);
+                        this.toggle_whiteboard();
                         cx.notify();
                     },
-                )),
-            )
+                )))
+            })
             .child(vsep(p))
+            // Servicio + IA
             .when_some(
                 self.resolved_device_id()
                     .filter(|_| self.client.is_some() && self.auth_token.as_ref().is_some_and(|t| !t.is_empty())),
                 |bar, (did, _)| {
-                    let active_cnt = crate::service_proxy::active_tunnels_for_key(&format!("dev:{did}")).len();
-                    let svc_cnt = self.services.len();
-                    let tip_txt = if active_cnt > 0 {
-                        format!("Proxys configurados ({active_cnt} activos)")
-                    } else if svc_cnt > 0 {
-                        format!("Proxys configurados ({svc_cnt})")
-                    } else {
-                        "Proxys / servicios configurados".to_string()
-                    };
-                    bar.child(
-                        div()
-                            .relative()
-                            .child(icon_btn("tb-svc", IconName::Globe, tip_txt, pop == Some("svc"), p).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    let opening = this.ui.pop != Some("svc");
-                                    this.ui.pop = if opening { Some("svc") } else { None };
-                                    if opening {
-                                        this.services_status.clear();
-                                        this.load_services(cx);
-                                    }
-                                    cx.notify();
-                                },
-                            )))
-                            .when(active_cnt > 0, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(2.))
-                                        .right(px(2.))
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(p.panel))
-                                        .bg(rgb(p.success)),
-                                )
-                            })
-                            .when(active_cnt == 0 && svc_cnt > 0, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(1.))
-                                        .right(px(1.))
-                                        .min_w(px(14.))
-                                        .h(px(14.))
-                                        .px(px(3.))
-                                        .rounded_full()
-                                        .bg(rgb(p.accent))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(9.))
-                                        .font_semibold()
-                                        .text_color(rgb(0xFFFFFF))
-                                        .child(svc_cnt.min(99).to_string()),
-                                )
-                            }),
-                    )
+                    let active = crate::service_proxy::active_tunnels_for_key(&format!("dev:{did}"));
+                    let chip = crate::session_info::chip_service(&self.services, &active);
+                    let first = chip.as_ref().map(|(s, a)| (s.name.clone(), *a));
+                    let svc_open = matches!(pop, Some("svc") | Some("svcadd"));
+                    let launch = chip.map(|(s, _)| s);
+                    bar.child(crate::session_info::service_chip(
+                        first,
+                        svc_open,
+                        self.services.len(),
+                        p,
+                        Box::new(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = launch.clone() {
+                                this.ui.pop = None;
+                                this.launch_proxy_service(s, cx);
+                            }
+                            cx.notify();
+                        })),
+                        Box::new(cx.listener(|this, _, window, cx| {
+                            let opening = !matches!(this.ui.pop, Some("svc") | Some("svcadd"));
+                            if !opening {
+                                this.ui.pop = None;
+                            } else if this.services.is_empty() && !this.services_loading {
+                                this.open_add_service(window, cx);
+                            } else {
+                                this.ui.pop = Some("svc");
+                                this.services_status.clear();
+                                this.load_services(cx);
+                            }
+                            cx.notify();
+                        })),
+                    ))
                 },
             )
             .child(
@@ -4209,15 +4344,24 @@ impl RemoteSession {
                     this.toggle_copilot(window, cx);
                 })),
             )
+            .child(vsep(p))
+            // Info, Más, barra y cortar
             .child(
-                pop_btn("tb-more", IconName::Ellipsis, "Más: bloquear, reiniciar, imprimir, captura", "more").on_click(
+                pop_btn("tb-info", IconName::Info, "Info de la conexión: IP, ID, tiempo y datos consumidos", "info").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.ui.pop = if this.ui.pop == Some("info") { None } else { Some("info") };
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                pop_btn("tb-more", IconName::Ellipsis, "Más: pizarra, grabar, recursos, bloquear, reiniciar…", "more").on_click(
                     cx.listener(|this, _, _, cx| {
                         this.ui.pop = if this.ui.pop == Some("more") { None } else { Some("more") };
                         cx.notify();
                     }),
                 ),
             )
-            .child(vsep(p))
             .child(
                 icon_btn(
                     "tb-pin",
@@ -4244,24 +4388,11 @@ impl RemoteSession {
                 )),
             )
             .child(
-                div()
-                    .id("end-session")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(40.))
-                    .h(px(34.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .bg(rgb(p.danger))
-                    .text_color(rgb(0xFFFFFF))
-                    .hover(|s| s.opacity(0.9))
-                    .child(Icon::new(IconName::PhoneOff).size(px(18.)))
-                    .aria_label("Terminar sesión")
-                    .tooltip(tip("Terminar sesión"))
-                    .on_click(cx.listener(|this, _, window, _| {
+                crate::session_info::end_btn("end-session", "Terminar sesión", p).on_click(cx.listener(
+                    |this, _, window, _| {
                         this.terminate_and_close(false, window);
-                    })),
+                    },
+                )),
             );
 
         div()

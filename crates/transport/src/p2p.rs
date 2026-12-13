@@ -571,6 +571,7 @@ pub struct P2pUdpChannel {
     reassembler: UdpReassembler,
     last_rx: Instant,
     last_tx: Instant,
+    traffic: Option<Arc<crate::TrafficCounters>>,
 }
 
 impl P2pUdpChannel {
@@ -594,7 +595,13 @@ impl P2pUdpChannel {
             reassembler: UdpReassembler::new(),
             last_rx: now,
             last_tx: now,
+            traffic: None,
         }
+    }
+
+    /// Cuenta en `t` los bytes de los datagramas que entran y salen.
+    pub fn set_traffic(&mut self, t: Arc<crate::TrafficCounters>) {
+        self.traffic = Some(t);
     }
 
     pub fn peer_addr(&self) -> SocketAddr {
@@ -662,6 +669,9 @@ impl P2pUdpChannel {
 
             if self.socket.send_to(&datagram, self.peer).await.is_ok() {
                 self.last_tx = Instant::now();
+                if let Some(t) = &self.traffic {
+                    t.add_tx(datagram.len());
+                }
             }
         }
         Ok(())
@@ -682,6 +692,9 @@ impl P2pUdpChannel {
         }
         if datagram.len() < HEADER_LEN || &datagram[0..4] != MAGIC_DATA {
             return None;
+        }
+        if let Some(t) = &self.traffic {
+            t.add_rx(datagram.len());
         }
 
         let expected_remote_dir = if self.is_host { 0u8 } else { 1u8 };

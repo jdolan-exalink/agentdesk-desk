@@ -89,6 +89,13 @@ pub struct RdpView {
     close_prompt: bool,
     /// Se está cerrando la sesión de Windows; al terminar se cierra la pestaña.
     logging_off: bool,
+    /// Barra flotante: popup abierto, fijada y última vez que se usó (se oculta sola).
+    rdp_pop: Option<&'static str>,
+    bar_pinned: bool,
+    bar_seen: Instant,
+    /// Bytes de la sesión y desde cuándo está conectada (para Info).
+    traffic: Arc<agentdesk_transport::TrafficCounters>,
+    live_since: Option<Instant>,
 }
 
 impl RdpView {
@@ -130,6 +137,11 @@ impl RdpView {
             notice: None,
             close_prompt: false,
             logging_off: false,
+            rdp_pop: None,
+            bar_pinned: false,
+            bar_seen: Instant::now(),
+            traffic: Arc::new(agentdesk_transport::TrafficCounters::default()),
+            live_since: None,
             launch,
         };
         // Al perder el foco se suelta todo en el remoto (que no quede Alt o Ctrl apretado).
@@ -170,6 +182,177 @@ impl RdpView {
             let _ = tx.send(RdpCmd::Close);
         }
         self.closed = true;
+    }
+
+    /// Muestra la barra flotante y la vuelve a ocultar sola a los 2,5 s.
+    fn show_bar(&mut self, cx: &mut Context<Self>) {
+        self.bar_seen = Instant::now();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2600)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Popups de la barra (pantalla, teclado, archivos, portapapeles, Info, Más) y avisos.
+    fn render_bar_pop(&mut self, live: bool, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::session_info::{fmt_bytes, fmt_elapsed, InfoRow, InfoStat};
+        let p = DARK;
+        let wrap = |el: AnyElement| Some(div().absolute().top(px(52.)).left_0().right_0().flex().justify_center().child(el));
+        let Some(pop) = self.rdp_pop else {
+            let msg = self.notice.as_ref().map(|(m, _)| m.clone())?;
+            return wrap(
+                div()
+                    .max_w(px(520.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(rgba(0x13161DEE))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .text_xs()
+                    .text_color(rgb(0xF5C451))
+                    .child(msg)
+                    .into_any_element(),
+            );
+        };
+        let menu = || {
+            floating(p)
+                .occlude()
+                .w(px(300.))
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .text_color(rgb(p.text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let note = |t: String| div().px(px(10.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child(t);
+        let el: AnyElement = match pop {
+            "mon" if live => menu()
+                .id("rdp-pop-mon")
+                .child(menu_head("Pantalla", p))
+                .child(menu_item("rdp-res", IconName::Monitor, format!("{}×{}", self.dims.0, self.dims.1), None, true, p))
+                .child(
+                    menu_item("rdp-fit", IconName::Scaling, "Ajustar a esta ventana", Some("reconecta".into()), false, p).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.rdp_pop = None;
+                            this.connect(window, cx);
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            "kbd" if live => menu()
+                .id("rdp-pop-kbd")
+                .child(menu_head("Atajos", p))
+                .child(
+                    menu_item("rdp-cad", IconName::Activity, "Ctrl+Alt+Supr", Some("Ctrl Alt Fin".into()), false, p).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.rdp_pop = None;
+                            this.send_cad();
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(note("Ctrl+Alt+Fin en esta PC manda Ctrl+Alt+Supr al equipo.".into()))
+                .into_any_element(),
+            "files" if live => menu()
+                .id("rdp-pop-files")
+                .child(menu_item("rdp-send", IconName::Upload, "Enviar archivos al equipo", None, false, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.rdp_pop = None;
+                        this.send_files(cx);
+                    },
+                )))
+                .child(
+                    menu_item("rdp-folder", IconName::FolderOpen, "Abrir la carpeta compartida", None, false, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.rdp_pop = None;
+                            this.open_shared_folder();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(note("En el equipo es la unidad «AgentDesk» de Este equipo (\\\\tsclient\\AgentDesk).".into()))
+                .into_any_element(),
+            "clip" if live => menu()
+                .id("rdp-pop-clip")
+                .child(menu_item("rdp-clip-on", IconName::ClipboardCopy, "Portapapeles compartido", None, true, p))
+                .child(note(clip_hint().into()))
+                .into_any_element(),
+            "more" if live => menu()
+                .id("rdp-pop-more")
+                .child(
+                    menu_item("rdp-logoff", IconName::LogOut, "Cerrar sesión de Windows", None, self.logging_off, p).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.rdp_pop = None;
+                            this.logoff();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    menu_item("rdp-reconnect-fit", IconName::RefreshCw, "Reconectar", None, false, p).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.rdp_pop = None;
+                            this.connect(window, cx);
+                        },
+                    )),
+                )
+                .into_any_element(),
+            "info" => {
+                let (rx, tx) = self.traffic.totals();
+                let addr = crate::rdp_addr::address(&self.launch.host, self.launch.port);
+                let rows = vec![
+                    InfoRow::copy(IconName::Server, "Dirección", addr),
+                    InfoRow::copy(IconName::User, "Usuario", self.creds.as_ref().map(|c| c.0.clone()).unwrap_or_else(|| self.launch.user.clone())),
+                    InfoRow::new(IconName::ArrowUpDown, "Tráfico", format!("↓ {} · ↑ {}", fmt_bytes(rx), fmt_bytes(tx))),
+                    InfoRow::new(IconName::ShieldCheck, "Ruta", "RDP directo · TLS"),
+                    InfoRow::fingerprint(IconName::KeyRound, "Certificado", self.launch.known_fingerprint.clone()),
+                    InfoRow::new(IconName::Monitor, "Pantalla", if live { format!("{}×{}", self.dims.0, self.dims.1) } else { String::new() }),
+                    InfoRow::new(
+                        IconName::Settings2,
+                        "Opciones",
+                        [
+                            self.launch.clipboard.then_some("portapapeles compartido"),
+                            self.launch.shared_folder.is_some().then_some("carpeta compartida"),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    ),
+                ];
+                let stats = vec![
+                    InfoStat {
+                        value: self.live_since.map(|t| fmt_elapsed(t.elapsed())).unwrap_or_else(|| "—".into()),
+                        label: "Conectado",
+                        color: None,
+                    },
+                    InfoStat { value: fmt_bytes(rx + tx), label: "Consumido", color: None },
+                    InfoStat {
+                        value: if live { "En línea".into() } else { "Sin conexión".into() },
+                        label: "Estado",
+                        color: Some(if live { p.success } else { p.warning }),
+                    },
+                ];
+                crate::session_info::info_card(
+                    self.launch.title.clone().into(),
+                    None,
+                    stats,
+                    rows,
+                    p,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.rdp_pop = None;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element()
+            }
+            _ => return None,
+        };
+        wrap(el)
     }
 
     /// Cerrar la pestaña: con la sesión viva primero pregunta si solo desconectar (Windows
@@ -248,6 +431,7 @@ impl RdpView {
             clipboard: self.launch.clipboard,
             shared_folder: self.launch.shared_folder.clone().filter(|d| std::fs::create_dir_all(d).is_ok()),
             share_name: "AgentDesk".into(),
+            traffic: self.traffic.clone(),
         };
         let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
         self.cmd = Some(rdp_engine::spawn(params, etx));
@@ -292,6 +476,8 @@ impl RdpView {
             RdpEvent::Connected { width, height } => {
                 self.dims = (width, height);
                 self.phase = Phase::Live;
+                self.live_since.get_or_insert_with(Instant::now);
+                self.bar_seen = Instant::now();
                 self.want_focus = true;
                 if self.save_on_connect {
                     self.save_on_connect = false;
@@ -635,8 +821,6 @@ impl Render for RdpView {
         if self.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(12)) {
             self.notice = None;
         }
-        let notice = self.notice.as_ref().map(|(m, _)| m.clone());
-        let has_notice = notice.is_some();
         let status: Option<(IconName, String)> = match &self.phase {
             Phase::Connecting => Some((IconName::LoaderCircle, format!("Conectando a {}…", self.launch.title))),
             Phase::Ended(None) => Some((IconName::CircleCheck, "La sesión terminó.".into())),
@@ -644,93 +828,131 @@ impl Render for RdpView {
             _ => None,
         };
 
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(px(40.))
-            .px(px(12.))
-            .bg(rgb(0x0B0E14))
-            .border_b_1()
-            .border_color(rgb(0x1E2430))
-            .text_color(rgb(0xE9ECF2))
-            .child(crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
-            .child(div().text_sm().font_semibold().child(self.launch.title.clone()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x8C95A8))
-                    .font_family(MONO)
-                    .child(crate::rdp_addr::address(&self.launch.host, self.launch.port)),
-            )
-            .when(live, |d| {
-                d.child(div().text_xs().text_color(rgb(0x8C95A8)).child(format!("{}×{}", self.dims.0, self.dims.1)))
-            })
-            .child(div().flex_1())
-            .when_some(notice, |d, msg| {
-                d.child(div().max_w(px(420.)).truncate().text_xs().text_color(rgb(0xF5C451)).child(msg))
-            })
-            .when(live && !has_notice, |d| d.child(div().text_xs().text_color(rgb(0x8C95A8)).child("Ctrl+Alt+Fin = Ctrl+Alt+Supr")))
-            .when(self.launch.clipboard, |d| {
-                d.child(
-                    div()
-                        .id("rdp-clip")
-                        .flex()
-                        .items_center()
-                        .px(px(4.))
-                        .text_color(rgb(0x8C95A8))
-                        .child(Icon::new(IconName::ClipboardCopy).size(px(14.)))
-                        .tooltip(tip(clip_hint())),
-                )
-            })
-            .when(self.launch.shared_folder.is_some(), |d| {
-                d.child(
-                    icon_btn_sm("rdp-send", IconName::Upload, "Enviar archivos al equipo (quedan en \\\\tsclient\\AgentDesk)", false, p)
-                        .on_click(cx.listener(|this, _, _, cx| this.send_files(cx))),
-                )
+        let bp = DARK;
+        let pop = self.rdp_pop;
+        let (dot, state_txt) = match &self.phase {
+            Phase::Live => (bp.success, "Conectado"),
+            Phase::Login | Phase::Connecting => (bp.accent, "Conectando"),
+            Phase::Ended(_) => (bp.danger, "Desconectado"),
+        };
+        let pop_btn = |id: &'static str, icon: IconName, label: &'static str, key: &'static str| {
+            icon_btn(id, icon, label, pop == Some(key), bp)
+        };
+        let toggle = |key: &'static str| {
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.rdp_pop = if this.rdp_pop == Some(key) { None } else { Some(key) };
+                this.bar_seen = Instant::now();
+                cx.notify();
+            }
+        };
+        let mut bar = crate::session_info::bar_shell("rdp-toolbar", bp)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, _| this.bar_seen = Instant::now()))
+            .child(crate::session_info::ident(
+                crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)).into_any_element(),
+                self.launch.title.clone().into(),
+                dot,
+                format!("{state_txt} · RDP directo · tocá Info para ver el detalle"),
+                false,
+                bp,
+            ))
+            .child(vsep(bp));
+        if live {
+            bar = bar
+                .child(pop_btn("rdp-mon", IconName::Monitor, "Pantalla: resolución", "mon").on_click(cx.listener(toggle("mon"))))
                 .child(
-                    icon_btn_sm(
-                        "rdp-folder",
-                        IconName::FolderOpen,
-                        "Carpeta compartida: en el equipo remoto es la unidad «AgentDesk» de Este equipo (\\\\tsclient\\AgentDesk). Lo que copies ahí aparece en esta carpeta.",
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, _| this.open_shared_folder())),
-                )
-            })
-            .when(live, |d| {
-                d.child(
-                    icon_btn_sm("rdp-logoff", IconName::LogOut, "Cerrar sesión de Windows (no deja la sesión abierta en el equipo)", self.logging_off, p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.logoff();
+                    icon_btn("rdp-fs", IconName::Maximize, "Pantalla completa", window.is_fullscreen(), bp)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.rdp_pop = None;
+                            window.toggle_fullscreen();
                             cx.notify();
                         })),
                 )
-                .child(icon_btn_sm("rdp-cad", IconName::Keyboard, "Enviar Ctrl+Alt+Supr", false, p).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.send_cad();
-                        window.focus(&this.focus, cx);
-                    },
-                )))
-            })
+                .child(pop_btn("rdp-kbd", IconName::Keyboard, "Teclado: Ctrl+Alt+Supr", "kbd").on_click(cx.listener(toggle("kbd"))))
+                .child(vsep(bp))
+                .when(self.launch.shared_folder.is_some(), |b| {
+                    b.child(pop_btn("rdp-files", IconName::FolderUp, "Archivos: enviar y carpeta compartida", "files").on_click(cx.listener(toggle("files"))))
+                })
+                .when(self.launch.clipboard, |b| {
+                    b.child(pop_btn("rdp-clip", IconName::Clipboard, "Portapapeles compartido", "clip").on_click(cx.listener(toggle("clip"))))
+                })
+                .child(vsep(bp));
+        }
+        bar = bar
             .child(
-                icon_btn_sm("rdp-fit", IconName::Scaling, "Reconectar con la resolución de esta ventana", false, p).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.connect(window, cx);
-                    }),
-                ),
+                pop_btn("rdp-info", IconName::Info, "Info de la conexión: dirección, tiempo y datos consumidos", "info")
+                    .on_click(cx.listener(toggle("info"))),
             )
+            .when(live, |b| b.child(pop_btn("rdp-more", IconName::Ellipsis, "Más: cerrar sesión de Windows, reconectar", "more").on_click(cx.listener(toggle("more")))))
             .child(
-                icon_btn_sm("rdp-fs", IconName::Expand, "Pantalla completa", window.is_fullscreen(), p)
-                    .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())),
-            );
+                icon_btn(
+                    "rdp-pin",
+                    if self.bar_pinned { IconName::PinOff } else { IconName::Pin },
+                    if self.bar_pinned { "Desfijar la barra" } else { "Fijar la barra" },
+                    self.bar_pinned,
+                    bp,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.bar_pinned = !this.bar_pinned;
+                    this.bar_seen = Instant::now();
+                    cx.notify();
+                })),
+            )
+            .child(crate::session_info::end_btn("rdp-end", "Desconectar", bp).on_click(cx.listener(|this, _, _, cx| {
+                this.rdp_pop = None;
+                if this.request_close() {
+                    cx.notify();
+                } else {
+                    cx.notify();
+                }
+            })));
+
+        let bar_visible = !live
+            || self.bar_pinned
+            || pop.is_some()
+            || self.bar_seen.elapsed() < Duration::from_millis(2500);
+        let toolbar = if bar_visible {
+            div().absolute().top_0().left_0().right_0().flex().justify_center().child(bar)
+        } else {
+            div().absolute().top_0().left_0().right_0().flex().justify_center().child(
+                div()
+                    .id("rdp-toolbar-tab")
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(64.))
+                    .h(px(18.))
+                    .rounded_b(px(9.))
+                    .bg(rgb(bp.accent))
+                    .text_color(rgb(0xFFFFFF))
+                    .shadow_md()
+                    .cursor_pointer()
+                    .hover(|s| s.h(px(22.)))
+                    .tooltip(tip("Mostrar la barra de herramientas"))
+                    .child(Icon::new(IconName::ChevronDown).size(px(14.)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                        this.show_bar(cx);
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_bar(cx))),
+            )
+        };
+        let bar_pop = self.render_bar_pop(live, cx);
 
         if self.phase == Phase::Login {
             let err = self.login_error.clone();
             let body = self.render_login(p, err, cx);
-            return div().flex().flex_col().size_full().bg(rgb(0x090B0E)).child(header).child(body);
+            return div()
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(0x090B0E))
+                .child(div().h(px(48.)).flex_none())
+                .child(body)
+                .child(toolbar)
+                .when_some(bar_pop, |d, b| d.child(b));
         }
 
         let bounds_cell = self.viewport.clone();
@@ -747,7 +969,14 @@ impl Render for RdpView {
             .items_center()
             .justify_center()
             .bg(rgb(0x090B0E))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| this.mouse_move(ev.position, false)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // Mouse pegado al borde de arriba: mostrar la barra.
+                let top = f32::from(this.viewport.get().origin.y);
+                if f32::from(ev.position.y) - top < 6. && this.bar_seen.elapsed() > Duration::from_millis(400) {
+                    this.show_bar(cx);
+                }
+                this.mouse_move(ev.position, false)
+            }))
             .on_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.mouse_button(ev.position, ev.button, true);
@@ -887,12 +1116,14 @@ impl Render for RdpView {
             });
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(0x090B0E))
-            .child(header)
             .child(viewport)
+            .child(toolbar)
+            .when_some(bar_pop, |d, b| d.child(b))
     }
 }
 

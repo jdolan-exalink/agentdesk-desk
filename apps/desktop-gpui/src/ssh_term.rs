@@ -24,7 +24,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -313,6 +313,14 @@ pub struct SshTerm {
     services_status: String,
     services_needs_pw: bool,
     services_busy: bool,
+    /// Popup abierto desde la barra: "clip", "info" o "svcadd".
+    ssh_pop: Option<&'static str>,
+    add_svc: Option<crate::session_info::AddServiceForm>,
+    /// Bytes que llegaron de las consolas y que se mandaron (para Info).
+    rx_bytes: u64,
+    tx_bytes: Cell<u64>,
+    /// Desde cuándo está conectada (no se reinicia con las reconexiones).
+    live_since: Option<Instant>,
     /// Ventana del explorador de archivos (SFTP) de este servidor.
     files_win: Option<WindowHandle<crate::file_browser::FileBrowser>>,
 }
@@ -386,6 +394,11 @@ impl SshTerm {
             services_status: String::new(),
             services_needs_pw: false,
             services_busy: false,
+            ssh_pop: None,
+            add_svc: None,
+            rx_bytes: 0,
+            tx_bytes: Cell::new(0),
+            live_since: None,
             files_win: None,
         };
         s.want_focus = true;
@@ -620,14 +633,14 @@ impl SshTerm {
 
         let mut rows = div().id("ssh-proxies-list").max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(px(5.));
         if self.services_loading && self.services.is_empty() {
-            rows = rows.child(div().text_xs().text_color(rgb(p.muted)).py(px(6.)).child("Cargando proxys…"));
+            rows = rows.child(div().text_xs().text_color(rgb(p.muted)).py(px(6.)).child("Cargando servicios…"));
         } else if self.services.is_empty() {
             rows = rows.child(
                 div()
                     .text_xs()
                     .text_color(rgb(p.muted))
                     .py(px(6.))
-                    .child("Sin proxys configurados para este equipo."),
+                    .child("Este equipo todavía no tiene servicios."),
             );
         } else {
             for (idx, svc) in self.services.clone().into_iter().enumerate() {
@@ -732,7 +745,7 @@ impl SshTerm {
                     .items_center()
                     .gap(px(6.))
                     .child(Icon::new(IconName::Globe).size(px(14.)).text_color(rgb(p.accent)))
-                    .child(div().flex_1().text_xs().font_semibold().child("Proxys configurados"))
+                    .child(div().flex_1().text_xs().font_semibold().child("Servicios de este equipo"))
                     .child(
                         icon_btn_sm("ssh-proxies-ref", IconName::RefreshCw, "Actualizar lista", false, p).on_click(cx.listener(
                             |this, _, _, cx| {
@@ -774,6 +787,14 @@ impl SshTerm {
             })
             .child(div().h(px(1.)).bg(rgb(p.border)))
             .child(
+                ghost_btn("ssh-proxies-add", Some(IconName::Plus), "Agregar servicio", p).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.open_add_service(window, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
                 ghost_btn("ssh-proxies-cfg", Some(IconName::Settings2), "Probar puerto / configurar…", p).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.services_open = false;
@@ -790,13 +811,196 @@ impl SshTerm {
                 ),
             );
 
-        Some(
-            div()
-                .absolute()
-                .top(px(42.))
-                .right(px(12.))
-                .child(card),
-        )
+        Some(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(card))
+    }
+
+    /// Popups de la barra: portapapeles, Info y «Nuevo servicio».
+    fn render_bar_pop(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::session_info::{fmt_bytes, fmt_elapsed, spaced_code, InfoRow, InfoStat};
+        let p = DARK;
+        let pop = self.ssh_pop?;
+        let card: AnyElement = match pop {
+            "clip" => floating(p)
+                .id("ssh-clip-pop")
+                .occlude()
+                .w(px(300.))
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .text_color(rgb(p.text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(menu_item("ssh-copy", IconName::Copy, "Copiar selección", Some("selec.".into()), false, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.ssh_pop = None;
+                        this.copy_selection(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    menu_item("ssh-paste", IconName::ClipboardPaste, "Pegar texto o imagen", Some("Ctrl+Shift+V".into()), false, p)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ssh_pop = None;
+                            this.paste(cx);
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .text_xs()
+                        .text_color(rgb(p.faint))
+                        .child("Seleccionar con el mouse ya copia. Arrastrá archivos o capturas a la consola para subirlos."),
+                )
+                .into_any_element(),
+            "svcadd" => {
+                let form = self.add_svc.as_ref()?;
+                floating(p)
+                    .id("ssh-svc-add")
+                    .occlude()
+                    .w(px(400.))
+                    .p(px(14.))
+                    .text_color(rgb(p.text))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(crate::session_info::add_service_card(
+                        form,
+                        p,
+                        Box::new(cx.listener(|this, _, _, cx| this.save_added_service(cx))),
+                        Box::new(cx.listener(|this, _, _, cx| {
+                            this.ssh_pop = None;
+                            cx.notify();
+                        })),
+                    ))
+                    .into_any_element()
+            }
+            _ => {
+                let direct = self.launch.direct_addr.is_some();
+                let tx = self.tx_bytes.get();
+                let rx = self.rx_bytes;
+                let dev = if direct {
+                    None
+                } else {
+                    crate::session_info::device_details(&self.launch.client, Some(self.launch.device_id), cx)
+                };
+                let addr = if direct {
+                    self.launch.direct_addr.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let lan = dev.as_ref().map(|d| d.lan_ips.join(", ")).unwrap_or_default();
+                let id = if direct { String::new() } else { spaced_code(&self.launch.public_code) };
+                let consoles = format!("{} abierta{}", self.panes.len(), if self.panes.len() == 1 { "" } else { "s" });
+                let rows = vec![
+                    InfoRow::copy(IconName::Hash, "ID", id),
+                    InfoRow::copy(IconName::Network, "IP LAN", lan),
+                    InfoRow::copy(IconName::Server, "Dirección", addr),
+                    InfoRow::copy(IconName::User, "Usuario", self.launch.user.clone()),
+                    InfoRow::new(IconName::ArrowUpDown, "Tráfico", format!("↓ {} · ↑ {}", fmt_bytes(rx), fmt_bytes(tx))),
+                    InfoRow::new(
+                        IconName::ShieldCheck,
+                        "Ruta",
+                        if direct { "SSH directo".to_string() } else { "SSH por AgentDesk · cifrado E2EE".to_string() },
+                    ),
+                    InfoRow::fingerprint(IconName::KeyRound, "Huella", self.launch.known_fingerprint.clone()),
+                    InfoRow::new(IconName::SquareTerminal, "Consolas", consoles),
+                    InfoRow::new(
+                        IconName::Cpu,
+                        "Equipo",
+                        dev.as_ref()
+                            .map(|d| if d.agent_version.is_empty() { d.os.clone() } else { format!("{} · agente {}", d.os, d.agent_version) })
+                            .unwrap_or_default(),
+                    ),
+                ];
+                let stats = vec![
+                    InfoStat {
+                        value: self.live_since.map(|t| fmt_elapsed(t.elapsed())).unwrap_or_else(|| "—".into()),
+                        label: "Conectado",
+                        color: None,
+                    },
+                    InfoStat { value: fmt_bytes(rx + tx), label: "Consumido", color: None },
+                    InfoStat {
+                        value: match &self.phase {
+                            Phase::Live => "En línea".into(),
+                            Phase::Ended(_) => "Cortada".into(),
+                            _ => "Conectando".into(),
+                        },
+                        label: "Estado",
+                        color: Some(if self.phase == Phase::Live { p.success } else { p.warning }),
+                    },
+                ];
+                let title: SharedString = if self.launch.user.is_empty() {
+                    self.launch.hostname.clone().into()
+                } else {
+                    format!("{}@{}", self.launch.user, self.launch.hostname).into()
+                };
+                crate::session_info::info_card(
+                    title,
+                    None,
+                    stats,
+                    rows,
+                    p,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.ssh_pop = None;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element()
+            }
+        };
+        Some(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(card))
+    }
+
+    fn open_add_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_svc.is_none() {
+            self.add_svc = Some(crate::session_info::AddServiceForm::new(window, cx));
+        }
+        if let Some(f) = self.add_svc.as_mut() {
+            f.status.clear();
+            f.busy = false;
+        }
+        self.services_open = false;
+        self.ssh_pop = Some("svcadd");
+    }
+
+    fn save_added_service(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.add_svc.as_mut() else { return };
+        if form.busy {
+            return;
+        }
+        form.busy = true;
+        form.status.clear();
+        let target = self.service_popup_target();
+        let task = crate::session_info::save_new_service(
+            &target,
+            self.launch.client.clone(),
+            self.launch.server_url.clone(),
+            self.launch.auth_token.clone(),
+            self.add_svc.as_ref().unwrap(),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(svc) => {
+                        this.add_svc = None;
+                        this.ssh_pop = None;
+                        this.services.push(svc.clone());
+                        this.launch_proxy_service(svc, cx);
+                    }
+                    Err(e) => {
+                        if let Some(f) = this.add_svc.as_mut() {
+                            f.busy = false;
+                            f.status = e;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn label(&self) -> String {
@@ -964,13 +1168,17 @@ impl SshTerm {
                                 this.reconnecting = None;
                                 this.was_live = true;
                                 this.phase = Phase::Live;
+                                this.live_since.get_or_insert_with(Instant::now);
                                 this.want_focus = true;
                                 this.status.clear();
                                 if std::mem::take(&mut this.launch.open_files) {
                                     this.open_files(cx);
                                 }
                             }
-                            Ev::Data(id, d) => this.on_output(id, &d, cx),
+                            Ev::Data(id, d) => {
+                                this.rx_bytes += d.len() as u64;
+                                this.on_output(id, &d, cx)
+                            }
                             Ev::PaneEnded(id, why) => this.on_pane_ended(id, why),
                             Ev::AuthFailed(e) => {
                                 this.reconnecting = None;
@@ -1087,6 +1295,7 @@ impl SshTerm {
 
     fn send_to(&self, pane: u32, bytes: Vec<u8>) {
         if let Some(tx) = &self.live_tx {
+            self.tx_bytes.set(self.tx_bytes.get() + bytes.len() as u64);
             let _ = tx.send(Cmd::Data(pane, bytes));
         }
     }
@@ -2226,125 +2435,60 @@ impl Render for SshTerm {
         }
         self.fit();
 
-        let active_proxy_count = crate::service_proxy::active_tunnels_for_key(&self.service_target_key()).len();
-        let svc_total = self.services.len();
         let has_client = self.launch.client.is_some();
+        let live_now = self.phase == Phase::Live;
+        let bp = DARK;
+        let pop = self.ssh_pop;
+        let direct = self.launch.direct_addr.is_some();
+        let (dot, state_txt) = match &self.phase {
+            Phase::Live => (bp.success, "Conectado"),
+            Phase::Login | Phase::Connecting => (bp.accent, "Conectando"),
+            Phase::Ended(_) => (bp.danger, "Desconectado"),
+        };
+        let route = if direct { "SSH directo" } else { "SSH por AgentDesk (cifrado de punta a punta)" };
+        let ident_name: SharedString = if self.launch.user.is_empty() {
+            self.launch.hostname.clone().into()
+        } else {
+            format!("{}@{}", self.launch.user, self.launch.hostname).into()
+        };
 
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(px(40.))
-            .px(px(12.))
-            .bg(rgb(0x0B0E14))
-            .border_b_1()
-            .border_color(rgb(0x1E2430))
-            .text_color(rgb(0xE9ECF2))
-            .child(Icon::new(IconName::SquareTerminal).size(px(16.)).text_color(rgb(p.accent)))
-            .child(div().text_sm().font_semibold().child(if self.launch.user.is_empty() {
-                self.launch.hostname.clone()
-            } else {
-                format!("{}@{}", self.launch.user, self.launch.hostname)
-            }))
-            .child(div().text_xs().text_color(rgb(0x8C95A8)).font_family(MONO).child(self.launch.public_code.clone()))
-            .child(div().flex_1())
-            .child(match self.toast.clone() {
-                // Aviso de la subida de imágenes (o un error).
-                Some((t, err, _)) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .max_w(px(520.))
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .bg(rgb(if err { 0x2A1414 } else { 0x13201A }))
-                    .text_xs()
-                    .text_color(rgb(if err { 0xF5C4C4 } else { 0xC9F2D8 }))
-                    .child(
-                        Icon::new(if err { IconName::TriangleAlert } else if self.uploading > 0 { IconName::Upload } else { IconName::ImageUp })
-                            .size(px(13.))
-                            .text_color(rgb(if err { p.danger } else { p.success })),
-                    )
-                    .child(div().min_w_0().truncate().child(t)),
-                None => div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(0x8C95A8))
-                    .child("Seleccionar copia · Ctrl+Shift+V pega texto o imágenes · Ctrl+Shift+T otra consola"),
-            })
-            .when(has_client, |d| {
-                let open = self.services_open;
-                let badge = if active_proxy_count > 0 && svc_total > 0 {
-                    Some(format!("{active_proxy_count}/{svc_total}"))
-                } else if active_proxy_count > 0 {
-                    Some(active_proxy_count.to_string())
-                } else if svc_total > 0 {
-                    Some(svc_total.to_string())
-                } else {
-                    None
-                };
-                d.child(
-                    div()
-                        .id("ssh-proxies")
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(rgb(if open || active_proxy_count > 0 { p.accent } else { 0x1E2430 }))
-                        .bg(rgb(if open { 0x151A24 } else { 0x0F131B }))
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(0xE9ECF2))
-                        .hover(|s| s.bg(rgb(0x151A24)))
-                        .tooltip(tip("Proxys y servicios configurados para este equipo"))
-                        .child(
-                            Icon::new(IconName::Globe)
-                                .size(px(13.))
-                                .text_color(rgb(if active_proxy_count > 0 { p.success } else { p.accent })),
-                        )
-                        .child("Proxys")
-                        .when_some(badge, |d, b| {
-                            d.child(
-                                div()
-                                    .px(px(5.))
-                                    .rounded_full()
-                                    .bg(rgb(if active_proxy_count > 0 { p.success } else { 0x222838 }))
-                                    .text_color(rgb(if active_proxy_count > 0 { 0x0B0E14 } else { 0xDCDFE4 }))
-                                    .text_size(px(10.))
-                                    .font_family(MONO)
-                                    .child(b),
-                            )
-                        })
-                        .child(
-                            Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown })
-                                .size(px(12.))
-                                .text_color(rgb(0x8C95A8)),
-                        )
+        let mut bar = crate::session_info::bar_shell("ssh-toolbar", bp)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(crate::session_info::ident(
+                Icon::new(IconName::SquareTerminal).size(px(16.)).text_color(rgb(bp.accent)).into_any_element(),
+                ident_name,
+                dot,
+                format!("{state_txt} · {route} · tocá Info para ver el detalle"),
+                false,
+                bp,
+            ))
+            .child(vsep(bp));
+        if live_now {
+            let sound = crate::ssh_signals::sound_enabled();
+            bar = bar
+                .child(
+                    icon_btn("ssh-files", IconName::FolderUp, "Archivos (SFTP)", false, bp)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.services_open = !this.services_open;
-                            if this.services_open {
-                                this.services_status.clear();
-                                this.load_services(cx);
-                            }
-                            cx.notify();
+                            this.ssh_pop = None;
+                            this.open_files(cx);
                         })),
                 )
-            })
-            .when(self.phase == Phase::Live, |d| {
-                let sound = crate::ssh_signals::sound_enabled();
-                d.child(
-                    icon_btn_sm("ssh-new-pane", IconName::SquarePlus, "Otra consola en este equipo (Ctrl+Shift+T)", false, p)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_pane(cx))),
+                .child(
+                    icon_btn(
+                        "ssh-clip",
+                        IconName::Clipboard,
+                        "Portapapeles: seleccionar copia · Ctrl+Shift+V pega texto o imágenes",
+                        pop == Some("clip"),
+                        bp,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ssh_pop = if this.ssh_pop == Some("clip") { None } else { Some("clip") };
+                        this.services_open = false;
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    icon_btn_sm(
+                    icon_btn(
                         "ssh-sound",
                         if sound { IconName::Bell } else { IconName::BellOff },
                         if sound {
@@ -2353,7 +2497,7 @@ impl Render for SshTerm {
                             "Sonido cuando un agente de IA termina: silenciado (clic para activar)"
                         },
                         false,
-                        p,
+                        bp,
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
                         crate::ssh_signals::set_sound_enabled(!sound);
@@ -2363,28 +2507,101 @@ impl Render for SshTerm {
                         cx.notify();
                     })),
                 )
-                .child(
-                    icon_btn_sm("ssh-files", IconName::FolderUp, "Archivos (subir y bajar por SFTP)", false, p)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_files(cx))),
-                )
-            })
-            .child(icon_btn_sm("ssh-copy", IconName::Copy, "Copiar selección", false, p).on_click(cx.listener(|this, _, _, cx| {
-                this.copy_selection(cx);
-            })))
-            .child(icon_btn_sm("ssh-paste", IconName::ClipboardPaste, "Pegar", false, p).on_click(cx.listener(|this, _, window, cx| {
-                this.paste(cx);
-                window.focus(&this.focus, cx);
-            })))
-            .when(self.launch.direct_addr.is_none(), |d| d.child(
-                icon_btn_sm(
+                .child(vsep(bp));
+        }
+        if has_client {
+            let active = crate::service_proxy::active_tunnels_for_key(&self.service_target_key());
+            let chip = crate::session_info::chip_service(&self.services, &active);
+            let first = chip.as_ref().map(|(s, a)| (s.name.clone(), *a));
+            let launch = chip.map(|(s, _)| s);
+            let open = self.services_open || pop == Some("svcadd");
+            bar = bar.child(crate::session_info::service_chip(
+                first,
+                open,
+                self.services.len(),
+                bp,
+                Box::new(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = launch.clone() {
+                        this.services_open = false;
+                        this.ssh_pop = None;
+                        this.launch_proxy_service(s, cx);
+                    }
+                    cx.notify();
+                })),
+                Box::new(cx.listener(|this, _, window, cx| {
+                    if this.services_open || this.ssh_pop == Some("svcadd") {
+                        this.services_open = false;
+                        this.ssh_pop = None;
+                    } else if this.services.is_empty() && !this.services_loading {
+                        this.open_add_service(window, cx);
+                    } else {
+                        this.ssh_pop = None;
+                        this.services_open = true;
+                        this.services_status.clear();
+                        this.load_services(cx);
+                    }
+                    cx.notify();
+                })),
+            ));
+        }
+        if !direct {
+            bar = bar.child(
+                icon_btn(
                     "ssh-ai",
                     IconName::Bot,
                     "Copiloto IA para este servidor",
                     self.copilot.as_ref().is_some_and(|c| c.read(cx).visible),
-                    p,
+                    bp,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_copilot(window, cx))),
-            ));
+            );
+        }
+        bar = bar
+            .child(vsep(bp))
+            .child(
+                icon_btn("ssh-info", IconName::Info, "Info de la conexión: IP, ID, tiempo y datos consumidos", pop == Some("info"), bp)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ssh_pop = if this.ssh_pop == Some("info") { None } else { Some("info") };
+                        this.services_open = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                crate::session_info::end_btn("ssh-end", "Desconectar", bp).on_click(cx.listener(|this, _, _, cx| {
+                    this.finish();
+                    cx.notify();
+                })),
+            );
+
+        let toast = self.toast.clone().map(|(t, err, _)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .max_w(px(420.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .bg(rgb(if err { 0x2A1414 } else { 0x13201A }))
+                .text_xs()
+                .text_color(rgb(if err { 0xF5C4C4 } else { 0xC9F2D8 }))
+                .child(
+                    Icon::new(if err { IconName::TriangleAlert } else if self.uploading > 0 { IconName::Upload } else { IconName::ImageUp })
+                        .size(px(13.))
+                        .text_color(rgb(if err { p.danger } else { p.success })),
+                )
+                .child(div().min_w_0().truncate().child(t))
+        });
+
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .bg(rgb(0x0B0E14))
+            .child(div().flex_1().min_w_0().pt(px(10.)).px(px(10.)).flex().when_some(toast, |d, t| d.child(t)))
+            .child(bar)
+            .child(div().flex_1());
 
         let body: AnyElement = match &self.phase {
             Phase::Login | Phase::Connecting => {
@@ -2702,7 +2919,9 @@ impl Render for SshTerm {
         };
 
         let proxies_pop = self.render_services_dropdown(p, cx);
-        let strip = (self.panes.len() > 1 && self.phase == Phase::Live).then(|| self.render_panes_strip(p, cx));
+        // Las pestañas se ven siempre (aunque haya una sola consola) y el + va pegado a la última.
+        let strip = (self.phase == Phase::Live).then(|| self.render_panes_strip(p, cx));
+        let bar_pop = self.render_bar_pop(cx);
         let live = self.phase == Phase::Live;
 
         div()
@@ -2732,6 +2951,7 @@ impl Render for SshTerm {
                     }))
             })
             .when_some(proxies_pop, |d, pop| d.child(pop))
+            .when_some(bar_pop, |d, pop| d.child(pop))
             .when_some(self.copilot.clone(), |d, c| d.child(c))
     }
 }

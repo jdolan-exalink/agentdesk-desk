@@ -4,6 +4,15 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.23 — 2026-12-13
+
+- Ventana de conexión: la misma barra, con los mismos íconos y en el mismo orden, en escritorio remoto, QuickSupport, RDP directo y SSH directo. Lo que no aplica a un tipo no aparece.
+- Nuevo botón Info: muestra el ID, la IP LAN, cuánto tiempo llevás conectado, los datos consumidos (bajada y subida), la latencia, la ruta y el equipo. Cada dato se copia con un clic. La IP, el puerto, la resolución y los textos de atajos ya no ocupan la barra.
+- El botón de servicios muestra el nombre del primer servicio del equipo (por ejemplo «Proxmox»): un clic lo abre y la flecha muestra los demás. Si el equipo no tiene ninguno, el «+» abre un formulario para agregarlo y abrirlo sin salir de la sesión.
+- Consolas SSH: las pestañas se ven siempre, aunque haya una sola consola, y el «+» para abrir otra está pegado a la última.
+- RDP directo: la barra ahora flota arriba y se oculta sola, así la pantalla remota usa toda la ventana. Ctrl+Alt+Supr está en el menú del teclado y Cerrar sesión de Windows en «Más».
+- Escritorio remoto: la calidad de la conexión es un punto de color junto al nombre. Pizarra, grabar y recursos pasaron al menú «Más» (si estás grabando se ve REC al lado del nombre).
+
 ## 0.3.22 — 2026-12-13
 
 - RDP directo: ya conecta a los Windows Server con licencias de Escritorio remoto (RDS). Antes fallaba con «invalid security header flags» durante la licencia.
