@@ -116,6 +116,7 @@ pub fn fingerprint(der: &[u8]) -> String {
 }
 
 fn build_config(p: &RdpParams) -> connector::Config {
+    let license_cache = crate::rdp_license::FileLicenseCache::new();
     connector::Config {
         credentials: Credentials::UsernamePassword { username: p.user.clone(), password: p.password.clone() },
         domain: p.domain.clone(),
@@ -158,8 +159,9 @@ fn build_config(p: &RdpParams) -> connector::Config {
         device_scale_factor: None,
         monitor_extended_layout: None,
         relative_mouse_input: false,
-        hardware_id: None,
-        license_cache: None,
+        // Licencias RDS guardadas en esta PC (como mstsc), con un id de equipo propio.
+        hardware_id: Some(license_cache.hardware_id()),
+        license_cache: Some(std::sync::Arc::new(license_cache)),
         timezone_info: TimezoneInfo::default(),
         alternate_shell: String::new(),
         work_dir: String::new(),

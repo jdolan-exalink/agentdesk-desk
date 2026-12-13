@@ -14,6 +14,7 @@ mod direct_rdp;
 mod rdp_addr;
 mod rdp_channels;
 mod rdp_engine;
+mod rdp_license;
 mod rdp_view;
 mod term_auth;
 mod file_browser;
