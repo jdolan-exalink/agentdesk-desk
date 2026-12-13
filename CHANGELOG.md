@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.22 — 2026-12-13
+
+- RDP directo: ya conecta a los Windows Server con licencias de Escritorio remoto (RDS). Antes fallaba con «invalid security header flags» durante la licencia.
+- RDP directo y SSH directo: las contraseñas guardadas ya no se borran solas al actualizarse la lista de equipos, así que no te las vuelve a pedir.
+- RDP directo: la licencia que entrega el servidor queda guardada en esta PC (como en el Escritorio remoto de Windows) y no se pide una nueva en cada conexión.
+
 ## 0.3.21 — 2026-12-12
 
 - Consolas SSH: Ctrl+Shift+V con una captura en el portapapeles la sube al servidor y pega la ruta, lista para Claude Code, Codex u opencode. También podés arrastrar archivos a la consola. Los archivos quedan en ~/.agentdesk/pegadas y se borran a los 7 días.
