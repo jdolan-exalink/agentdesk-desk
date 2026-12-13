@@ -43,6 +43,8 @@ pub struct RdpParams {
     /// Carpeta local que se ve en el remoto como una unidad más (\\tsclient\<nombre>).
     pub shared_folder: Option<std::path::PathBuf>,
     pub share_name: String,
+    /// Bytes que entran y salen (para el popup de Info).
+    pub traffic: std::sync::Arc<agentdesk_transport::TrafficCounters>,
 }
 
 /// Lo que el motor le cuenta a la interfaz.
@@ -314,6 +316,7 @@ async fn run(
                     std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset => "Se cortó la conexión con el equipo.".to_string(),
                     _ => format!("Se cortó la conexión: {e}"),
                 })?;
+                p.traffic.add_rx(payload.len());
                 stage.process(&mut image, action, &payload, reader.last_read_at()).map_err(|e| format!("Error de la sesión RDP: {e}"))?
             }
             cmd = cmds.recv() => {
@@ -384,7 +387,10 @@ async fn run(
 
         for out in outputs {
             match out {
-                ActiveStageOutput::ResponseFrame(f) => writer.write_all(&f).await.map_err(|e| format!("Se cortó la conexión: {e}"))?,
+                ActiveStageOutput::ResponseFrame(f) => {
+                    p.traffic.add_tx(f.len());
+                    writer.write_all(&f).await.map_err(|e| format!("Se cortó la conexión: {e}"))?
+                }
                 ActiveStageOutput::GraphicsUpdate(_) => dirty = true,
                 ActiveStageOutput::PointerDefault
                 | ActiveStageOutput::PointerHidden
