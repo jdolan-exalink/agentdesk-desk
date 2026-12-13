@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.24 — 2026-12-13
+
+- Al apoyar el mouse sobre la miniatura de una sesión en la barra de tareas de Windows se ve la sesión (escritorio o consola) en vez de una ventana gris "cargando".
+- La barra de acciones de la conexión se esconde sola a los 3 s sin usarla, también en las consolas SSH. Queda una lengüeta arriba para volver a mostrarla y un botón para fijarla.
+
 ## 0.3.23 — 2026-12-13
 
 - Ventana de conexión: la misma barra, con los mismos íconos y en el mismo orden, en escritorio remoto, QuickSupport, RDP directo y SSH directo. Lo que no aplica a un tipo no aparece.

@@ -93,6 +93,8 @@ pub struct RdpView {
     rdp_pop: Option<&'static str>,
     bar_pinned: bool,
     bar_seen: Instant,
+    /// Ya hay un redibujo programado para esconder la barra.
+    bar_hide_armed: bool,
     /// Bytes de la sesión y desde cuándo está conectada (para Info).
     traffic: Arc<agentdesk_transport::TrafficCounters>,
     live_since: Option<Instant>,
@@ -140,6 +142,7 @@ impl RdpView {
             rdp_pop: None,
             bar_pinned: false,
             bar_seen: Instant::now(),
+            bar_hide_armed: false,
             traffic: Arc::new(agentdesk_transport::TrafficCounters::default()),
             live_since: None,
             launch,
@@ -184,12 +187,12 @@ impl RdpView {
         self.closed = true;
     }
 
-    /// Muestra la barra flotante y la vuelve a ocultar sola a los 2,5 s.
+    /// Muestra la barra flotante y la vuelve a ocultar sola a los 3 s sin usarla.
     fn show_bar(&mut self, cx: &mut Context<Self>) {
         self.bar_seen = Instant::now();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2600)).await;
+            cx.background_executor().timer(crate::viewer::BAR_IDLE + Duration::from_millis(100)).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
@@ -907,10 +910,27 @@ impl Render for RdpView {
                 }
             })));
 
+        if pop.is_some() {
+            self.bar_seen = Instant::now();
+        }
         let bar_visible = !live
             || self.bar_pinned
             || pop.is_some()
-            || self.bar_seen.elapsed() < Duration::from_millis(2500);
+            || self.bar_seen.elapsed() < crate::viewer::BAR_IDLE;
+        // Visible sólo por uso reciente: redibujar al cumplirse los 3 s para esconderla aunque
+        // la pantalla remota no cambie.
+        if live && bar_visible && !self.bar_pinned && pop.is_none() && !self.bar_hide_armed {
+            self.bar_hide_armed = true;
+            let wait = crate::viewer::BAR_IDLE.saturating_sub(self.bar_seen.elapsed()) + Duration::from_millis(60);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.bar_hide_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let toolbar = if bar_visible {
             div().absolute().top_0().left_0().right_0().flex().justify_center().child(bar)
         } else {
