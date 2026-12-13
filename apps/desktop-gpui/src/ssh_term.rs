@@ -321,6 +321,11 @@ pub struct SshTerm {
     tx_bytes: Cell<u64>,
     /// Desde cuándo está conectada (no se reinicia con las reconexiones).
     live_since: Option<Instant>,
+    /// Barra de acciones flotante: fijada, última vez que se usó (se esconde sola a los 3 s)
+    /// y si ya hay un redibujo programado para esconderla.
+    bar_pinned: bool,
+    bar_seen: Instant,
+    bar_hide_armed: bool,
     /// Ventana del explorador de archivos (SFTP) de este servidor.
     files_win: Option<WindowHandle<crate::file_browser::FileBrowser>>,
 }
@@ -399,6 +404,9 @@ impl SshTerm {
             rx_bytes: 0,
             tx_bytes: Cell::new(0),
             live_since: None,
+            bar_pinned: false,
+            bar_seen: Instant::now(),
+            bar_hide_armed: false,
             files_win: None,
         };
         s.want_focus = true;
@@ -565,7 +573,7 @@ impl SshTerm {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(30.))
+            .h(px(Self::STRIP_H))
             .px(px(8.))
             .bg(rgb(0x0B0E14))
             .border_b_1()
@@ -811,10 +819,24 @@ impl SshTerm {
                 ),
             );
 
-        Some(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(card))
+        Some(div().absolute().top(px(self.pop_top())).left_0().right_0().flex().justify_center().child(card))
     }
 
     /// Popups de la barra: portapapeles, Info y «Nuevo servicio».
+    /// Altura de la tira de pestañas de consolas (la barra flotante va justo debajo).
+    const STRIP_H: f32 = 30.;
+
+    /// Dónde se abren los popups de la barra: debajo de ella.
+    fn pop_top(&self) -> f32 {
+        if self.phase == Phase::Live { Self::STRIP_H + 48. } else { 48. }
+    }
+
+    /// Muestra la barra flotante; se vuelve a esconder sola a los 3 s sin usarla.
+    fn show_bar(&mut self, cx: &mut Context<Self>) {
+        self.bar_seen = Instant::now();
+        cx.notify();
+    }
+
     fn render_bar_pop(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         use crate::session_info::{fmt_bytes, fmt_elapsed, spaced_code, InfoRow, InfoStat};
         let p = DARK;
@@ -948,7 +970,7 @@ impl SshTerm {
                 .into_any_element()
             }
         };
-        Some(div().absolute().top(px(48.)).left_0().right_0().flex().justify_center().child(card))
+        Some(div().absolute().top(px(self.pop_top())).left_0().right_0().flex().justify_center().child(card))
     }
 
     fn open_add_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1169,6 +1191,7 @@ impl SshTerm {
                                 this.was_live = true;
                                 this.phase = Phase::Live;
                                 this.live_since.get_or_insert_with(Instant::now);
+                                this.bar_seen = Instant::now();
                                 this.want_focus = true;
                                 this.status.clear();
                                 if std::mem::take(&mut this.launch.open_files) {
@@ -2454,6 +2477,7 @@ impl Render for SshTerm {
 
         let mut bar = crate::session_info::bar_shell("ssh-toolbar", bp)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, _| this.bar_seen = Instant::now()))
             .child(crate::session_info::ident(
                 Icon::new(IconName::SquareTerminal).size(px(16.)).text_color(rgb(bp.accent)).into_any_element(),
                 ident_name,
@@ -2566,6 +2590,22 @@ impl Render for SshTerm {
                         cx.notify();
                     })),
             )
+            .when(live_now, |b| {
+                b.child(
+                    icon_btn(
+                        "ssh-pin",
+                        if self.bar_pinned { IconName::PinOff } else { IconName::Pin },
+                        if self.bar_pinned { "Desfijar la barra" } else { "Fijar la barra" },
+                        self.bar_pinned,
+                        bp,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.bar_pinned = !this.bar_pinned;
+                        this.bar_seen = Instant::now();
+                        cx.notify();
+                    })),
+                )
+            })
             .child(
                 crate::session_info::end_btn("ssh-end", "Desconectar", bp).on_click(cx.listener(|this, _, _, cx| {
                     this.finish();
@@ -2594,14 +2634,57 @@ impl Render for SshTerm {
                 .child(div().min_w_0().truncate().child(t))
         });
 
-        let header = div()
+        // Conectada, la barra flota sobre la consola (debajo de las pestañas) y se esconde
+        // sola a los 3 s sin usarla; queda una lengüeta para volver a mostrarla. Mientras se
+        // conecta (o si se cortó) va fija arriba, como antes.
+        let open_pop = pop.is_some() || self.services_open;
+        if open_pop {
+            self.bar_seen = Instant::now();
+        }
+        let bar_visible = !live_now || self.bar_pinned || open_pop || self.bar_seen.elapsed() < crate::viewer::BAR_IDLE;
+        if live_now && bar_visible && !self.bar_pinned && !open_pop && !self.bar_hide_armed {
+            self.bar_hide_armed = true;
+            let wait = crate::viewer::BAR_IDLE.saturating_sub(self.bar_seen.elapsed()) + Duration::from_millis(60);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.bar_hide_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let handle = div()
+            .id("ssh-toolbar-tab")
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(64.))
+            .h(px(18.))
+            .rounded_b(px(9.))
+            .bg(rgb(bp.accent))
+            .text_color(rgb(0xFFFFFF))
+            .shadow_md()
+            .cursor_pointer()
+            .hover(|s| s.h(px(22.)))
+            .tooltip(tip("Mostrar la barra de acciones"))
+            .child(Icon::new(IconName::ChevronDown).size(px(14.)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.show_bar(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.show_bar(cx)));
+        let header_row = div()
             .flex()
             .flex_none()
             .items_start()
-            .bg(rgb(0x0B0E14))
             .child(div().flex_1().min_w_0().pt(px(10.)).px(px(10.)).flex().when_some(toast, |d, t| d.child(t)))
-            .child(bar)
+            .map(|d| if bar_visible { d.child(bar) } else { d.child(handle) })
             .child(div().flex_1());
+        let (header, overlay) = if live_now {
+            (None, Some(header_row.absolute().top(px(Self::STRIP_H)).left_0().right_0()))
+        } else {
+            (Some(header_row.bg(rgb(0x0B0E14))), None)
+        };
 
         let body: AnyElement = match &self.phase {
             Phase::Login | Phase::Connecting => {
@@ -2939,9 +3022,10 @@ impl Render for SshTerm {
             .flex()
             .flex_col()
             .bg(rgb(BG))
-            .child(header)
+            .when_some(header, |d, h| d.child(h))
             .when_some(strip, |d, st| d.child(st))
             .child(body)
+            .when_some(overlay, |d, o| d.child(o))
             // Arrastrar archivos (capturas, logs) a la consola: se suben y se pega la ruta.
             .when(live, |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.border_2().border_color(rgb(p.accent)))

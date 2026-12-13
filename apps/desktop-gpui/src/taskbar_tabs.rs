@@ -16,13 +16,13 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmInvalidateIconicBitmaps, DwmSetIconicThumbnail, DwmSetWindowAttribute, DWMWA_DISALLOW_PEEK,
+    DwmInvalidateIconicBitmaps, DwmSetIconicLivePreviewBitmap, DwmSetIconicThumbnail, DwmSetWindowAttribute,
     DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, ExtTextOutW,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, ExtTextOutW,
     GdiFlush, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, ETO_OPTIONS, HBITMAP,
     HGDIOBJ, TRANSPARENT,
@@ -32,18 +32,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
-    IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TranslateMessage, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, MSG,
     PM_NOREMOVE, SC_CLOSE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_DWMSENDICONICTHUMBNAIL, WM_NCDESTROY, WM_SETICON, WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION,
+    WINDOWPLACEMENT, WM_DWMSENDICONICLIVEPREVIEWBITMAP, WM_DWMSENDICONICTHUMBNAIL, WM_NCDESTROY, WM_SETICON, WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU,
 };
 
-/// Tamaño máximo con el que se guarda la imagen de cada sesión (la barra pide menos).
-const THUMB_MAX_W: u32 = 480;
-const THUMB_MAX_H: u32 = 320;
+/// Tamaño máximo con el que se guarda la imagen de cada sesión. La miniatura pide mucho
+/// menos, pero la vista previa (apoyar el mouse sobre la miniatura) ocupa la ventana entera.
+const THUMB_MAX_W: u32 = 1600;
+const THUMB_MAX_H: u32 = 1000;
 
 enum Cmd {
     Sync { main: isize, tabs: Vec<(u64, String)>, active: Option<u64> },
@@ -446,9 +447,9 @@ unsafe fn create_proxy(hinst: isize, class: PCWSTR, key: u64, main: isize, label
     let p = &on as *const BOOL as *const core::ffi::c_void;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_FORCE_ICONIC_REPRESENTATION, p, sz);
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_HAS_ICONIC_BITMAP, p, sz);
-    // Sin "vista previa" al apoyar el mouse en la miniatura: la ventana representante no
-    // tiene nada que mostrar.
-    let _ = DwmSetWindowAttribute(hwnd, DWMWA_DISALLOW_PEEK, p, sz);
+    // La vista previa al apoyar el mouse en la miniatura (Aero Peek) se arma con la imagen
+    // de la sesión en WM_DWMSENDICONICLIVEPREVIEWBITMAP; sin eso Windows muestra la ventana
+    // gris "cargando".
     let hmod = windows::Win32::Foundation::HINSTANCE(hinst as *mut _);
     if let Ok(big) = LoadImageW(hmod, PCWSTR(1 as *const u16), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR) {
         let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
@@ -512,6 +513,17 @@ unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(0)
         }
+        // Vista previa: la imagen de la sesión del tamaño del área de la ventana real, puesta
+        // donde está esa área (Windows la muestra en el lugar de la ventana).
+        WM_DWMSENDICONICLIVEPREVIEWBITMAP => {
+            let main = HWND((*p).main as *mut _);
+            let (w, h, off) = preview_geometry(main);
+            if let Some(bmp) = session_bitmap((*p).key, &(*p).label, w, h) {
+                let _ = DwmSetIconicLivePreviewBitmap(hwnd, bmp, Some(&off as *const POINT), 0);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            LRESULT(0)
+        }
         WM_NCDESTROY => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             drop(Box::from_raw(p));
@@ -521,20 +533,53 @@ unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     }
 }
 
+/// Tamaño del área de la ventana real y su desplazamiento dentro del marco, para la vista
+/// previa. Minimizada, se usa el tamaño que tenía antes de minimizarse.
+unsafe fn preview_geometry(main: HWND) -> (u32, u32, POINT) {
+    let mut cr = RECT::default();
+    let mut wr = RECT::default();
+    let _ = GetClientRect(main, &mut cr);
+    let _ = GetWindowRect(main, &mut wr);
+    let mut pt = POINT { x: 0, y: 0 };
+    let _ = ClientToScreen(main, &mut pt);
+    let (mut w, mut h) = ((cr.right - cr.left).max(0) as u32, (cr.bottom - cr.top).max(0) as u32);
+    let mut off = POINT { x: (pt.x - wr.left).max(0), y: (pt.y - wr.top).max(0) };
+    if IsIconic(main).as_bool() || w < 32 || h < 32 {
+        let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(main, &mut wp).is_ok() {
+            let r = wp.rcNormalPosition;
+            w = (r.right - r.left).max(0) as u32;
+            h = (r.bottom - r.top).max(0) as u32;
+        }
+        off = POINT { x: 0, y: 0 };
+    }
+    (w.clamp(64, 7680), h.clamp(64, 4320), off)
+}
+
 /// Mapa de bits para la miniatura: la imagen de la sesión ajustada a lo que pide la barra,
 /// o (todavía sin imagen) un cartel oscuro con el nombre del equipo.
 unsafe fn thumbnail_bitmap(key: u64, label: &str, max_w: u32, max_h: u32) -> Option<HBITMAP> {
     if max_w == 0 || max_h == 0 {
         return None;
     }
-    let frame = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).cloned());
-    let (w, h) = match &frame {
-        Some((fw, fh, _)) => {
-            let s = (max_w as f32 / *fw as f32).min(max_h as f32 / *fh as f32);
-            (((*fw as f32 * s) as u32).clamp(1, max_w), ((*fh as f32 * s) as u32).clamp(1, max_h))
+    let dims = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).map(|f| (f.0, f.1)));
+    let (w, h) = match dims {
+        Some((fw, fh)) => {
+            let s = (max_w as f32 / fw as f32).min(max_h as f32 / fh as f32);
+            (((fw as f32 * s) as u32).clamp(1, max_w), ((fh as f32 * s) as u32).clamp(1, max_h))
         }
         None => (max_w.min(max_h * 16 / 10).max(1), max_h.min(max_w * 10 / 16).max(1)),
     };
+    session_bitmap(key, label, w, h)
+}
+
+/// Mapa de bits `w`×`h` con la imagen de la sesión centrada y ajustada (fondo oscuro en lo
+/// que sobra), o el cartel con el nombre si todavía no hay imagen.
+unsafe fn session_bitmap(key: u64, label: &str, w: u32, h: u32) -> Option<HBITMAP> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let frame = THUMBS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).cloned());
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -554,24 +599,12 @@ unsafe fn thumbnail_bitmap(key: u64, label: &str, max_w: u32, max_h: u32) -> Opt
         return None;
     }
     let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+    for c in px.chunks_exact_mut(4) {
+        c.copy_from_slice(&[0x14, 0x0E, 0x0B, 0xFF]); // #0B0E14 en BGRA
+    }
     match frame {
-        Some((fw, fh, src)) => {
-            // Del tamaño guardado al pedido (vecino más cercano: la guardada ya está filtrada).
-            for y in 0..h {
-                let sy = (y * fh / h).min(fh - 1);
-                for x in 0..w {
-                    let sx = (x * fw / w).min(fw - 1);
-                    let s = ((sy * fw + sx) * 4) as usize;
-                    let d = ((y * w + x) * 4) as usize;
-                    px[d..d + 3].copy_from_slice(&src[s..s + 3]);
-                    px[d + 3] = 255;
-                }
-            }
-        }
+        Some((fw, fh, src)) => blit_fit(px, w, h, fw, fh, &src),
         None => {
-            for c in px.chunks_exact_mut(4) {
-                c.copy_from_slice(&[0x14, 0x0E, 0x0B, 0xFF]); // #0B0E14 en BGRA
-            }
             let dc = CreateCompatibleDC(None);
             if !dc.is_invalid() {
                 let old = SelectObject(dc, HGDIOBJ(bmp.0));
@@ -612,9 +645,60 @@ unsafe fn thumbnail_bitmap(key: u64, label: &str, max_w: u32, max_h: u32) -> Opt
     Some(bmp)
 }
 
+/// Copia `src` (`fw`×`fh`) en `dst` (`w`×`h`), centrada y ajustada sin deformar. Al achicar
+/// se promedia (se lee mejor el texto de una consola); al agrandar, vecino más cercano.
+fn blit_fit(dst: &mut [u8], w: u32, h: u32, fw: u32, fh: u32, src: &[u8]) {
+    if fw == 0 || fh == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let s = (w as f32 / fw as f32).min(h as f32 / fh as f32);
+    let tw = ((fw as f32 * s).round() as u32).clamp(1, w);
+    let th = ((fh as f32 * s).round() as u32).clamp(1, h);
+    let small;
+    let (sw, sh, img): (u32, u32, &[u8]) = if tw < fw {
+        match downscale(fw, fh, src, tw, th) {
+            Some((a, b, v)) => {
+                small = v;
+                (a, b, &small)
+            }
+            None => return,
+        }
+    } else {
+        (fw, fh, src)
+    };
+    let (x0, y0) = ((w - tw) / 2, (h - th) / 2);
+    for y in 0..th {
+        let sy = (y * sh / th).min(sh - 1);
+        for x in 0..tw {
+            let sx = (x * sw / tw).min(sw - 1);
+            let si = ((sy * sw + sx) * 4) as usize;
+            let di = (((y0 + y) * w + x0 + x) * 4) as usize;
+            dst[di..di + 3].copy_from_slice(&img[si..si + 3]);
+            dst[di + 3] = 255;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::downscale;
+    use super::{blit_fit, downscale};
+
+    #[::core::prelude::v1::test]
+    fn blit_fit_centers_and_letterboxes() {
+        // 4×2 blanca en un lienzo 4×4: franjas arriba y abajo sin tocar.
+        let src = vec![255u8; 4 * 2 * 4];
+        let mut dst = vec![7u8; 4 * 4 * 4];
+        blit_fit(&mut dst, 4, 4, 4, 2, &src);
+        assert_eq!(&dst[0..4], &[7, 7, 7, 7]);
+        assert_eq!(&dst[(4 * 4)..(4 * 4 + 4)], &[255, 255, 255, 255]);
+        assert_eq!(&dst[(3 * 4 * 4)..(3 * 4 * 4 + 4)], &[7, 7, 7, 7]);
+        // Achicar 8×4 → 4×4: queda 4×2 centrada.
+        let big = vec![200u8; 8 * 4 * 4];
+        let mut d2 = vec![0u8; 4 * 4 * 4];
+        blit_fit(&mut d2, 4, 4, 8, 4, &big);
+        assert_eq!(&d2[(4 * 4)..(4 * 4 + 4)], &[200, 200, 200, 255]);
+        assert_eq!(&d2[0..4], &[0, 0, 0, 0]);
+    }
 
     #[::core::prelude::v1::test]
     fn downscale_keeps_aspect_and_averages() {

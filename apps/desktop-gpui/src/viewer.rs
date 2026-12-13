@@ -298,6 +298,8 @@ pub struct RemoteSession {
     chat_unread: usize,
     /// Mantiene la barra visible y el aviso a la vista tras un mensaje entrante.
     chat_attention_until: Option<Instant>,
+    /// Ya hay un redibujo programado para esconder la barra.
+    bar_hide_armed: bool,
     chat_input: Entity<gpui_kit::component::input::InputState>,
     file_path_input: Entity<gpui_kit::component::input::InputState>,
     file_status: String,
@@ -344,6 +346,8 @@ impl ToolbarUi {
 }
 
 /// Segundos sin nada del equipo (tras haber tenido contacto) para dar la sesión por colgada.
+/// La barra de acciones se esconde sola tras este tiempo sin usarla.
+pub(crate) const BAR_IDLE: Duration = Duration::from_millis(3000);
 const STALL_SECS: u64 = 12;
 /// Segundos sin nada del equipo para avisar sobre la imagen que puede estar congelada
 /// (el visor manda un ping cada 2 s, así que 5 s ya es mucho).
@@ -1113,6 +1117,7 @@ impl RemoteSession {
             chat_log: Vec::new(),
             chat_unread: 0,
             chat_attention_until: None,
+            bar_hide_armed: false,
             chat_input,
             file_path_input,
             file_status: String::new(),
@@ -2291,6 +2296,7 @@ impl EntityInputHandler for RemoteSession {
 impl Render for RemoteSession {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
+        self.arm_bar_hide(cx);
         let toolbar = self.render_floating_toolbar(p, cx);
         let popover = self.render_toolbar_popover(p, cx);
         let toast = self.render_status_toast(p);
@@ -3460,8 +3466,31 @@ impl RemoteSession {
         self.ui.pop.is_some()
             || self.ui.pinned
             || self.current_frame.is_none()
-            || self.ui.last_activity.elapsed() < Duration::from_millis(2500)
+            || self.ui.last_activity.elapsed() < BAR_IDLE
             || self.chat_attention_active()
+    }
+
+    /// Si la barra está a la vista sólo por uso reciente, programa un redibujo para cuando se
+    /// cumplan los 3 s sin tocarla: así se esconde aunque la pantalla remota esté quieta.
+    fn arm_bar_hide(&mut self, cx: &mut Context<Self>) {
+        // Con un popup abierto la barra sigue; el conteo arranca al cerrarlo.
+        if self.ui.pop.is_some() {
+            self.ui.last_activity = Instant::now();
+        }
+        let idle = self.ui.last_activity.elapsed();
+        if self.bar_hide_armed || idle >= BAR_IDLE || self.ui.pop.is_some() || self.ui.pinned {
+            return;
+        }
+        self.bar_hide_armed = true;
+        let wait = BAR_IDLE - idle + Duration::from_millis(60);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.bar_hide_armed = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn chat_attention_active(&self) -> bool {
