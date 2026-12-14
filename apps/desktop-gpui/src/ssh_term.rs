@@ -41,6 +41,8 @@ pub struct SshLaunch {
     pub public_code: String,
     pub user: String,
     pub device_password: Option<String>,
+    /// La contraseña de acceso se escribió ahora: se guarda (cifrada) cuando el túnel la acepta.
+    pub save_device_password: bool,
     pub server_url: String,
     pub auth_token: String,
     pub dark: bool,
@@ -134,8 +136,11 @@ enum Ev {
     /// Se cortó el transporte (p. ej. el agente se reinició): reconectar sola.
     Lost(String),
     AuthFailed(String),
-    /// Error que no se arregla reintentando (huella cambiada, falta la contraseña del equipo).
+    /// Error que no se arregla reintentando (huella cambiada).
     Fatal(String),
+    /// El servidor tiene contraseña de acceso de AgentDesk y falta o no es la correcta: la
+    /// terminal la pide ahí mismo.
+    NeedDevicePassword(String),
 }
 
 /// Respuestas de la terminal hacia el servidor. El canal se cambia en cada reconexión sin
@@ -251,6 +256,8 @@ impl Dimensions for Size {
 enum LoginStep {
     User,
     Password,
+    /// Contraseña de acceso de AgentDesk del servidor (no la de Linux).
+    DevicePassword,
 }
 
 #[derive(PartialEq)]
@@ -1097,6 +1104,21 @@ impl SshTerm {
     }
 
     /// Espera antes del reintento `n` (1, 2, 4, 8, 15 y después cada 30 s).
+    /// Guarda (cifrada, solo en esta PC) la contraseña de acceso que se escribió y entró bien:
+    /// la próxima vez se usa sola.
+    fn save_device_password(&self, cx: &mut Context<Self>) {
+        let (Some(pw), Some(client)) = (self.launch.device_password.clone(), self.launch.client.clone()) else { return };
+        let did = self.launch.device_id;
+        cx.defer(move |cx| {
+            if let Some(c) = client.upgrade() {
+                c.update(cx, |c, _| {
+                    c.cfg.set_device_password(did, Some(&pw));
+                    let _ = c.cfg.save(&c.config_path);
+                });
+            }
+        });
+    }
+
     fn backoff(n: u32) -> Duration {
         Duration::from_secs([1, 2, 4, 8, 15, 30][(n.saturating_sub(1) as usize).min(5)])
     }
@@ -1158,6 +1180,7 @@ impl SshTerm {
                 Err(SshErr::Auth(e)) => Ev::AuthFailed(e),
                 Err(SshErr::Lost(e)) => Ev::Lost(e),
                 Err(SshErr::Fatal(e)) => Ev::Fatal(e),
+                Err(SshErr::NeedDevicePassword(e)) => Ev::NeedDevicePassword(e),
                 Err(SshErr::Other(e)) => Ev::Closed(e),
             });
         });
@@ -1186,6 +1209,9 @@ impl SshTerm {
                                 if let (Some(pw), Some(cb)) = (this.pending_save.take(), this.launch.on_password_ok.clone()) {
                                     cb(this.launch.user.clone(), pw);
                                 }
+                                if std::mem::take(&mut this.launch.save_device_password) {
+                                    this.save_device_password(cx);
+                                }
                                 this.retries = 0;
                                 this.reconnecting = None;
                                 this.was_live = true;
@@ -1203,6 +1229,17 @@ impl SshTerm {
                                 this.on_output(id, &d, cx)
                             }
                             Ev::PaneEnded(id, why) => this.on_pane_ended(id, why),
+                            Ev::NeedDevicePassword(e) => {
+                                this.reconnecting = None;
+                                this.launch.device_password = None;
+                                this.launch.save_device_password = false;
+                                this.login_step = LoginStep::DevicePassword;
+                                this.login_buf.clear();
+                                this.want_focus = true;
+                                this.phase = Phase::Login;
+                                this.live_tx = None;
+                                this.status = e;
+                            }
                             Ev::AuthFailed(e) => {
                                 this.reconnecting = None;
                                 this.pending_save = None;
@@ -1672,6 +1709,25 @@ impl SshTerm {
                         self.status.clear();
                         self.start(Some(buf), cx);
                     }
+                    LoginStep::DevicePassword => {
+                        let pw = buf.trim().to_string();
+                        if pw.is_empty() {
+                            return;
+                        }
+                        self.launch.device_password = Some(pw);
+                        self.launch.save_device_password = true;
+                        // Después sigue el login de Linux como estaba (usuario y contraseña).
+                        self.login_step = if self.user_editable && self.launch.user.is_empty() {
+                            LoginStep::User
+                        } else {
+                            LoginStep::Password
+                        };
+                        self.status.clear();
+                        let pw = self.last_password.clone();
+                        if pw.is_some() || (!self.launch.user.is_empty() && default_key_path().is_some()) {
+                            self.start(pw, cx);
+                        }
+                    }
                 }
             }
             "backspace" => {
@@ -1679,6 +1735,9 @@ impl SshTerm {
             }
             "escape" => {
                 self.login_buf.clear();
+                if self.login_step == LoginStep::DevicePassword {
+                    return;
+                }
                 if self.user_editable && self.login_step == LoginStep::Password {
                     self.login_step = LoginStep::User;
                     self.launch.user.clear();
@@ -1929,6 +1988,7 @@ enum SshErr {
     Auth(String),
     Lost(String),
     Fatal(String),
+    NeedDevicePassword(String),
     Other(String),
 }
 impl<E: std::fmt::Display> From<E> for SshErr {
@@ -2071,7 +2131,9 @@ async fn run_ssh(
                 .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
                 .unwrap_or(t);
             return Err(if msg.contains("device_password_required") {
-                SshErr::Fatal("Este servidor tiene contraseña de acceso: cerrá la pestaña y volvé a abrir SSH escribiéndola.".into())
+                SshErr::NeedDevicePassword("Este servidor tiene contraseña de acceso de AgentDesk: escribila (se guarda cifrada).".into())
+            } else if msg.contains("contraseña del servidor incorrecta") {
+                SshErr::NeedDevicePassword("La contraseña de acceso de AgentDesk no es correcta: escribila de nuevo.".into())
             } else {
                 SshErr::Other(format!("No se pudo abrir el túnel: {msg}"))
             });
@@ -2743,7 +2805,11 @@ impl Render for SshTerm {
                             .when(typing_user, |d| d.child(cursor())),
                     );
                 }
-                if !typing_user {
+                let typing_device = !connecting && self.login_step == LoginStep::DevicePassword;
+                if typing_device {
+                    // Como cualquier contraseña de terminal: no se muestra lo que se escribe.
+                    scr = scr.child(line().child("Contraseña de acceso de AgentDesk: ").child(cursor()));
+                } else if !typing_user {
                     scr = scr.child(
                         line()
                             .child(format!("{}@{}'s password: ", self.launch.user, host))
@@ -2759,7 +2825,9 @@ impl Render for SshTerm {
                 } else if !self.status.is_empty() {
                     scr = scr.child(line()).child(line().text_color(rgb(p.warning)).child(self.status.clone()));
                 }
-                let hint = if typing_user {
+                let hint = if typing_device {
+                    "La de AgentDesk de este servidor (no la de Linux) · no se muestra al escribir · Enter conecta · se guarda cifrada"
+                } else if typing_user {
                     "Escribí el usuario y Enter"
                 } else if self.user_editable {
                     "La contraseña no se muestra al escribir · Enter conecta · Esc cambia el usuario"
@@ -2787,7 +2855,7 @@ impl Render for SshTerm {
                                 .text_xs()
                                 .text_color(rgb(dim))
                                 .child(div().flex_1().truncate().child(hint))
-                                .when(self.launch.on_password_ok.is_some(), |d| {
+                                .when(self.launch.on_password_ok.is_some() && !typing_device, |d| {
                                     d.child(
                                         crate::ui::check_row(
                                             "ssh-remember",
@@ -3064,6 +3132,7 @@ mod tests {
                 public_code: "DEMO".into(),
                 user: "juan".into(),
                 device_password: None,
+                save_device_password: false,
                 server_url: "tcp://127.0.0.1:2222".into(),
                 auth_token: String::new(),
                 dark: true,
@@ -3097,7 +3166,7 @@ mod tests {
                             tx.send(Cmd::Data(0, b"echo AGENTDESK_$((40+2))\r".to_vec())).unwrap();
                         }
                     }
-                    Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
+                    Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) | Ev::NeedDevicePassword(e) => panic!("{e}"),
                     Ev::Status(_) | Ev::PaneEnded(..) => {}
                 }
                 let text: String = term
@@ -3128,6 +3197,7 @@ mod tests {
             public_code: "DEMO".into(),
             user: "juan".into(),
             device_password: None,
+            save_device_password: false,
             server_url: "tcp://127.0.0.1:2222".into(),
             auth_token: String::new(),
             dark: true,
@@ -3160,7 +3230,7 @@ mod tests {
                         tx.send(Cmd::Data(0, cmd.as_bytes().to_vec())).unwrap();
                     }
                 }
-                Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
+                Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) | Ev::NeedDevicePassword(e) => panic!("{e}"),
                 _ => {}
             }
             let text: String = term.grid().display_iter().map(|c| c.c).collect();
@@ -3213,6 +3283,7 @@ mod tests {
                 public_code: "DEMO".into(),
                 user: "juan".into(),
                 device_password: None,
+                save_device_password: false,
                 server_url: "tcp://127.0.0.1:2222".into(),
                 auth_token: String::new(),
                 dark: true,
@@ -3256,7 +3327,7 @@ mod tests {
                                     p.title = t;
                                 }
                             }
-                            Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) => panic!("{e}"),
+                            Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) | Ev::NeedDevicePassword(e) => panic!("{e}"),
                             Ev::PaneEnded(id, why) => panic!("consola {id} terminó: {why:?}"),
                             _ => {}
                         }
