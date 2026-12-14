@@ -19,6 +19,29 @@ pub struct ConnectionHistoryEntry {
     pub reconnect_expires_unix: Option<i64>,
 }
 
+/// A qué se conectó una entrada de «Recientes».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecentTarget {
+    /// Equipo de la lista del servidor.
+    Device { device_id: uuid::Uuid },
+    /// ID suelto (QuickSupport u otro equipo que no está en la lista).
+    Code { code: String },
+    /// Conexión SSH guardada en esta PC.
+    Ssh { id: uuid::Uuid },
+    /// Conexión RDP guardada en esta PC.
+    Rdp { id: uuid::Uuid },
+}
+
+/// Una conexión de «Recientes».
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentConn {
+    pub target: RecentTarget,
+    /// Nombre al conectar (se muestra el actual si el equipo sigue existiendo).
+    pub label: String,
+    pub at: i64,
+}
+
 impl ConnectionHistoryEntry {
     pub fn is_trust_valid(&self, now_unix: i64) -> bool {
         let within_hour = (now_unix - self.last_connected_unix) < 3600;
@@ -113,6 +136,9 @@ pub struct DesktopConfig {
     /// equipo remoto conserva la suya y no se le cambia nada.
     #[serde(default)]
     pub send_my_layout: bool,
+    /// «Recientes»: últimas conexiones de cualquier tipo, la más nueva primero.
+    #[serde(default)]
+    pub recent: Vec<RecentConn>,
 }
 
 fn default_true() -> bool {
@@ -249,6 +275,7 @@ impl Default for DesktopConfig {
             theme: Some(ThemeMode::DraculaDark),
             connection_history: Vec::new(),
             send_my_layout: false,
+            recent: Vec::new(),
             owner_email: String::new(),
             personal_password_set: false,
             start_with_windows: false,
@@ -306,7 +333,7 @@ pub fn app_data_dir() -> PathBuf {
     }
 }
 
-/// Conexiones recientes que se guardan (la más nueva primero).
+/// Cuántas conexiones guarda «Recientes» (la más nueva primero).
 pub const HISTORY_MAX: usize = 5;
 
 impl DesktopConfig {
@@ -320,7 +347,20 @@ impl DesktopConfig {
             let clean = raw.trim_start_matches('\u{feff}');
             if let Ok(mut cfg) = serde_json::from_str::<Self>(clean) {
                 cfg.server_url = normalize_server_url(&cfg.server_url);
-                cfg.connection_history.truncate(HISTORY_MAX);
+                // Primera vez con «Recientes» nuevo: se arranca con el historial por ID.
+                if cfg.recent.is_empty() {
+                    cfg.recent = cfg
+                        .connection_history
+                        .iter()
+                        .take(HISTORY_MAX)
+                        .map(|h| RecentConn {
+                            target: RecentTarget::Code { code: h.connection_id.clone() },
+                            label: h.hostname.clone(),
+                            at: h.last_connected_unix,
+                        })
+                        .collect();
+                }
+                cfg.recent.truncate(HISTORY_MAX);
                 return (cfg, path);
             }
         }
@@ -367,7 +407,7 @@ impl DesktopConfig {
                 reconnect_expires_unix,
             },
         );
-        self.connection_history.truncate(HISTORY_MAX);
+        self.connection_history.truncate(20);
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

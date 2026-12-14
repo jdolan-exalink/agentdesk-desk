@@ -195,6 +195,10 @@ impl Client {
     /// Igual, eligiendo pantalla completa o ventana solo esta vez (menú del botón derecho).
     pub fn open_direct_rdp_opts(&mut self, id: Uuid, fullscreen: Option<bool>, cx: &mut Context<Self>) {
         let Some(e) = self.cfg.direct_rdp.iter().find(|e| e.id == id).cloned() else { return };
+        self.remember_recent(
+            crate::config::RecentTarget::Rdp { id },
+            if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() },
+        );
         let password = if e.user.is_empty() { None } else { self.cfg.secret(&e.secret_key()) };
         let launch = RdpLaunch {
             entry_id: e.id,
