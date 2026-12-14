@@ -1788,8 +1788,15 @@ impl SshTerm {
             "f12" => Some("\x1b[24~".into()),
             _ => None,
         };
+        // AltGr (Ctrl+Alt en Windows: inglés internacional, español, etc.) que da un carácter,
+        // p. ej. AltGr+N = ñ: es texto, no Ctrl+N ni Alt+N.
+        let altgr_char = (ev.prefer_character_input || (m.control && m.alt))
+            && !m.platform
+            && k.key_char.as_ref().is_some_and(|c| altgr_produces_text(&k.key, c));
         let bytes: Option<Vec<u8>> = if let Some(s) = seq {
             Some(s.into_bytes())
+        } else if altgr_char {
+            k.key_char.as_ref().map(|c| c.as_bytes().to_vec())
         } else if m.control && k.key.len() == 1 {
             let c = k.key.as_bytes()[0].to_ascii_lowercase();
             match c {
@@ -3300,5 +3307,27 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
             assert!(!has(&k0));
         });
+    }
+}
+
+/// ¿La tecla con AltGr dio un carácter propio? (`ñ` con la N, `@` con el 2…). Si el carácter
+/// es la misma letra de la tecla o un carácter de control, es un atajo (Ctrl+Alt+letra).
+fn altgr_produces_text(key: &str, ch: &str) -> bool {
+    if ch.is_empty() || ch.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    !ch.eq_ignore_ascii_case(key)
+}
+
+#[cfg(test)]
+mod altgr_tests {
+    use super::altgr_produces_text;
+
+    #[::core::prelude::v1::test]
+    fn altgr_letters_are_text() {
+        assert!(altgr_produces_text("n", "ñ"));
+        assert!(altgr_produces_text("2", "@"));
+        assert!(!altgr_produces_text("n", "n"));
+        assert!(!altgr_produces_text("n", "\u{e}"));
     }
 }

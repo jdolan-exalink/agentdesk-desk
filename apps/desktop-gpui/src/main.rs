@@ -28,6 +28,7 @@ mod session_panel;
 mod session_restore;
 mod session_switcher;
 mod session_tabs;
+mod recent;
 #[cfg(windows)]
 mod taskbar_tabs;
 mod scripts_ui;
@@ -828,6 +829,8 @@ pub struct Client {
     pub latest_client_version: String,
     /// Ya se reabrieron las sesiones que quedaron abiertas al cerrar (una vez por arranque).
     pub sessions_restored: bool,
+    /// Reabriendo las pestañas al iniciar: no cuentan como conexiones nuevas en Recientes.
+    pub restoring_sessions: bool,
     pub auth: Option<AuthResponse>,
     pub devices: Vec<DeviceDto>,
     pub agenda: Vec<AddressBookEntryDto>,
@@ -1188,6 +1191,7 @@ impl Client {
             upd_watch: Vec::new(),
             latest_client_version: String::new(),
             sessions_restored: false,
+            restoring_sessions: false,
             auth: None,
             devices: Vec::new(),
             agenda: Vec::new(),
@@ -2345,6 +2349,10 @@ impl Client {
                             dr.reconnect_token.clone(),
                             dr.reconnect_expires_at.map(|t| t.timestamp()),
                         );
+                        this.remember_recent(
+                            crate::config::RecentTarget::Code { code: dr.target_connection_id.clone() },
+                            dr.target_hostname.clone(),
+                        );
                         let _ = this.cfg.save(&this.config_path);
                         let ws_base = ws_url_base(&this.base_url(cx));
                         let ws_url = format!(
@@ -2436,6 +2444,10 @@ impl Client {
             self.login_open = true;
             cx.notify();
             return;
+        }
+        // Recientes (la reconexión automática de una pestaña cortada no cuenta).
+        if !allow_grant {
+            self.remember_recent_device(device_id, &label);
         }
         // Juan (2026-12-11): a un Windows siempre se entra a la consola; ya no se elige sesión RDP.
         let m = ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session: None };

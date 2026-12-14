@@ -45,8 +45,8 @@ impl ClientType {
             Self::AgentDesk => "AgentDesk",
             Self::QuickSupport => "QuickSupport",
             Self::LinuxAgent => "Agente Linux",
-            Self::Ssh => "SSH directo",
-            Self::Rdp => "RDP directo",
+            Self::Ssh => "SSH",
+            Self::Rdp => "RDP",
         }
     }
 
@@ -56,7 +56,7 @@ impl ClientType {
             Self::AgentDesk => "Cliente AgentDesk instalado: control remoto, archivos, terminal y monitoreo",
             Self::QuickSupport => "QuickSupport: soporte puntual, sin instalar (se borra a los 7 días sin conexión)",
             Self::LinuxAgent => "Servidor Linux con el agente de AgentDesk: terminal, archivos y servicios",
-            Self::Ssh => "Servidor sin agente, por SSH directo (guardado solo en esta PC)",
+            Self::Ssh => "Servidor sin agente, por SSH (guardado solo en esta PC)",
             Self::Rdp => "Windows sin agente, por Escritorio remoto (guardado solo en esta PC)",
         }
     }

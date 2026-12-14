@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.26 — 2026-12-14
+
+- Barra de tareas de Windows: la vista previa de una pestaña ya no sale corrida con dos barras de pestañas; se ve la ventana tal cual, con la pestaña elegida.
+- Recientes muestra de verdad las últimas 5 conexiones que hiciste, de cualquier tipo: equipos de la lista, por ID, SSH y RDP. Reabrir las pestañas al iniciar no las cambia de orden.
+- Vista de lista: SSH y RDP aparecen como carpetas, igual que los grupos, y al elegirlas se listan sus conexiones como el resto de los equipos. Se llaman «SSH» y «RDP» (sin «directo»).
+- Consolas SSH: AltGr+tecla escribe el carácter (por ejemplo AltGr+N = ñ con teclado inglés internacional) en vez de mandar un atajo.
+
 ## 0.3.25 — 2026-12-14
 
 - Barra de tareas de Windows: al pasar el mouse por las miniaturas de una ventana con varias pestañas, la ventana cambia a esa pestaña y la vista previa la muestra marcada arriba.

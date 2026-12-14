@@ -465,6 +465,9 @@ impl Client {
 
     /// Clic en un servidor Linux: terminal directa si está configurada, si no el diálogo.
     pub fn ssh_connect(&mut self, device_id: Uuid, cx: &mut Context<Self>) {
+        if let Some(name) = self.devices.iter().find(|d| d.id == device_id).map(|d| d.hostname.clone()) {
+            self.remember_recent_device(device_id, &name);
+        }
         if self.try_quick_ssh(device_id, cx) {
             return;
         }
@@ -489,6 +492,10 @@ impl Client {
 
     pub fn open_direct_ssh_with(&mut self, id: Uuid, persist_key: Option<String>, cx: &mut Context<Self>) {
         let Some(e) = self.cfg.direct_ssh.iter().find(|e| e.id == id).cloned() else { return };
+        if persist_key.is_none() {
+            let name = if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() };
+            self.remember_recent(crate::config::RecentTarget::Ssh { id }, name);
+        }
         let addr = if e.host.contains(':') && !e.host.starts_with('[') {
             format!("[{}]:{}", e.host, e.port)
         } else {

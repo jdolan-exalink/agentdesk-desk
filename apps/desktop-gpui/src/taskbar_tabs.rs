@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_FORCE_ICONIC_REPRESENTATION, DWMWA_HAS_ICONIC_BITMAP,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, ExtTextOutW,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, ExtTextOutW,
     GdiFlush, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, ETO_OPTIONS, HBITMAP,
     HGDIOBJ, TRANSPARENT,
@@ -34,7 +34,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, KillTimer, SetTimer, WM_TIMER, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
+    GetWindowLongPtrW, GetWindowPlacement, IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TranslateMessage, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, MSG,
     PM_NOREMOVE, SC_CLOSE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
@@ -634,17 +634,14 @@ fn is_flat(px: &[u8]) -> bool {
     it.all(|c| c[..3] == first[..3])
 }
 
-/// Tamaño del área de la ventana real y su desplazamiento dentro del marco, para la vista
-/// previa. Minimizada, se usa el tamaño que tenía antes de minimizarse.
+/// Tamaño del área de la ventana real, para la vista previa, y dónde va la imagen. Windows
+/// ya la pone sobre el área de la ventana (debajo del marco), así que el desplazamiento es
+/// (0, 0): con el del marco quedaba corrida hacia abajo y se veían dos barras de pestañas.
+/// Minimizada, se usa el tamaño que tenía antes de minimizarse.
 unsafe fn preview_geometry(main: HWND) -> (u32, u32, POINT) {
     let mut cr = RECT::default();
-    let mut wr = RECT::default();
     let _ = GetClientRect(main, &mut cr);
-    let _ = GetWindowRect(main, &mut wr);
-    let mut pt = POINT { x: 0, y: 0 };
-    let _ = ClientToScreen(main, &mut pt);
     let (mut w, mut h) = ((cr.right - cr.left).max(0) as u32, (cr.bottom - cr.top).max(0) as u32);
-    let mut off = POINT { x: (pt.x - wr.left).max(0), y: (pt.y - wr.top).max(0) };
     if IsIconic(main).as_bool() || w < 32 || h < 32 {
         let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if GetWindowPlacement(main, &mut wp).is_ok() {
@@ -652,9 +649,8 @@ unsafe fn preview_geometry(main: HWND) -> (u32, u32, POINT) {
             w = (r.right - r.left).max(0) as u32;
             h = (r.bottom - r.top).max(0) as u32;
         }
-        off = POINT { x: 0, y: 0 };
     }
-    (w.clamp(64, 7680), h.clamp(64, 4320), off)
+    (w.clamp(64, 7680), h.clamp(64, 4320), POINT { x: 0, y: 0 })
 }
 
 /// Mapa de bits para la miniatura: la imagen de la sesión ajustada a lo que pide la barra,

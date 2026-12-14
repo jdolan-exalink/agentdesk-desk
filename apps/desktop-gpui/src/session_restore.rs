@@ -131,6 +131,7 @@ impl crate::Client {
             return;
         }
         let mut n = 0;
+        self.restoring_sessions = true;
         for t in list {
             match t {
                 SavedTab::Ssh { device_id, user, persist_key } => {
@@ -167,6 +168,7 @@ impl crate::Client {
                 }
             }
         }
+        self.restoring_sessions = false;
         if n > 0 {
             self.server_status = if n == 1 {
                 "Se reabrió la sesión que estaba abierta.".into()
