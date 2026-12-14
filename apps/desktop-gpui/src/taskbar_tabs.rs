@@ -27,12 +27,13 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, ETO_OPTIONS, HBITMAP,
     HGDIOBJ, TRANSPARENT,
 };
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    CreateWindowExW, DefWindowProcW, KillTimer, SetTimer, WM_TIMER, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, LoadImageW, PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW,
     SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TranslateMessage, GWLP_USERDATA, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, MSG,
@@ -45,6 +46,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// menos, pero la vista previa (apoyar el mouse sobre la miniatura) ocupa la ventana entera.
 const THUMB_MAX_W: u32 = 1600;
 const THUMB_MAX_H: u32 = 1000;
+
+/// Al apoyar el mouse en una miniatura la ventana pasa a esa pestaña; se espera este tiempo
+/// (ms) a que se redibuje antes de copiarla para la vista previa.
+const PEEK_CAPTURE_MS: u32 = 150;
+const PEEK_TIMER_ID: usize = 1;
+/// PW_CLIENTONLY | PW_RENDERFULLCONTENT: sólo el área de la ventana, incluido lo que dibuja
+/// la GPU (sin la segunda, una ventana DirectX sale negra).
+const PW_CLIENT_FULL: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x1 | 0x2);
 
 enum Cmd {
     Sync { main: isize, tabs: Vec<(u64, String)>, active: Option<u64> },
@@ -62,6 +71,8 @@ static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
 static THUMBS: Mutex<Option<HashMap<u64, (u32, u32, Vec<u8>)>>> = Mutex::new(None);
 /// Último estado enviado por ventana, para no mandar órdenes repetidas.
 static LAST: Mutex<Option<HashMap<isize, (Vec<(u64, String)>, Option<u64>)>>> = Mutex::new(None);
+/// Pestaña visible de cada ventana, según la última orden que llegó al hilo de la barra.
+static ACTIVE: Mutex<Option<HashMap<isize, u64>>> = Mutex::new(None);
 
 /// HWND de una ventana GPUI.
 pub fn hwnd_of(window: &gpui_kit::Window) -> Option<isize> {
@@ -372,6 +383,7 @@ unsafe fn handle_cmd(
 ) {
     match cmd {
         Cmd::Forget { main } => {
+            ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&main);
             for r in windows.remove(&main).unwrap_or_default() {
                 destroy_proxy(taskbar, r.hwnd);
             }
@@ -418,6 +430,21 @@ unsafe fn handle_cmd(
             }
             if let Some(r) = active.and_then(|a| list.iter().find(|r| r.key == a)) {
                 let _ = taskbar.SetTabActive(HWND(r.hwnd as *mut _), mainh, 0);
+            }
+            // Cambió la pestaña visible: las vistas previas guardadas de las otras ya no
+            // sirven (mostraban la ventana con otra pestaña); Windows las vuelve a pedir.
+            let prev = {
+                let mut a = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+                let map = a.get_or_insert_with(HashMap::new);
+                match active {
+                    Some(k) => map.insert(main, k),
+                    None => map.remove(&main),
+                }
+            };
+            if prev.is_some() && prev != active {
+                for r in list.iter().filter(|r| Some(r.key) != active) {
+                    let _ = DwmInvalidateIconicBitmaps(HWND(r.hwnd as *mut _));
+                }
             }
         }
     }
@@ -513,15 +540,31 @@ unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(0)
         }
-        // Vista previa: la imagen de la sesión del tamaño del área de la ventana real, puesta
-        // donde está esa área (Windows la muestra en el lugar de la ventana).
+        // Vista previa (mouse sobre la miniatura): la ventana real pasa a esa pestaña y se
+        // muestra tal cual, con la pestaña elegida marcada arriba. Mientras se redibuja se
+        // pone la imagen de la sesión en el lugar de su área; enseguida se reemplaza por la
+        // copia de la ventana.
         WM_DWMSENDICONICLIVEPREVIEWBITMAP => {
+            let key = (*p).key;
             let main = HWND((*p).main as *mut _);
+            let shown = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&(*p).main).copied());
+            if shown == Some(key) && set_window_preview(hwnd, main) {
+                return LRESULT(0);
+            }
+            session_switcher::request(Request::Show(key));
             let (w, h, off) = preview_geometry(main);
-            if let Some(bmp) = session_bitmap((*p).key, &(*p).label, w, h) {
+            if let Some(bmp) = session_bitmap(key, &(*p).label, w, h) {
                 let _ = DwmSetIconicLivePreviewBitmap(hwnd, bmp, Some(&off as *const POINT), 0);
                 let _ = DeleteObject(HGDIOBJ(bmp.0));
             }
+            if !IsIconic(main).as_bool() {
+                SetTimer(hwnd, PEEK_TIMER_ID, PEEK_CAPTURE_MS, None);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PEEK_TIMER_ID => {
+            let _ = KillTimer(hwnd, PEEK_TIMER_ID);
+            set_window_preview(hwnd, HWND((*p).main as *mut _));
             LRESULT(0)
         }
         WM_NCDESTROY => {
@@ -531,6 +574,64 @@ unsafe extern "system" fn proxy_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// Copia el área de la ventana real (como se ve ahora) y la pone como vista previa de la
+/// representante `proxy`. Falla si está minimizada o la copia sale vacía (toda de un color).
+unsafe fn set_window_preview(proxy: HWND, main: HWND) -> bool {
+    if IsIconic(main).as_bool() {
+        return false;
+    }
+    let (w, h, off) = preview_geometry(main);
+    let Some(bmp) = capture_client(main, w, h) else { return false };
+    let ok = DwmSetIconicLivePreviewBitmap(proxy, bmp, Some(&off as *const POINT), 0).is_ok();
+    let _ = DeleteObject(HGDIOBJ(bmp.0));
+    ok
+}
+
+/// El área de la ventana `main` (`w`×`h`) en un mapa de bits, con `PrintWindow`.
+unsafe fn capture_client(main: HWND, w: u32, h: u32) -> Option<HBITMAP> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    let dc = CreateCompatibleDC(None);
+    if bits.is_null() || dc.is_invalid() {
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        return None;
+    }
+    let old = SelectObject(dc, HGDIOBJ(bmp.0));
+    let printed = PrintWindow(main, dc, PW_CLIENT_FULL).as_bool();
+    let _ = GdiFlush();
+    SelectObject(dc, old);
+    let _ = DeleteDC(dc);
+    let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+    if !printed || is_flat(px) {
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        return None;
+    }
+    // GDI/DWM pueden dejar el alfa en 0: la vista previa tiene que ser opaca.
+    for c in px.chunks_exact_mut(4) {
+        c[3] = 255;
+    }
+    Some(bmp)
+}
+
+/// ¿Todos los píxeles (BGRA) del mismo color? (una copia que salió vacía).
+fn is_flat(px: &[u8]) -> bool {
+    let mut it = px.chunks_exact(4);
+    let Some(first) = it.next() else { return true };
+    it.all(|c| c[..3] == first[..3])
 }
 
 /// Tamaño del área de la ventana real y su desplazamiento dentro del marco, para la vista
@@ -681,7 +782,13 @@ fn blit_fit(dst: &mut [u8], w: u32, h: u32, fw: u32, fh: u32, src: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{blit_fit, downscale};
+    use super::{blit_fit, downscale, is_flat};
+
+    #[::core::prelude::v1::test]
+    fn flat_capture_is_detected() {
+        assert!(is_flat(&[0, 0, 0, 0, 0, 0, 0, 255]));
+        assert!(!is_flat(&[0, 0, 0, 0, 9, 0, 0, 0]));
+    }
 
     #[::core::prelude::v1::test]
     fn blit_fit_centers_and_letterboxes() {

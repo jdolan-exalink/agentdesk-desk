@@ -109,6 +109,10 @@ pub struct DesktopConfig {
     /// ninguna sesión abierta en este equipo. Activado por defecto.
     #[serde(default = "default_true")]
     pub auto_install_updates: bool,
+    /// Tilde «Usar mi distribución de teclado en el remoto». Destildado (lo normal): el
+    /// equipo remoto conserva la suya y no se le cambia nada.
+    #[serde(default)]
+    pub send_my_layout: bool,
 }
 
 fn default_true() -> bool {
@@ -244,6 +248,7 @@ impl Default for DesktopConfig {
             dark_mode: true,
             theme: Some(ThemeMode::DraculaDark),
             connection_history: Vec::new(),
+            send_my_layout: false,
             owner_email: String::new(),
             personal_password_set: false,
             start_with_windows: false,
@@ -301,6 +306,9 @@ pub fn app_data_dir() -> PathBuf {
     }
 }
 
+/// Conexiones recientes que se guardan (la más nueva primero).
+pub const HISTORY_MAX: usize = 5;
+
 impl DesktopConfig {
     pub fn config_path() -> PathBuf {
         app_data_dir().join("desktop_config.json")
@@ -312,6 +320,7 @@ impl DesktopConfig {
             let clean = raw.trim_start_matches('\u{feff}');
             if let Ok(mut cfg) = serde_json::from_str::<Self>(clean) {
                 cfg.server_url = normalize_server_url(&cfg.server_url);
+                cfg.connection_history.truncate(HISTORY_MAX);
                 return (cfg, path);
             }
         }
@@ -358,7 +367,7 @@ impl DesktopConfig {
                 reconnect_expires_unix,
             },
         );
-        self.connection_history.truncate(20);
+        self.connection_history.truncate(HISTORY_MAX);
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

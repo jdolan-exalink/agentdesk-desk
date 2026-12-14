@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Segundos de historia del panel en vivo.
@@ -496,6 +496,73 @@ impl Client {
         .detach();
     }
 
+    /// Empieza a seguir la actualización pedida a `did`: el aviso «actualizando…» queda
+    /// visible hasta que el equipo vuelve a estar en línea con otra versión.
+    pub fn watch_update(&mut self, did: Uuid) {
+        let d = self.devices.iter().find(|x| x.id == did);
+        let name = d.map(|x| self.device_display_name(did, "", &x.hostname)).unwrap_or_else(|| did.to_string());
+        let from = d.map(|x| norm_version(&x.agent_version)).unwrap_or_default();
+        let to = self.target_client_version();
+        self.upd_watch.retain(|w| w.device_id != did);
+        self.upd_watch.push(UpdWatch { device_id: did, name, from, to, since: Instant::now(), state: UpdState::Waiting });
+    }
+
+    /// ¿Hay alguna actualización esperando que el equipo vuelva? (se refresca más seguido).
+    pub fn update_watch_pending(&self) -> bool {
+        self.upd_watch.iter().any(|w| w.state == UpdState::Waiting)
+    }
+
+    /// Con la lista de equipos nueva: marca los que ya volvieron con otra versión y los que
+    /// no volvieron a tiempo.
+    pub fn check_update_watch(&mut self) {
+        for w in self.upd_watch.iter_mut().filter(|w| w.state == UpdState::Waiting) {
+            let back = self.devices.iter().find(|d| d.id == w.device_id).and_then(|d| {
+                let v = norm_version(&d.agent_version);
+                (d.status.to_lowercase().contains("online") && !v.is_empty() && v != w.from).then_some(v)
+            });
+            if let Some(v) = back {
+                w.state = UpdState::Done(v, Instant::now());
+            } else if w.since.elapsed() >= UPD_WATCH_TIMEOUT {
+                w.state = UpdState::TimedOut;
+            }
+        }
+    }
+
+    /// Saca del aviso los que ya volvieron hace unos segundos. Devuelve si cambió algo.
+    pub fn prune_update_watch(&mut self) -> bool {
+        let before = self.upd_watch.len();
+        self.upd_watch.retain(|w| !matches!(&w.state, UpdState::Done(_, at) if at.elapsed() >= UPD_DONE_LINGER));
+        before != self.upd_watch.len()
+    }
+
+    /// Una línea por equipo que se está actualizando: ícono + texto.
+    pub fn render_update_watch(&self, p: Palette) -> Vec<Div> {
+        self.upd_watch
+            .iter()
+            .map(|w| {
+                let (icon, color, text) = match &w.state {
+                    UpdState::Waiting => (
+                        IconName::LoaderCircle,
+                        p.accent,
+                        format!("{}: actualizando de {} a {}…", w.name, show_version(&w.from), w.to),
+                    ),
+                    UpdState::Done(v, _) => (IconName::CircleCheck, p.success, format!("{}: en línea con la {v}", w.name)),
+                    UpdState::TimedOut => (
+                        IconName::TriangleAlert,
+                        p.warning,
+                        format!("{}: no volvió en 5 min (sigue en {})", w.name, show_version(&w.from)),
+                    ),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(icon).size(px(14.)).text_color(rgb(color)))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(rgb(p.text)).child(text))
+            })
+            .collect()
+    }
+
     /// Versión que deberían tener los equipos: la que publica el servidor o, si todavía no se
     /// sabe, la de este cliente.
     pub fn target_client_version(&self) -> String {
@@ -670,8 +737,15 @@ impl Client {
                     }
                 }
                 should_refresh = res.iter().any(|(_, _, r)| r.is_ok());
+                // Los que arrancaron quedan en el aviso hasta que vuelven con la versión nueva.
+                for (did, _, r) in &res {
+                    if r.is_ok() {
+                        this.watch_update(*did);
+                    }
+                }
                 let lines: Vec<String> = res
                     .into_iter()
+                    .filter(|(_, _, r)| r.is_err())
                     .map(|(_, host, r)| match r {
                         Ok(m) => m,
                         Err(ForceUpdateErr::Locked) => format!(
@@ -777,7 +851,9 @@ impl Client {
                         let _ = this.cfg.save(&this.config_path);
                     }
                     this.force_update_popup = None;
-                    this.update_notice = msg;
+                    let _ = msg;
+                    this.update_notice.clear();
+                    this.watch_update(did);
                     if also_manage {
                         this.load_devices(cx);
                     }
@@ -1889,6 +1965,9 @@ impl Client {
             })));
 
         let mut root = div().w_full().flex().flex_col().gap_4().child(header);
+        for line in self.render_update_watch(p) {
+            root = root.child(line);
+        }
         if !self.update_notice.is_empty() {
             root = root.child(div().text_xs().text_color(rgb(p.accent)).child(self.update_notice.clone()));
         }
@@ -2373,4 +2452,39 @@ impl Client {
         .detach();
         cx.notify();
     }
+}
+
+/// Cuánto se espera a que un equipo vuelva después de pedirle que se actualice.
+const UPD_WATCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Cuánto queda a la vista el «en línea con la X» antes de irse solo.
+const UPD_DONE_LINGER: Duration = Duration::from_secs(10);
+
+/// Un equipo al que se le pidió actualizar, hasta que vuelve con la versión nueva.
+#[derive(Clone, Debug)]
+pub struct UpdWatch {
+    pub device_id: Uuid,
+    pub name: String,
+    /// Versión que tenía al pedirlo (sin la «v»).
+    pub from: String,
+    pub to: String,
+    pub since: Instant,
+    pub state: UpdState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdState {
+    /// Se está actualizando (todavía no volvió con otra versión).
+    Waiting,
+    /// Volvió en línea con esta versión.
+    Done(String, Instant),
+    /// No volvió en `UPD_WATCH_TIMEOUT`.
+    TimedOut,
+}
+
+fn norm_version(v: &str) -> String {
+    v.trim().trim_start_matches('v').to_string()
+}
+
+fn show_version(v: &str) -> &str {
+    if v.is_empty() { "—" } else { v }
 }

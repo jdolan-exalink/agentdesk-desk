@@ -1306,6 +1306,13 @@ impl Client {
     }
 
     /// Tilde «Instalar actualizaciones automáticamente» de Configuración.
+    pub fn toggle_send_my_layout(&mut self, cx: &mut Context<Self>) {
+        self.cfg.send_my_layout = !self.cfg.send_my_layout;
+        crate::local_layout::set_send_my_layout(self.cfg.send_my_layout);
+        let _ = self.cfg.save(&self.config_path);
+        cx.notify();
+    }
+
     pub fn toggle_auto_install_updates(&mut self, cx: &mut Context<Self>) {
         self.cfg.auto_install_updates = !self.cfg.auto_install_updates;
         let _ = self.cfg.save(&self.config_path);

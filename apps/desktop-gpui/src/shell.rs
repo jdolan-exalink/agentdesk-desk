@@ -2116,7 +2116,12 @@ impl Client {
             .when(!tree_mode, |d| d.child(self.groups_col_handle(p, cx)))
             .when_some(drawer, |d, dr| d.child(dr))
             // Resultado de «Actualizar» desde la lista de equipos.
-            .when(self.page == Page::Devices && !self.update_notice.is_empty(), |d| {
+            // Queda hasta que cada equipo vuelve con la versión nueva (o se cierra con la X).
+            .when(self.page == Page::Devices && (!self.update_notice.is_empty() || !self.upd_watch.is_empty()), |d| {
+                let watch = self.render_update_watch(p);
+                let notice = (!self.update_notice.is_empty()).then(|| {
+                    div().text_xs().text_color(rgb(p.text)).child(self.update_notice.clone())
+                });
                 d.child(
                     div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(
                         card(p)
@@ -2127,10 +2132,11 @@ impl Client {
                             .py_2()
                             .max_w(px(640.))
                             .child(Icon::new(IconName::ArrowDownToLine).size(px(16.)).text_color(rgb(p.accent)))
-                            .child(div().flex_1().min_w_0().text_xs().text_color(rgb(p.text)).child(self.update_notice.clone()))
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().children(watch).children(notice))
                             .child(icon_btn_sm("dev-upd-dismiss", IconName::X, "Cerrar", false, p).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.update_notice.clear();
+                                    this.upd_watch.clear();
                                     cx.notify();
                                 },
                             ))),
@@ -3280,7 +3286,10 @@ impl Client {
             return;
         }
         let pushed = self.dev_events.take_dirty();
-        let every = if self.wol_watch.is_some() || self.auto_reconnect.is_some() { 3 } else { 20 };
+        if self.prune_update_watch() {
+            cx.notify();
+        }
+        let every = if self.wol_watch.is_some() || self.auto_reconnect.is_some() || self.update_watch_pending() { 3 } else { 20 };
         if !pushed && self.last_dev_refresh.elapsed() < std::time::Duration::from_secs(every) {
             return;
         }
@@ -3313,6 +3322,7 @@ impl Client {
     /// Reemplaza la lista y resuelve la espera de Wake-on-LAN si la hay.
     pub fn apply_device_list(&mut self, list: Vec<agentdesk_protocol::DeviceDto>, cx: &mut Context<Self>) {
         self.devices = list;
+        self.check_update_watch();
         if let Some((did, name, since)) = self.wol_watch.clone() {
             let on = self.devices.iter().any(|d| d.id == did && d.status.to_lowercase().contains("online"));
             if on {
@@ -3868,6 +3878,159 @@ impl Client {
         )
     }
 
+    /// Carpeta «Recientes» del árbol: las últimas conexiones (como mucho
+    /// `config::HISTORY_MAX`), la más reciente arriba. Doble clic reconecta.
+    fn render_tree_recent(&mut self, q: &str, reserve: f32, p: Palette, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let mut tree = Vec::new();
+        let now = now_unix();
+        let mut items: Vec<(usize, crate::config::ConnectionHistoryEntry)> =
+            self.cfg.connection_history.iter().take(crate::config::HISTORY_MAX).cloned().enumerate().collect();
+        if items.is_empty() {
+            return tree;
+        }
+        if !q.is_empty() && !"recientes".contains(q) {
+            let qn = q.replace(' ', "");
+            items.retain(|(_, h)| h.hostname.to_lowercase().contains(q) || h.connection_id.replace(' ', "").contains(&qn));
+            if items.is_empty() {
+                return tree;
+            }
+        }
+        let key = "recent";
+        let collapsed = q.is_empty() && self.cfg.tree_collapsed.iter().any(|k| k == key);
+        tree.push(
+            div()
+                .id("tree-g-recent")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(36.))
+                .px(px(8.))
+                .ml(px(18.))
+                .mt(px(2.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.raised)))
+                .child(
+                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                        .size(px(14.))
+                        .text_color(rgb(p.faint)),
+                )
+                .child(Icon::new(IconName::RotateCcwClock).size(px(18.)).text_color(rgb(p.accent)))
+                .child(div().text_sm().font_semibold().child("Recientes"))
+                .child(div().flex_1())
+                .child(div().text_xs().text_color(rgb(p.faint)).child(items.len().to_string()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| k == key) {
+                        this.cfg.tree_collapsed.remove(i);
+                    } else {
+                        this.cfg.tree_collapsed.push(key.into());
+                    }
+                    let _ = this.cfg.save(&this.config_path);
+                    cx.notify();
+                })),
+        );
+        if collapsed {
+            return tree;
+        }
+        for (idx, h) in items {
+            let norm = normalize_conn_code(&h.connection_id);
+            let matched = self.devices.iter().find(|d| normalize_conn_code(&d.public_code) == norm).cloned();
+            let did_m = matched.as_ref().map(|d| d.id);
+            let aid_m = did_m.and_then(|did| self.agenda.iter().find(|a| a.device_id == Some(did)).map(|a| a.id));
+            let online = matched.as_ref().is_some_and(|d| d.status.to_lowercase().contains("online"));
+            // Nombre de la agenda si lo tiene; si no, el que tenía al conectar.
+            let label = aid_m
+                .and_then(|aid| self.agenda.iter().find(|a| a.id == aid))
+                .map(|a| a.alias.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| h.hostname.clone());
+            let rowg = SharedString::from(format!("trec-{idx}"));
+            let (host_ctx, code_ctx) = (label.clone(), h.connection_id.clone());
+            tree.push(
+                div()
+                    .id(SharedString::from(format!("tree-rec-{idx}")))
+                    .group(rowg.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(36.))
+                    .pl(px(62.))
+                    .pr(px(8. + reserve))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.raised)))
+                    .child(dot(if online { p.success } else { p.faint }))
+                    .child(match &matched {
+                        Some(d) => crate::os_icons::device_os_icon(&d.icon_kind, &d.os_name, &d.kind)
+                            .size(px(16.))
+                            .text_color(rgb(hex_color(&d.accent_color).unwrap_or(p.muted))),
+                        None => Icon::new(IconName::Monitor).size(px(16.)).text_color(rgb(p.muted)),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .text_color(rgb(if online { p.text } else { p.muted }))
+                            .child(label),
+                    )
+                    .child(div().flex_none().font_family(MONO).text_xs().text_color(rgb(p.muted)).child(group_id(&h.connection_id)))
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(p.faint))
+                            .child(crate::config::fmt_elapsed(now - h.last_connected_unix)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .w(px(30.))
+                            .justify_end()
+                            .opacity(0.)
+                            .group_hover(rowg, |s| s.opacity(1.))
+                            .child(
+                                icon_btn_sm(SharedString::from(format!("tree-rec-ctl-{idx}")), IconName::MousePointer2, "Controlar", false, p)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.reconnect_from_history(idx, Some(window), cx);
+                                    })),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if did_m.is_some() {
+                            this.selected_device_id = did_m;
+                            this.selected_direct = None;
+                        }
+                        if ev.click_count() >= 2 {
+                            this.reconnect_from_history(idx, Some(window), cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.grp_ctx_menu = None;
+                            this.dev_ctx_menu = Some(crate::DeviceContextMenu {
+                                pos: ev.position,
+                                device_id: did_m,
+                                agenda_id: aid_m,
+                                history_idx: Some(idx),
+                                hostname: host_ctx.clone(),
+                                connection_id: code_ctx.clone(),
+                                submenu: None,
+                                direct: None,
+                            });
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        tree
+    }
+
     fn render_device_tree(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let q = self.tree_filter_in.read(cx).value().trim().to_lowercase();
@@ -4020,6 +4183,8 @@ impl Client {
         let direct_match = |it: &crate::device_menu::DirectItem, q: &str| {
             it.title.to_lowercase().contains(q) || it.target.to_lowercase().contains(q)
         };
+        // «Recientes» arriba de «Mis Dispositivos»: las últimas conexiones, la más nueva arriba.
+        tree = tree.children(self.render_tree_recent(&q, reserve, p, cx));
         for (index, (g, mut devs)) in sections.into_iter().enumerate() {
             let key = g.as_ref().map(|g| g.id.to_string()).unwrap_or_else(|| "none".into());
             let gkey = Some(g.as_ref().map(|g| g.id).unwrap_or(crate::device_menu::MY_DEVICES_GROUP));

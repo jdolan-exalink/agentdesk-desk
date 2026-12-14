@@ -2,6 +2,20 @@
 //! "0000080A" = Español Latinoamérica). El visor se la manda al equipo remoto
 //! ("Layout:KLID") para que use la misma mientras dure la sesión.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// ¿Se le manda al remoto la distribución del técnico? Apagado (lo normal), se respeta la del
+/// equipo remoto: no se le cambia nada y cada tecla se escribe según su distribución.
+static SEND_MY_LAYOUT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_send_my_layout(on: bool) {
+    SEND_MY_LAYOUT.store(on, Ordering::Relaxed);
+}
+
+pub fn send_my_layout() -> bool {
+    SEND_MY_LAYOUT.load(Ordering::Relaxed)
+}
+
 /// Distribución de teclado activa en este equipo.
 pub fn current_klid() -> Option<String> {
     imp::current()

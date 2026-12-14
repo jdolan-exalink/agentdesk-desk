@@ -3881,6 +3881,29 @@ impl Client {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_install_updates(cx))))
                     },
                 ))
+                .child(row_item(
+                    IconName::Keyboard,
+                    "Usar mi distribución de teclado en el remoto",
+                    "Destildado: se respeta la del equipo remoto y no se le cambia nada. Tildado: mientras dura la sesión usa la tuya (Windows).",
+                    {
+                        let on = self.cfg.send_my_layout;
+                        div().child(div()
+                            .id("toggle-send-my-layout")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(30.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(rgb(if on { p.accent } else { p.line2 }))
+                            .bg(rgb(if on { p.accent } else { p.raised }))
+                            .text_color(rgb(0xFFFFFF))
+                            .when(on, |d| d.child(Icon::new(IconName::Check).size(px(18.))))
+                            .tooltip(crate::ui::tip(if on { "La mía" } else { "La del remoto" }))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_send_my_layout(cx))))
+                    },
+                ))
                 .when(crate::winsvc::installer_enabled(), |d| {
                     #[cfg(any(windows, target_os = "linux"))]
                     {

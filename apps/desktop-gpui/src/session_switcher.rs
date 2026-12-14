@@ -27,6 +27,8 @@ pub struct Entry {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum Request {
     Focus(u64),
+    /// Mostrar esa pestaña sin traer la ventana al frente (vista previa de la miniatura).
+    Show(u64),
     Close(u64),
 }
 
@@ -78,7 +80,7 @@ pub fn take_for(keys: &[u64]) -> Vec<Request> {
     let mut mine = Vec::new();
     q.retain(|r| {
         let k = match r {
-            Request::Focus(k) | Request::Close(k) => *k,
+            Request::Focus(k) | Request::Show(k) | Request::Close(k) => *k,
         };
         if keys.contains(&k) {
             mine.push(*r);
@@ -90,7 +92,7 @@ pub fn take_for(keys: &[u64]) -> Vec<Request> {
     // Un pedido para una sesión que ya no existe en ninguna ventana se descarta.
     let alive: Vec<u64> = snapshot().iter().map(|e| e.key).collect();
     q.retain(|r| match r {
-        Request::Focus(k) | Request::Close(k) => alive.contains(k) || keys.contains(k),
+        Request::Focus(k) | Request::Show(k) | Request::Close(k) => alive.contains(k) || keys.contains(k),
     });
     mine
 }
