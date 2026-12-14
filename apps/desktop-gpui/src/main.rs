@@ -28,8 +28,8 @@ mod session_panel;
 mod session_restore;
 mod session_switcher;
 mod session_tabs;
-#[cfg(windows)]
 mod recent;
+#[cfg(windows)]
 mod taskbar_tabs;
 mod scripts_ui;
 mod shell;
