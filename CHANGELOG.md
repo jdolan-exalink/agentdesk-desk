@@ -8,7 +8,6 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 
 - SSH a servidores Linux con contraseña de acceso de AgentDesk: abrir desde Recientes o desde el diálogo usa la contraseña guardada (antes la ignoraba y mostraba «cerrá la pestaña y volvé a abrir»). Si falta o cambió, la pestaña la pide ahí mismo y la guarda cifrada.
 - Contraseñas guardadas: los campos muestran ●●●●●●●● «guardada» y nunca dejan ver la guardada; el ojo solo muestra lo que escribís.
-- Mouse y teclado en conexiones lentas: el agente atiende primero lo que mandás (mouse, teclado) y después el video, así no quedan esperando detrás de los cuadros.
 
 ## 0.3.26 — 2026-12-14
 

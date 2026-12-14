@@ -1095,8 +1095,144 @@ async fn run_host_session(
                     break;
                 }
             }
-            // Lo que manda el visor (mouse, teclado, ACKs) va antes que el video: con `biased`,
-            // un enlace lento lleno de cuadros no debe dejar el mouse esperando en la cola.
+            _ = clip_tick.tick() => {
+                let seq = clipboard_sequence_number();
+                // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
+                // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
+                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
+                if let Some(paths) = paths {
+                    last_clip_seq = seq;
+                    if !paths.is_empty() && fs.peer_ready && allow_control {
+                        // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
+                        fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
+                    } else if !paths.is_empty() {
+                        // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
+                        let files = agentdesk_capture::legacy_clipboard_files(&paths);
+                        if !files.is_empty() {
+                            let _ = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await;
+                        }
+                    } else if let Some(txt) = read_clipboard_text() {
+                        if !txt.is_empty() && txt != last_clip_text {
+                            last_clip_text = txt.clone();
+                            let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::ClipboardText { text: txt })).await;
+                        }
+                    }
+                }
+            }
+            p2p_res = async {
+                match p2p_ep_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                p2p_ep_rx = None;
+                // A failed P2P attempt drops the sender. Matching `Some(..)` used to leave the
+                // receiver in place, the next loop polled it again and tokio panicked ("called
+                // after complete"), killing the whole session task: frozen image, no input.
+                let Ok(my_eps) = p2p_res else { continue };
+                if let Some((session_nonce, p2p_key)) = p2p_meta {
+                    let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::P2pOffer {
+                        session_nonce,
+                        p2p_key,
+                        endpoints: my_eps,
+                    })).await;
+                }
+            }
+            p2p_res = async {
+                match p2p_ch_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                p2p_ch_rx = None;
+                // A failed P2P attempt drops the sender. Matching `Some(..)` used to leave the
+                // receiver in place, the next loop polled it again and tokio panicked ("called
+                // after complete"), killing the whole session task: frozen image, no input.
+                let Ok(ch) = p2p_res else { continue };
+                let addr_str = ch.peer_addr().to_string();
+                tracing::info!(peer = %addr_str, "Direct P2P UDP channel active");
+                agentdesk_protocol::telemetry::tlog("host", format!("P2P UDP ready with {addr_str} after {} ms", t_sess.elapsed().as_millis()));
+                udp_ch = Some(ch);
+                keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::P2pReady {
+                    remote_addr: addr_str,
+                })).await;
+            }
+            udp_recv = async {
+                match udp_ch.as_ref() {
+                    Some(ch) => ch.socket().recv_from(&mut udp_buf).await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some((n, _)) = udp_recv {
+                    last_peer_rx = std::time::Instant::now();
+                    if let Some(pkt) = udp_ch.as_mut().and_then(|c| c.try_feed_datagram(&udp_buf[..n])) {
+                        match pkt {
+                            DataPacket::Input(ev) => {
+                                if allow_control {
+                                    if let Some(text) = injector.inject(&ev) {
+                                        let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text })).await;
+                                    }
+                                }
+                            }
+                            DataPacket::Control(ControlMessage::Ping { ts_ms }) => {
+                                let _ = send_adaptive_packet(&mut tunnel, &mut udp_ch, &DataPacket::Control(ControlMessage::Pong { ts_ms })).await;
+                            }
+                            DataPacket::Control(ControlMessage::FrameAck { seq, decode_ms }) => {
+                                abr.lock().unwrap().on_ack_measured(seq, decode_ms);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ = ka_tick.tick() => {
+                if last_peer_rx.elapsed() > std::time::Duration::from_secs(30) {
+                    agentdesk_capture::hostdiag::log("session ended: no packets from the viewer for 30 s");
+                    break;
+                }
+                if let Some(ch) = udp_ch.as_mut() {
+                    ch.maybe_send_keepalive().await;
+                    if !ch.is_alive() {
+                        agentdesk_protocol::telemetry::tlog("host", "P2P UDP went silent; back to relay");
+                        udp_ch = None;
+                    }
+                }
+            }
+            Some(cur_pkt) = cursor_rx.recv() => {
+                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &cur_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+                    break;
+                }
+            }
+            Some(audio_pkt) = audio_rx.recv() => {
+                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &audio_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+                    break;
+                }
+            }
+            Some(pkt) = pkt_rx.recv() => {
+                let t_send = std::time::Instant::now();
+                let via_udp = udp_ch.as_ref().map(|c| c.is_alive()).unwrap_or(false);
+                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+                    agentdesk_protocol::telemetry::tlog("host", "video send failed; ending session");
+                    break;
+                }
+                net_send.add(t_send.elapsed().as_secs_f64() * 1000.0);
+                if via_udp {
+                    net_udp_frames += 1;
+                }
+                if net_report.elapsed() >= Duration::from_secs(2) {
+                    let st = net_send.take();
+                    agentdesk_protocol::telemetry::tlog("host", format!(
+                        "net: {} video frames, {} via P2P UDP, socket send avg {:.1} ms max {:.1} ms (slow sends here also delay mouse/keyboard)",
+                        st.n, net_udp_frames, st.avg(), st.max
+                    ));
+                    net_udp_frames = 0;
+                    net_report = std::time::Instant::now();
+                }
+            }
+            Some(resources_json) = hw_rx.recv() => {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
+            }
             incoming = tunnel.recv_packet() => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
@@ -1332,144 +1468,6 @@ async fn run_host_session(
                     }
                     _ => {}
                 }
-            }
-            udp_recv = async {
-                match udp_ch.as_ref() {
-                    Some(ch) => ch.socket().recv_from(&mut udp_buf).await.ok(),
-                    None => std::future::pending().await,
-                }
-            } => {
-                if let Some((n, _)) = udp_recv {
-                    last_peer_rx = std::time::Instant::now();
-                    if let Some(pkt) = udp_ch.as_mut().and_then(|c| c.try_feed_datagram(&udp_buf[..n])) {
-                        match pkt {
-                            DataPacket::Input(ev) => {
-                                if allow_control {
-                                    if let Some(text) = injector.inject(&ev) {
-                                        let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text })).await;
-                                    }
-                                }
-                            }
-                            DataPacket::Control(ControlMessage::Ping { ts_ms }) => {
-                                let _ = send_adaptive_packet(&mut tunnel, &mut udp_ch, &DataPacket::Control(ControlMessage::Pong { ts_ms })).await;
-                            }
-                            DataPacket::Control(ControlMessage::FrameAck { seq, decode_ms }) => {
-                                abr.lock().unwrap().on_ack_measured(seq, decode_ms);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            _ = clip_tick.tick() => {
-                let seq = clipboard_sequence_number();
-                // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
-                // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
-                let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
-                if let Some(paths) = paths {
-                    last_clip_seq = seq;
-                    if !paths.is_empty() && fs.peer_ready && allow_control {
-                        // Archivos y carpetas, en streaming con progreso y sin tope de tamaño.
-                        fs.push(Uuid::new_v4(), paths, agentdesk_protocol::FsDest::Clipboard, agentdesk_protocol::FsConflict::Overwrite);
-                    } else if !paths.is_empty() {
-                        // Par viejo sin explorador v2: solo archivos sueltos hasta 64 MB.
-                        let files = agentdesk_capture::legacy_clipboard_files(&paths);
-                        if !files.is_empty() {
-                            let _ = tunnel.send_files_to_target(&files, FileDropTarget::Clipboard).await;
-                        }
-                    } else if let Some(txt) = read_clipboard_text() {
-                        if !txt.is_empty() && txt != last_clip_text {
-                            last_clip_text = txt.clone();
-                            let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::ClipboardText { text: txt })).await;
-                        }
-                    }
-                }
-            }
-            p2p_res = async {
-                match p2p_ep_rx.as_mut() {
-                    Some(rx) => rx.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                p2p_ep_rx = None;
-                // A failed P2P attempt drops the sender. Matching `Some(..)` used to leave the
-                // receiver in place, the next loop polled it again and tokio panicked ("called
-                // after complete"), killing the whole session task: frozen image, no input.
-                let Ok(my_eps) = p2p_res else { continue };
-                if let Some((session_nonce, p2p_key)) = p2p_meta {
-                    let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::P2pOffer {
-                        session_nonce,
-                        p2p_key,
-                        endpoints: my_eps,
-                    })).await;
-                }
-            }
-            p2p_res = async {
-                match p2p_ch_rx.as_mut() {
-                    Some(rx) => rx.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                p2p_ch_rx = None;
-                // A failed P2P attempt drops the sender. Matching `Some(..)` used to leave the
-                // receiver in place, the next loop polled it again and tokio panicked ("called
-                // after complete"), killing the whole session task: frozen image, no input.
-                let Ok(ch) = p2p_res else { continue };
-                let addr_str = ch.peer_addr().to_string();
-                tracing::info!(peer = %addr_str, "Direct P2P UDP channel active");
-                agentdesk_protocol::telemetry::tlog("host", format!("P2P UDP ready with {addr_str} after {} ms", t_sess.elapsed().as_millis()));
-                udp_ch = Some(ch);
-                keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::P2pReady {
-                    remote_addr: addr_str,
-                })).await;
-            }
-            _ = ka_tick.tick() => {
-                if last_peer_rx.elapsed() > std::time::Duration::from_secs(30) {
-                    agentdesk_capture::hostdiag::log("session ended: no packets from the viewer for 30 s");
-                    break;
-                }
-                if let Some(ch) = udp_ch.as_mut() {
-                    ch.maybe_send_keepalive().await;
-                    if !ch.is_alive() {
-                        agentdesk_protocol::telemetry::tlog("host", "P2P UDP went silent; back to relay");
-                        udp_ch = None;
-                    }
-                }
-            }
-            Some(cur_pkt) = cursor_rx.recv() => {
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &cur_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
-                    break;
-                }
-            }
-            Some(audio_pkt) = audio_rx.recv() => {
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &audio_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
-                    break;
-                }
-            }
-            Some(pkt) = pkt_rx.recv() => {
-                let t_send = std::time::Instant::now();
-                let via_udp = udp_ch.as_ref().map(|c| c.is_alive()).unwrap_or(false);
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
-                    agentdesk_protocol::telemetry::tlog("host", "video send failed; ending session");
-                    break;
-                }
-                net_send.add(t_send.elapsed().as_secs_f64() * 1000.0);
-                if via_udp {
-                    net_udp_frames += 1;
-                }
-                if net_report.elapsed() >= Duration::from_secs(2) {
-                    let st = net_send.take();
-                    agentdesk_protocol::telemetry::tlog("host", format!(
-                        "net: {} video frames, {} via P2P UDP, socket send avg {:.1} ms max {:.1} ms (slow sends here also delay mouse/keyboard)",
-                        st.n, net_udp_frames, st.avg(), st.max
-                    ));
-                    net_udp_frames = 0;
-                    net_report = std::time::Instant::now();
-                }
-            }
-            Some(resources_json) = hw_rx.recv() => {
-                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
             Some(ev) = fs_ev.recv() => {
                 if let agentdesk_transport::fs::FsEvent::Finished { incoming: true, ok: true, dest: agentdesk_protocol::FsDest::Clipboard, top_level, .. } = ev {
