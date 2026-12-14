@@ -6,7 +6,7 @@ pub mod wol;
 
 pub use p2p::{
     bind_p2p_udp_socket, discover_udp_candidates, extract_stun_addr_from_ws_url, punch_udp_peer,
-    send_adaptive_packet, spawn_p2p_punch, start_host_p2p_handshake, P2pUdpChannel,
+    send_adaptive_packet, send_adaptive_packet_reading, spawn_p2p_punch, start_host_p2p_handshake, P2pUdpChannel,
 };
 pub use wol::{
     build_wol_magic_packet, enumerate_local_mac_and_ips, format_mac, parse_mac,
@@ -153,6 +153,8 @@ pub struct RelayTunnel<S> {
     noise: NoiseChannel,
     peer_identity: Option<String>,
     traffic: Option<std::sync::Arc<TrafficCounters>>,
+    /// El otro extremo cerró mientras se leía dentro de `send_packet_reading`.
+    rx_closed: bool,
 }
 
 impl RelayTunnel<MaybeTlsStream<tokio::net::TcpStream>> {
@@ -203,7 +205,7 @@ where
             (hs.into_transport()?, peer)
         };
 
-        Ok(Self { ws, noise, peer_identity, traffic: None })
+        Ok(Self { ws, noise, peer_identity, traffic: None, rx_closed: false })
     }
 
     /// Clave pública Ed25519 (hex) que el otro extremo probó tener en el handshake, o `None`
@@ -227,7 +229,72 @@ where
         Ok(())
     }
 
+    /// Igual que [`send_packet`](Self::send_packet), pero mientras el socket está lento (un
+    /// cuadro de video grande en una conexión con poca subida) sigue leyendo lo que manda el
+    /// otro extremo y se lo pasa a `on_rx` en el orden en que llegó. Así el mouse y el teclado
+    /// del técnico no esperan detrás del video: antes el host no leía nada hasta terminar de
+    /// escribir el cuadro entero.
+    pub async fn send_packet_reading<F>(&mut self, pkt: &DataPacket, mut on_rx: F) -> Result<(), TransportError>
+    where
+        F: FnMut(DataPacket),
+    {
+        use futures_util::Sink;
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        let raw = pkt.encode()?;
+        let cipher = self.noise.encrypt(&raw)?;
+        if let Some(t) = &self.traffic {
+            t.add_tx(cipher.len());
+        }
+        let mut msg = Some(Message::Binary(cipher.into()));
+        std::future::poll_fn(|cx| {
+            if msg.is_some() {
+                match Pin::new(&mut self.ws).poll_ready(cx) {
+                    Poll::Ready(Ok(())) => {
+                        if let Some(m) = msg.take() {
+                            Pin::new(&mut self.ws).start_send(m)?;
+                        }
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+                    Poll::Pending => {}
+                }
+            }
+            if msg.is_none() {
+                match Pin::new(&mut self.ws).poll_flush(cx) {
+                    Poll::Ready(Ok(())) => return Poll::Ready(Ok(())),
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
+                    Poll::Pending => {}
+                }
+            }
+            // El envío espera al socket: mientras tanto se lee lo que llega.
+            while !self.rx_closed {
+                match self.ws.poll_next_unpin(cx) {
+                    Poll::Ready(Some(Ok(Message::Binary(b)))) => {
+                        if let Some(t) = &self.traffic {
+                            t.add_rx(b.len());
+                        }
+                        let plain = self.noise.decrypt(&b)?;
+                        on_rx(DataPacket::decode(&plain)?);
+                    }
+                    Poll::Ready(Some(Ok(Message::Close(_)))) | Poll::Ready(None) => {
+                        // `recv_packet` lo informa como cierre en la próxima vuelta.
+                        self.rx_closed = true;
+                    }
+                    Poll::Ready(Some(Ok(_))) => {}
+                    Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e.into())),
+                    Poll::Pending => break,
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
     pub async fn recv_packet(&mut self) -> Result<DataPacket, TransportError> {
+        if self.rx_closed {
+            return Err(TransportError::Closed);
+        }
         let cipher = recv_ws_binary(&mut self.ws).await?;
         if let Some(t) = &self.traffic {
             t.add_rx(cipher.len());
@@ -385,6 +452,56 @@ where
 
 #[cfg(test)]
 mod tests {
+    use agentdesk_protocol::{DataPacket, FrameEncoding, InputEvent, VideoFrame};
+
+    /// Un cuadro grande que no entra en el socket no frena el mouse que manda el visor.
+    #[tokio::test]
+    async fn input_arrives_while_a_big_frame_is_still_being_written() {
+        let (a, b) = tokio::io::duplex(4096);
+        let ws_host = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            a,
+            tokio_tungstenite::tungstenite::protocol::Role::Server,
+            None,
+        )
+        .await;
+        let ws_viewer = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            b,
+            tokio_tungstenite::tungstenite::protocol::Role::Client,
+            None,
+        )
+        .await;
+        let (host, viewer) = tokio::join!(
+            super::RelayTunnel::handshake_over_ws(ws_host, false),
+            super::RelayTunnel::handshake_over_ws(ws_viewer, true)
+        );
+        let (mut host, mut viewer) = (host.unwrap(), viewer.unwrap());
+
+        for i in 0..3 {
+            viewer
+                .send_packet(&DataPacket::Input(InputEvent::MouseMoveNorm { x: i as f32 / 10.0, y: 0.5 }))
+                .await
+                .unwrap();
+        }
+        let frame = DataPacket::VideoFrame(VideoFrame {
+            seq: 1,
+            timestamp_ms: 0,
+            width: 1,
+            height: 1,
+            encoding: FrameEncoding::H264AnnexB,
+            payload: vec![7u8; 1_000_000],
+        });
+        let mut got = Vec::new();
+        // El visor no lee: el envío queda trabado, pero el mouse tiene que llegar igual.
+        let res = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            host.send_packet_reading(&frame, |p| got.push(p)),
+        )
+        .await;
+        assert!(res.is_err(), "the frame cannot fit while the viewer does not read");
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|p| matches!(p, DataPacket::Input(InputEvent::MouseMoveNorm { .. }))));
+    }
+
     #[test]
     fn token_moves_from_url_to_header() {
         let (u, t) = super::split_token("wss://x/ws/agent?device_id=1&token=abc%2Bd&v=0.3.3");

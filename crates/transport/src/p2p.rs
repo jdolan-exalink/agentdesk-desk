@@ -359,6 +359,32 @@ where
     tunnel.send_packet(pkt).await
 }
 
+/// [`send_adaptive_packet`] que, si el paquete va por el relay, sigue leyendo lo que llega
+/// mientras el socket escribe (ver [`crate::RelayTunnel::send_packet_reading`]).
+pub async fn send_adaptive_packet_reading<S, F>(
+    tunnel: &mut crate::RelayTunnel<S>,
+    udp: &mut Option<P2pUdpChannel>,
+    pkt: &DataPacket,
+    on_rx: F,
+) -> Result<(), crate::TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnMut(DataPacket),
+{
+    if should_route_over_udp(pkt) {
+        if let Some(ch) = udp.as_mut() {
+            if ch.is_alive() {
+                let droppable = matches!(pkt, DataPacket::VideoFrame(_));
+                if ch.send_packet(pkt, droppable).await.is_ok() {
+                    return Ok(());
+                }
+            }
+            *udp = None;
+        }
+    }
+    tunnel.send_packet_reading(pkt, on_rx).await
+}
+
 /// Attempts direct UDP hole-punching across both LAN and STUN-discovered candidates.
 pub async fn punch_udp_peer(
     socket: Arc<UdpSocket>,
