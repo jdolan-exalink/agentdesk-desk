@@ -290,6 +290,18 @@ pub fn remember_fingerprint(code: &str, fp: &str) {
 }
 
 impl Client {
+    /// Contraseña de acceso de AgentDesk para abrir SSH en un servidor: la escrita en el
+    /// diálogo (y se guarda cifrada si el túnel la acepta) o, vacía, la guardada.
+    /// Devuelve la contraseña y si es nueva (escrita ahora).
+    fn ssh_device_password(&self, device_id: Uuid, cx: &App) -> (Option<String>, bool) {
+        let typed = self.ssh_pw_in.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            (self.cfg.device_password(device_id), false)
+        } else {
+            (Some(typed), true)
+        }
+    }
+
     /// Abre la terminal SSH integrada como pestaña (la opción por defecto).
     fn start_ssh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((device_id, hostname)) = self.ssh_prompt.clone() else { return };
@@ -313,12 +325,15 @@ impl Client {
             let (b, t) = (b2.clone(), t2.clone());
             std::thread::spawn(move || save_ssh_cred(&b, &t, device_id, &u, Some(&pw)));
         });
+        let (dev_pw, dev_pw_new) = self.ssh_device_password(device_id, cx);
+        self.ssh_pw_in.update(cx, |st, cx| st.set_value("", window, cx));
         let mut launch = crate::ssh_term::SshLaunch {
             device_id,
             hostname,
             public_code: code.clone(),
             user: user.clone(),
-            device_password: Some(self.ssh_pw_in.read(cx).value().trim().to_string()).filter(|p| !p.is_empty()),
+            device_password: dev_pw,
+            save_device_password: dev_pw_new,
             server_url: base.clone(),
             auth_token: token.clone(),
             dark: self.dark,
@@ -424,6 +439,7 @@ impl Client {
             public_code: d.public_code.clone(),
             user: user.clone(),
             device_password: self.cfg.device_password(device_id),
+            save_device_password: false,
             server_url: base.clone(),
             auth_token: token.clone(),
             dark: self.dark,
@@ -514,6 +530,7 @@ impl Client {
             public_code: label.clone(),
             user: e.user.clone(),
             device_password: None,
+            save_device_password: false,
             server_url: self.base_url(cx),
             auth_token: String::new(),
             dark: self.dark,
@@ -599,7 +616,8 @@ impl Client {
         }
         self.cfg.ssh_users.insert(device_id.to_string(), user.clone());
         let _ = self.cfg.save(&self.config_path);
-        let device_password = Some(self.ssh_pw_in.read(cx).value().trim().to_string()).filter(|p| !p.is_empty());
+        let (device_password, dev_pw_new) = self.ssh_device_password(device_id, cx);
+        let pw_to_save = device_password.clone().filter(|_| dev_pw_new);
         let base = self.base_url(cx);
         let tok = auth.token.clone();
         self.ssh_status = "Abriendo el túnel…".into();
@@ -646,6 +664,11 @@ impl Client {
             this.update(cx, |this, cx| {
                 match res {
                     Ok(()) => {
+                        if let Some(pw) = &pw_to_save {
+                            // Entró con la contraseña de acceso escrita: queda guardada (cifrada).
+                            this.cfg.set_device_password(device_id, Some(pw));
+                            let _ = this.cfg.save(&this.config_path);
+                        }
                         this.ssh_prompt = None;
                         this.connect_status = "SSH abierto en una terminal nueva".into();
                         this.load_sessions(cx);
@@ -720,6 +743,7 @@ impl Client {
         let cur_user = self.ssh_user_in.read(cx).value().trim().to_string();
         let saved_pw = self.ssh_cred(&cur_user).is_some_and(|c| c.has_password);
         let needs_device_pw = self.devices.iter().find(|d| d.id == device_id).is_none_or(|d| d.has_personal_password);
+        let device_pw_saved = self.cfg.has_device_password(device_id);
         Some(
             div()
                 .absolute()
@@ -769,7 +793,7 @@ impl Client {
                                 .flex_col()
                                 .gap(px(5.))
                                 .child(field_label(
-                                    if saved_pw { format!("Contraseña de {cur_user} · guardada") } else { format!("Contraseña de {cur_user} en el servidor") },
+                                    if saved_pw { format!("Contraseña de {cur_user} · ●●●●●●●● guardada") } else { format!("Contraseña de {cur_user} en el servidor") },
                                     p,
                                 ))
                                 .child(Input::new(&self.ssh_linux_pw_in).w_full().mask_toggle())
@@ -797,8 +821,20 @@ impl Client {
                                     .flex()
                                     .flex_col()
                                     .gap(px(5.))
-                                    .child(field_label("Contraseña de acceso de AgentDesk (la que se fijó al instalar el agente)", p))
-                                    .child(Input::new(&self.ssh_pw_in).w_full().mask_toggle()),
+                                    .child(field_label(
+                                        if device_pw_saved {
+                                            "Contraseña de acceso de AgentDesk · ●●●●●●●● guardada"
+                                        } else {
+                                            "Contraseña de acceso de AgentDesk (la que se fijó al instalar el agente)"
+                                        },
+                                        p,
+                                    ))
+                                    .child(Input::new(&self.ssh_pw_in).w_full().mask_toggle())
+                                    .when(device_pw_saved, |d| {
+                                        d.child(div().text_xs().text_color(rgb(p.faint)).child(
+                                            "Dejala vacía para usar la guardada, o escribí otra para reemplazarla.",
+                                        ))
+                                    }),
                             )
                         })
                         .when(!self.ssh_status.is_empty(), |d| {

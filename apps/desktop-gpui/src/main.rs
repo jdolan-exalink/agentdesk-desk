@@ -3587,7 +3587,7 @@ impl Client {
         self.agenda_contact_in = cx.new(|cx| InputState::new(window, cx).placeholder("Contacto / Teléfono / Email").default_value(contact));
         self.agenda_notes_in = cx.new(|cx| InputState::new(window, cx).placeholder("Notas / Descripción").default_value(notes));
         let has_pw = device_id.is_some_and(|did| self.cfg.device_passwords.contains_key(&did.to_string()));
-        let ph = if has_pw { "Guardada · escribí otra para cambiarla" } else { "Contraseña fija del equipo (opcional)" };
+        let ph = if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "Contraseña fija del equipo (opcional)" };
         self.edit_password_in = cx.new(|cx| InputState::new(window, cx).placeholder(ph).masked(true));
         self.edit_pw_clear = false;
         // Servidor Linux: usuario/contraseña SSH y cómo se abre la terminal.
@@ -8315,6 +8315,7 @@ fn main() {
                 public_code: "DEMO".into(),
                 user,
                 device_password: None,
+                save_device_password: false,
                 server_url: format!("tcp://{addr}"),
                 auth_token: String::new(),
                 dark: true,

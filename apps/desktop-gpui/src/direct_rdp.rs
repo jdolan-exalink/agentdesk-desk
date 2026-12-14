@@ -46,7 +46,7 @@ impl Client {
         self.drdp_host_in = mk(window, cx, "Host o IP", host, false);
         self.drdp_port_in = mk(window, cx, "3389", port, false);
         self.drdp_user_in = mk(window, cx, "Usuario, DOMINIO\\usuario o usuario@dominio", user, false);
-        let ph = if has_pw { "Guardada · escribí otra para cambiarla" } else { "Contraseña (opcional)" };
+        let ph = if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "Contraseña (opcional)" };
         self.drdp_pw_in = mk(window, cx, ph, String::new(), true);
         self.drdp_status.clear();
         self.drdp_fullscreen = e.as_ref().is_some_and(|e| e.fullscreen);
