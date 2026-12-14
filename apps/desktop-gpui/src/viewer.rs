@@ -2151,7 +2151,12 @@ impl RemoteSession {
             let events = self.kb.release_all();
             self.send_inputs(events);
         }
-        if active && (self.layout_sent.is_none() || self.layout_checked.elapsed() >= Duration::from_secs(2)) {
+        // Por defecto se respeta la distribución del equipo remoto; sólo con el tilde de
+        // Ajustes se le pone la del técnico.
+        if active
+            && crate::local_layout::send_my_layout()
+            && (self.layout_sent.is_none() || self.layout_checked.elapsed() >= Duration::from_secs(2))
+        {
             // El remoto usa la misma distribución de teclado que el técnico (y vuelve a la suya
             // al terminar la sesión).
             self.layout_checked = Instant::now();

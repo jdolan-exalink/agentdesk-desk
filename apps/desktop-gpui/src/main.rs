@@ -822,6 +822,8 @@ pub struct Client {
     pub force_update_pw_in: Entity<InputState>,
     /// Resultado de "Forzar actualización" en Informes (no es un error).
     pub update_notice: String,
+    /// Equipos a los que se pidió actualizar: el aviso queda hasta que vuelven con la versión nueva.
+    pub upd_watch: Vec<crate::reports_ui::UpdWatch>,
     /// Última versión del cliente que publica el servidor (llega con cada informe).
     pub latest_client_version: String,
     /// Ya se reabrieron las sesiones que quedaron abiertas al cerrar (una vez por arranque).
@@ -876,6 +878,7 @@ pub struct Client {
 impl Client {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cfg, config_path) = DesktopConfig::load();
+        crate::local_layout::set_send_my_layout(cfg.send_my_layout);
         crate::updater::set_want_beta(cfg.beta_updates);
         let dark = cfg.is_dark();
         apply_theme(cx, if dark { ThemeMode::Dark } else { ThemeMode::Light });
@@ -1182,6 +1185,7 @@ impl Client {
             force_update_popup: None,
             force_update_pw_in: mk(window, cx, "Contraseña de acceso del equipo", "", true),
             update_notice: String::new(),
+            upd_watch: Vec::new(),
             latest_client_version: String::new(),
             sessions_restored: false,
             auth: None,

@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.25 — 2026-12-14
+
+- Barra de tareas de Windows: al pasar el mouse por las miniaturas de una ventana con varias pestañas, la ventana cambia a esa pestaña y la vista previa la muestra marcada arriba.
+- El aviso «actualizando de 0.3.X a 0.3.Y» queda a la vista hasta que el equipo vuelve en línea con la versión nueva. Entonces muestra un tilde verde y se va solo; si no vuelve en 5 minutos avisa.
+- Recientes guarda las últimas 5 conexiones, la más nueva arriba. En la vista de árbol aparece como carpeta arriba de Mis Dispositivos (doble clic reconecta).
+- Teclado: ya no se le cambia la distribución de teclado al equipo remoto; se respeta la suya. Si preferís que use la tuya mientras dura la sesión, está el tilde en Ajustes.
+
 ## 0.3.24 — 2026-12-13
 
 - Al apoyar el mouse sobre la miniatura de una sesión en la barra de tareas de Windows se ve la sesión (escritorio o consola) en vez de una ventana gris "cargando".

@@ -401,6 +401,16 @@ impl SessionTabs {
                         cx.notify();
                     }
                 }
+                // Mouse sobre la miniatura de la barra de tareas: la ventana pasa a esa pestaña
+                // (así la vista previa muestra la pestaña correcta), sin robar el foco.
+                Request::Show(k) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.key() == k) {
+                        if self.active != i {
+                            self.active = i;
+                            cx.notify();
+                        }
+                    }
+                }
                 Request::Close(k) => {
                     if let Some(i) = self.tabs.iter().position(|t| t.key() == k) {
                         self.close_tab(i, cx);
