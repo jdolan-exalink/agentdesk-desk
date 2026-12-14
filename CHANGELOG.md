@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.3.27 — 2026-12-14
+
+- SSH a servidores Linux con contraseña de acceso de AgentDesk: abrir desde Recientes o desde el diálogo usa la contraseña guardada (antes la ignoraba y mostraba «cerrá la pestaña y volvé a abrir»). Si falta o cambió, la pestaña la pide ahí mismo y la guarda cifrada.
+- Contraseñas guardadas: los campos muestran ●●●●●●●● «guardada» y nunca dejan ver la guardada; el ojo solo muestra lo que escribís.
+
 ## 0.3.26 — 2026-12-14
 
 - Barra de tareas de Windows: la vista previa de una pestaña ya no sale corrida con dos barras de pestañas; se ve la ventana tal cual, con la pestaña elegida.

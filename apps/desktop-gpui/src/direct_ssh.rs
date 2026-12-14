@@ -40,7 +40,7 @@ impl Client {
         self.dssh_host_in = mk(window, cx, "Host o IP", host, false);
         self.dssh_port_in = mk(window, cx, "22", port, false);
         self.dssh_user_in = mk(window, cx, "Usuario (vacío: lo pide la terminal)", user, false);
-        let ph = if has_pw { "Guardada · escribí otra para cambiarla" } else { "Contraseña (opcional)" };
+        let ph = if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "Contraseña (opcional)" };
         self.dssh_pw_in = mk(window, cx, ph, String::new(), true);
         self.dssh_status.clear();
         self.dssh_services = e.as_ref().map(|e| e.services.clone()).unwrap_or_default();
