@@ -7,7 +7,9 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 ## 0.3.27 — 2026-12-14
 
 - SSH a servidores Linux con contraseña de acceso de AgentDesk: abrir desde Recientes o desde el diálogo usa la contraseña guardada (antes la ignoraba y mostraba «cerrá la pestaña y volvé a abrir»). Si falta o cambió, la pestaña la pide ahí mismo y la guarda cifrada.
+- RDP: si la contraseña guardada no entra, se abre directo el formulario avisándolo y la que escribas reemplaza a la guardada. Queda anotado en el log si se usó la guardada y por qué se cerró la conexión.
 - Contraseñas guardadas: los campos muestran ●●●●●●●● «guardada» y nunca dejan ver la guardada; el ojo solo muestra lo que escribís.
+- Mouse y teclado en conexiones lentas: el equipo remoto lee el mouse mientras manda la imagen (antes esperaba a terminar cada cuadro), el video baja calidad y cuadros más rápido cuando la línea se llena y la última posición del mouse siempre llega.
 
 ## 0.3.26 — 2026-12-14
 

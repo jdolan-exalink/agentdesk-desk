@@ -80,6 +80,8 @@ pub struct RdpView {
     remember: bool,
     /// Usuario y contraseña de esta conexión (para reconectar y para «Recordar»).
     creds: Option<(String, String)>,
+    /// La contraseña de `creds` es la guardada (no se escribió en esta pestaña).
+    creds_saved: bool,
     save_on_connect: bool,
     went_fullscreen: bool,
     login_error: Option<String>,
@@ -115,6 +117,16 @@ impl RdpView {
             (Some(pw), false) => Some((user.clone(), pw.clone())),
             _ => None,
         };
+        agentdesk_protocol::telemetry::tlog(
+            "viewer",
+            format!(
+                "rdp: abrir {}:{} usuario {} · contraseña guardada: {}",
+                launch.host,
+                launch.port,
+                if user.is_empty() { "(vacío)" } else { "sí" },
+                if launch.password.is_some() { "sí" } else { "no" }
+            ),
+        );
         let mut this = Self {
             phase: Phase::Login,
             cmd: None,
@@ -132,6 +144,7 @@ impl RdpView {
             user_in,
             pw_in,
             remember: true,
+            creds_saved: creds.is_some(),
             creds,
             save_on_connect: false,
             went_fullscreen: false,
@@ -511,8 +524,25 @@ impl RdpView {
                 self.notice = Some((msg, Instant::now()));
             }
             RdpEvent::Closed(reason) => {
+                agentdesk_protocol::telemetry::tlog(
+                    "viewer",
+                    format!("rdp: {}:{} cerrada: {}", self.launch.host, self.launch.port, reason.as_deref().unwrap_or("sin motivo")),
+                );
                 self.cmd = None;
                 self.close_prompt = false;
+                // La guardada no entró (la cambiaron en el servidor): el formulario directo,
+                // y la que se escriba ahí reemplaza a la guardada.
+                if self.creds_saved && self.live_since.is_none() && reason.as_deref().is_some_and(|r| r.contains("contraseña")) {
+                    self.creds_saved = false;
+                    self.creds = None;
+                    self.remember = true;
+                    self.login_error = Some(format!(
+                        "La contraseña guardada no entró: {}. Escribila de nuevo (reemplaza a la guardada).",
+                        reason.as_deref().unwrap_or_default().trim_end_matches('.')
+                    ));
+                    self.phase = Phase::Login;
+                    return;
+                }
                 if std::mem::take(&mut self.logging_off) {
                     // Al cerrar la sesión Windows corta la conexión (a veces sin aviso): listo.
                     // Solo se queda abierta la pestaña si no se pudo cerrar la sesión.
@@ -620,6 +650,7 @@ impl RdpView {
         }
         self.login_error = None;
         self.creds = Some((user, pw));
+        self.creds_saved = false;
         self.save_on_connect = self.remember;
         self.connect(window, cx);
     }
