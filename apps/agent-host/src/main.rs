@@ -1084,6 +1084,39 @@ async fn run_host_session(
     let (mut fs, mut fs_out, mut fs_ev) =
         agentdesk_transport::fs::FsEngine::new(agentdesk_transport::fs::FsRole::Host { allow: allow_control });
 
+    // Mientras un cuadro grande se escribe en una conexión lenta, el mouse y el teclado del
+    // técnico se aplican apenas llegan; el resto de lo que llega espera en `early_rx` y se
+    // procesa en el orden de siempre. Antes no se leía nada hasta terminar el cuadro.
+    let mut early_rx: std::collections::VecDeque<DataPacket> = std::collections::VecDeque::new();
+    macro_rules! send_reading {
+        ($pkt:expr) => {{
+            let mut chat_out: Vec<String> = Vec::new();
+            let sent = tokio::time::timeout(
+                Duration::from_secs(15),
+                agentdesk_transport::send_adaptive_packet_reading(&mut tunnel, &mut udp_ch, $pkt, |p| {
+                    last_peer_rx = std::time::Instant::now();
+                    match p {
+                        DataPacket::Input(ev) => {
+                            if allow_control {
+                                if let Some(text) = injector.inject(&ev) {
+                                    chat_out.push(text);
+                                }
+                            }
+                        }
+                        DataPacket::Control(ControlMessage::FrameAck { seq, decode_ms }) => {
+                            abr.lock().unwrap().on_ack_measured(seq, decode_ms);
+                        }
+                        other => early_rx.push_back(other),
+                    }
+                }),
+            )
+            .await;
+            for text in chat_out {
+                let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text })).await;
+            }
+            matches!(sent, Ok(Ok(())))
+        }};
+    }
     loop {
         tokio::select! {
             biased;
@@ -1199,20 +1232,20 @@ async fn run_host_session(
                     }
                 }
             }
-            Some(cur_pkt) = cursor_rx.recv() => {
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &cur_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+            Some(cur_pkt) = cursor_rx.recv(), if early_rx.is_empty() => {
+                if !send_reading!(&cur_pkt) { // viewer not reading for 15 s = gone
                     break;
                 }
             }
-            Some(audio_pkt) = audio_rx.recv() => {
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &audio_pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+            Some(audio_pkt) = audio_rx.recv(), if early_rx.is_empty() => {
+                if !send_reading!(&audio_pkt) { // viewer not reading for 15 s = gone
                     break;
                 }
             }
-            Some(pkt) = pkt_rx.recv() => {
+            Some(pkt) = pkt_rx.recv(), if early_rx.is_empty() => {
                 let t_send = std::time::Instant::now();
                 let via_udp = udp_ch.as_ref().map(|c| c.is_alive()).unwrap_or(false);
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), send_adaptive_packet(&mut tunnel, &mut udp_ch, &pkt)).await, Ok(Ok(()))) { // viewer not reading for 15 s = gone
+                if !send_reading!(&pkt) { // viewer not reading for 15 s = gone
                     agentdesk_protocol::telemetry::tlog("host", "video send failed; ending session");
                     break;
                 }
@@ -1233,7 +1266,12 @@ async fn run_host_session(
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
-            incoming = tunnel.recv_packet() => {
+            incoming = async {
+                match early_rx.pop_front() {
+                    Some(p) => Ok(p),
+                    None => tunnel.recv_packet().await,
+                }
+            } => {
                 last_peer_rx = std::time::Instant::now();
                 match incoming {
                     Ok(DataPacket::Input(ev)) => {
@@ -1476,8 +1514,8 @@ async fn run_host_session(
                 }
             }
             // Último: los bloques de archivo solo usan el hueco que dejan video y entrada.
-            Some(fs_pkt) = fs_out.recv() => {
-                if !matches!(tokio::time::timeout(Duration::from_secs(15), tunnel.send_packet(&fs_pkt)).await, Ok(Ok(()))) {
+            Some(fs_pkt) = fs_out.recv(), if early_rx.is_empty() => {
+                if !send_reading!(&fs_pkt) {
                     break;
                 }
             }

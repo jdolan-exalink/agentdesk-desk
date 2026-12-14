@@ -254,6 +254,9 @@ pub struct RemoteSession {
     #[allow(dead_code)]
     remote_cursor: Option<(f32, f32, bool, CursorShape)>,
     last_mouse_sent: Instant,
+    /// Última posición que el límite de 16 ms no dejó salir: se manda en el próximo tick, así
+    /// el puntero remoto no queda unos píxeles antes de donde se frenó el mouse.
+    pending_mouse: Option<(f32, f32)>,
     monitors: Vec<MonitorInfo>,
     active_monitor: usize,
 
@@ -1078,6 +1081,7 @@ impl RemoteSession {
             transport_label: "☁ Relay WSS".into(),
             remote_cursor: None,
             last_mouse_sent: Instant::now() - Duration::from_secs(1),
+            pending_mouse: None,
             monitors: Vec::new(),
             active_monitor: 0,
             audio_enabled: true,
@@ -1459,8 +1463,26 @@ impl RemoteSession {
         if self.dark { DARK } else { LIGHT }
     }
 
+    /// Antes de soltar un botón: el remoto tiene que estar donde se soltó (fin de un arrastre).
+    fn flush_pending_mouse(&mut self) {
+        if let Some((nx, ny)) = self.pending_mouse.take() {
+            self.last_mouse_norm = (nx, ny);
+            self.last_mouse_sent = Instant::now();
+            let _ = self.out_tx.send(DataPacket::Input(InputEvent::MouseMoveNorm { x: nx, y: ny }));
+        }
+    }
+
     pub(crate) fn drain_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_keyboard_focus(window);
+        if self.allow_control && self.last_mouse_sent.elapsed() >= Duration::from_millis(16) {
+            if let Some((nx, ny)) = self.pending_mouse.take() {
+                if (nx, ny) != self.last_mouse_norm {
+                    self.last_mouse_norm = (nx, ny);
+                    self.last_mouse_sent = Instant::now();
+                    let _ = self.out_tx.send(DataPacket::Input(InputEvent::MouseMoveNorm { x: nx, y: ny }));
+                }
+            }
+        }
         let mut latest_frame: Option<(u32, u32, Vec<u8>, f32)> = None;
         let mut changed = false;
 
@@ -2377,10 +2399,12 @@ impl Render for RemoteSession {
                                 if !this.allow_control {
                                     return;
                                 }
+                                let (nx, ny) = this.norm_coords(ev.position);
                                 if this.last_mouse_sent.elapsed() < Duration::from_millis(16) {
+                                    this.pending_mouse = Some((nx, ny));
                                     return;
                                 }
-                                let (nx, ny) = this.norm_coords(ev.position);
+                                this.pending_mouse = None;
                                 if (nx - this.last_mouse_norm.0).abs() > 0.002
                                     || (ny - this.last_mouse_norm.1).abs() > 0.002
                                 {
@@ -2413,6 +2437,8 @@ impl Render for RemoteSession {
                                         return;
                                     }
                                     let (nx, ny) = this.norm_coords(ev.position);
+                                    this.pending_mouse = None;
+                                    this.last_mouse_norm = (nx, ny);
                                     let _ = this.out_tx.send(DataPacket::Input(
                                         InputEvent::MouseMoveNorm { x: nx, y: ny },
                                     ));
@@ -2434,6 +2460,7 @@ impl Render for RemoteSession {
                                         return;
                                     }
                                     if this.allow_control {
+                                        this.flush_pending_mouse();
                                         let _ = this.out_tx.send(DataPacket::Input(
                                             InputEvent::MouseButton {
                                                 button: MouseBtn::Left,
@@ -2451,6 +2478,8 @@ impl Render for RemoteSession {
                                         return;
                                     }
                                     let (nx, ny) = this.norm_coords(ev.position);
+                                    this.pending_mouse = None;
+                                    this.last_mouse_norm = (nx, ny);
                                     let _ = this.out_tx.send(DataPacket::Input(
                                         InputEvent::MouseMoveNorm { x: nx, y: ny },
                                     ));
@@ -2466,6 +2495,7 @@ impl Render for RemoteSession {
                                 MouseButton::Right,
                                 cx.listener(|this, _, _, _| {
                                     if this.allow_control {
+                                        this.flush_pending_mouse();
                                         let _ = this.out_tx.send(DataPacket::Input(
                                             InputEvent::MouseButton {
                                                 button: MouseBtn::Right,

@@ -42,6 +42,13 @@ impl Default for StreamConfig {
 const ABR_QUALITY_CAP: f32 = 88.0;
 const ABR_QUALITY_FLOOR: f32 = 38.0;
 const ABR_MIN_FPS: u8 = 20;
+/// Con la cola muy llena (subida lenta del equipo remoto) se baja de 20 cuadros: menos
+/// cuadros llegan antes, y la respuesta al mouse importa más que la fluidez.
+const ABR_MIN_FPS_CONGESTED: u8 = 8;
+/// Cola (ms por encima del RTT base) a partir de la cual se manda de a 2 cuadros por vez.
+const ABR_QUEUE_TIGHT_MS: f32 = 80.0;
+/// Cola a partir de la cual se baja de [`ABR_MIN_FPS`].
+const ABR_QUEUE_CONGESTED_MS: f32 = 150.0;
 
 /// Delay-based rate controller.
 ///
@@ -99,15 +106,32 @@ impl AbrController {
     /// Frames allowed in flight: one RTT worth of frames plus headroom, so the frame rate no
     /// longer collapses on high-RTT paths (2 fixed frames capped 100 ms RTT at 20 fps), while
     /// still bounding the queue to about one RTT.
+    ///
+    /// Uses the path's base RTT, not the smoothed one: the smoothed RTT includes the queue we
+    /// are building, so on a slow uplink the window used to grow with the queue (8 frames
+    /// stuck in the pipe = every click answered a second later). Once a queue shows up, only
+    /// 2 frames may be in flight until it drains.
     pub fn window(&self) -> u64 {
-        let rtt = self.ewma_rtt_ms.unwrap_or(30.0).max(1.0);
+        if self.queue_delay_ms() > ABR_QUEUE_TIGHT_MS {
+            return 2;
+        }
+        let rtt = self.min_rtt_ms.or(self.ewma_rtt_ms).unwrap_or(30.0).max(1.0);
         let frame_ms = 1000.0 / self.config.max_fps.max(1) as f32;
         ((rtt / frame_ms).ceil() as u64 + 2).clamp(2, 8)
     }
 
-    /// Anti-bufferbloat gate with a 400 ms watchdog so lost ACKs never stall capture for long.
+    /// Anti-bufferbloat gate with a watchdog so lost ACKs never stall capture for long. The
+    /// watchdog waits at least two RTTs: on a slow path a fixed 400 ms pushed extra frames
+    /// into a queue that was simply still draining.
     pub fn can_send_now(&self) -> bool {
-        self.in_flight() < self.window() || self.last_send.elapsed() > Duration::from_millis(400)
+        let rtt = self.ewma_rtt_ms.unwrap_or(0.0);
+        let watchdog_ms = (rtt * 2.0).clamp(400.0, 1500.0) as u64;
+        self.in_flight() < self.window() || self.last_send.elapsed() > Duration::from_millis(watchdog_ms)
+    }
+
+    /// True while frames are piling up in the network: extra "sharpen" frames wait.
+    pub fn is_congested(&self) -> bool {
+        self.queue_delay_ms() > 30.0
     }
 
     pub fn on_frame_sent(&mut self, seq: u64) {
@@ -190,7 +214,8 @@ impl AbrController {
         if qd > 60.0 {
             self.quality *= 0.85;
             if self.quality <= ABR_QUALITY_FLOOR + 2.0 {
-                fps = fps.saturating_sub(10).max(ABR_MIN_FPS);
+                let min_fps = if qd > ABR_QUEUE_CONGESTED_MS { ABR_MIN_FPS_CONGESTED } else { ABR_MIN_FPS };
+                fps = fps.saturating_sub(10).max(min_fps.min(fps));
             }
         } else if qd > 30.0 {
             self.quality -= 3.0;
@@ -224,7 +249,8 @@ pub fn h264_bitrate_for(width: u32, height: u32, fps: u32, quality: u8) -> u32 {
     let q = (quality.clamp(25, 95) as f32 - 25.0) / 70.0;
     let bits_per_pixel = 0.02 + q * 0.10;
     let bps = width as f32 * height as f32 * fps.clamp(10, 60) as f32 * bits_per_pixel;
-    (bps as u32).clamp(1_500_000, 40_000_000)
+    // Piso bajo: con 1,5 Mbps fijos una subida de ADSL/4G nunca vaciaba la cola.
+    (bps as u32).clamp(500_000, 40_000_000)
 }
 
 pub struct HostStreamEncoder {
@@ -967,6 +993,7 @@ pub fn spawn_capture_worker(
                     } else if refine_left > 0
                         && h264_enc.is_some()
                         && last_video_sent.elapsed() >= Duration::from_millis(90)
+                        && !abr.lock().unwrap().is_congested()
                     {
                         refine_left -= 1;
                         is_refine = true;
@@ -1327,6 +1354,31 @@ mod tests {
         }
         assert!(abr.config.jpeg_quality < before);
         assert_eq!(abr.config.max_width, 0);
+    }
+
+    #[test]
+    fn abr_slow_uplink_keeps_the_queue_short() {
+        let mut abr = AbrController::new();
+        // Healthy start: 40 ms base RTT.
+        for seq in 1..=20u64 {
+            abr.on_frame_sent(seq);
+            abr.last_adapt = Instant::now() - Duration::from_millis(200);
+            abr.on_ack(seq, 40, 4);
+        }
+        let healthy_window = abr.window();
+        assert!(healthy_window >= 3);
+        // Uplink saturates: RTT climbs to 600 ms. The window must not grow with the queue.
+        for seq in 21..=120u64 {
+            abr.on_frame_sent(seq);
+            abr.last_adapt = Instant::now() - Duration::from_millis(200);
+            abr.on_ack(seq, 600, 4);
+        }
+        assert_eq!(abr.window(), 2, "queue building: only 2 frames in flight");
+        assert!(abr.is_congested());
+        assert!(abr.config.max_fps < ABR_MIN_FPS, "fps {}", abr.config.max_fps);
+        assert!(abr.config.max_fps >= ABR_MIN_FPS_CONGESTED);
+        // Low-bitrate floor reachable for a congested 1080p stream.
+        assert!(h264_bitrate_for(1920, 1080, abr.config.max_fps as u32, abr.config.jpeg_quality) < 1_000_000);
     }
 
     #[test]
