@@ -104,7 +104,7 @@ public class Main extends Activity {
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
             add(body,button("Cambiar servidor",false,this::changeServer),0);
-            gap(body,26);add(body,text("0.4.0-beta.1   ·   Android",13,MUTED,false),0);
+            gap(body,26);add(body,text("0.4.0   ·   Android",13,MUTED,false),0);
             return;
         }
         EditText find=add(body,input("Buscar nombre, ID o IP",false),0);find.setText(query);
@@ -249,7 +249,7 @@ public class Main extends Activity {
         });
     }
     void account(){
-        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n0.4.0-beta.1 · Favoritos locales")
+        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n0.4.0 · Favoritos locales")
             .setNegativeButton("Volver",null).setPositiveButton("Cerrar sesión",(a,i)->{
                 String old=token,host=base;
                 jobs.execute(()->{try{api(host,"auth/logout",old,new JSONObject());}catch(Exception ignored){}});

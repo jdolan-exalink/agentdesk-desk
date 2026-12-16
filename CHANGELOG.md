@@ -4,9 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.4.0-beta.1 — 2026-12-16
+## 0.4.0 — 2026-12-16
 
-- Windows instalado como servicio presenta la identidad registrada del equipo al iniciar la conexión cifrada. Esto permite que Android verifique el destino antes de mostrar el escritorio.
+- Nueva app de AgentDesk para Android (8 o posterior), en Descargas. Conectás a un equipo con su ID y contraseña y lo manejás con el dedo: toque para clic, pulsación larga para clic derecho, arrastrar, y zoom o desplazamiento con dos dedos. Funciona en vertical y en horizontal.
+- En Android hay teclado para escribir en el equipo remoto y botón Salir para cortar la sesión. La sesión también se cierra al dejar la app en segundo plano.
+- La app de Android abre la libreta: ingresás con tu correo, contraseña y código MFA, y ves los grupos, la búsqueda, los favoritos y los recientes.
+- Android trae terminal SSH para servidores Linux.
+- Antes de mostrar el escritorio, Android verifica la identidad del equipo. Los equipos con Windows instalado como servicio ahora la presentan al conectar; actualizalos a 0.4.0 para conectarte desde el teléfono.
 
 ## 0.3.27 — 2026-12-14
 

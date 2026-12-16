@@ -86,7 +86,9 @@ Invoke-Checked "$bt/zipalign.exe" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 if(!$release -and !(Test-Path $Keystore)){
     Invoke-Checked "$Jdk/bin/keytool.exe" -genkeypair -keystore $Keystore -alias preview -storepass android -keypass android -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=AgentDesk Local Preview'
 }
-$apk=if($release){New-Item -Force -Type Directory "$dist/release" | Out-Null; "$dist/release/AgentDesk-0.4.0-beta.1.apk"}else{"$dist/AgentDesk-0.4.0-beta.1.apk"}
+# El nombre sale de android:versionName del manifiesto.
+$ver=([xml](Get-Content -Raw "$PSScriptRoot/AndroidManifest.xml")).manifest.versionName
+$apk=if($release){New-Item -Force -Type Directory "$dist/release" | Out-Null; "$dist/release/AgentDesk-v$ver-android.apk"}else{"$dist/AgentDesk-$ver-preview.apk"}
 Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass $ksPass --out $apk "$out/aligned.apk"
 Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" verify --verbose $apk
 Invoke-Checked "$bt/zipalign.exe" -c 4 $apk

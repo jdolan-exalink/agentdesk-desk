@@ -93,7 +93,7 @@ final class Remote extends WebSocketListener {
             });
             send(Wire.ack(seq,(int)(SystemClock.elapsedRealtime()-start)));
         }catch(Exception e){finish(ready?"No se pudo interpretar la transmisión.":message.size()==96?
-            "El equipo no presentó su identidad. Si usa el servicio de Windows, actualizá el equipo remoto a 0.4.0-beta.1.":
+            "El equipo no presentó su identidad. Si usa el servicio de Windows, actualizá el equipo remoto a 0.4.0.":
             "No se pudo verificar la identidad del equipo. Conexión cancelada.");}
     }
     void tile(ByteBuffer buf,int codec,int x,int y,int w,int h,int n,boolean rgba){
