@@ -173,7 +173,7 @@ public class Main extends Activity {
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("title")).setNegativeButton("Volver",null);
         if(!online(d))details+="\n\nEquipo sin conexión.";
         else if("server".equals(d.optString("kind")))dialog.setPositiveButton("Abrir SSH",(a,i)->sshDialog(d));
-        else dialog.setPositiveButton("Conectar",(a,i)->connectDialog(d));
+        else dialog.setPositiveButton("Conectar",(a,i)->{if(token.isEmpty())connectDialog(d);else managedConnect(d,null,false);});
         dialog.setMessage(details).show();
     }
     LinearLayout form(){LinearLayout l=box(false);l.setPadding(dp(20),dp(12),dp(20),dp(8));return l;}
@@ -194,14 +194,18 @@ public class Main extends Activity {
         });
     }
     static class Problem extends IOException {Problem(String s){super(s);}}
-    String api(String host,String path,String bearer,JSONObject body)throws Exception{
+    /** El servidor pide la contraseña del equipo (no hay una guardada en la cuenta). */
+    static class NeedPassword extends Problem {NeedPassword(){super("Ingresá la contraseña del equipo.");}}
+    String api(String host,String path,String bearer,JSONObject body)throws Exception{return api(host,path,bearer,body,"POST");}
+    String api(String host,String path,String bearer,JSONObject body,String method)throws Exception{
         Request.Builder rb=new Request.Builder().url(host+"/api/v1/"+path);
         if(!bearer.isEmpty())rb.header("Authorization","Bearer "+bearer);
-        if(body!=null)rb.post(RequestBody.create(MediaType.parse("application/json"),body.toString()));
+        if(body!=null)rb.method(method,RequestBody.create(MediaType.parse("application/json"),body.toString()));
         try(Response r=http.newCall(rb.build()).execute()){
             String payload=r.body().string();
             if(r.isSuccessful())return payload;
             if(r.code()==429)throw new Problem("Demasiados intentos. Esperá antes de volver a probar.");
+            if(r.code()==401&&payload.contains("device_password_required"))throw new NeedPassword();
             if(path.endsWith("/ssh")){
                 if(payload.contains("device_password_required"))throw new Problem("Ingresá también la contraseña de acceso de AgentDesk del servidor.");
                 if(payload.contains("contraseña del servidor incorrecta"))throw new Problem("Contraseña de acceso de AgentDesk incorrecta.");
@@ -286,33 +290,89 @@ public class Main extends Activity {
             return ()->{devices.clear();devices.addAll(result);home();if(missing)notifyUser("No se pudieron cargar todos los grupos o alias.");};
         });
     }
+    /** Guarda en la cuenta (en segundo plano) la contraseña fija del equipo: sigue al técnico a todos sus dispositivos. */
+    void saveDevicePassword(String host,String bearer,String id,String pw){
+        if(bearer.isEmpty()||pw.isEmpty())return;
+        jobs.execute(()->{try{api(host,"devices/"+UUID.fromString(id)+"/saved-password",bearer,new JSONObject().put("password",pw),"PUT");}catch(Exception ignored){}});
+    }
+    /** SSH: usa el usuario y la contraseña de Linux guardados en la cuenta (como la PC); si no hay, los pide. */
     void sshDialog(JSONObject d){
+        String id=d.optString("id"),host=base,bearer=token;
+        runTask("Buscando credenciales guardadas…",()->{
+            JSONArray creds=new JSONArray(api(host,"devices/"+UUID.fromString(id)+"/ssh-credentials",bearer,null));
+            for(int i=0;i<creds.length();i++){
+                JSONObject c=creds.getJSONObject(i);
+                if(!c.optBoolean("has_password"))continue;
+                JSONObject rev=new JSONObject(api(host,"devices/"+UUID.fromString(id)+"/ssh-credentials/reveal",bearer,new JSONObject().put("username",c.getString("username"))));
+                String user=rev.getString("username"),secret=rev.getString("password");
+                return ()->openSsh(d,user,secret,"",false,false);
+            }
+            return ()->sshForm(d,null);
+        });
+    }
+    void sshForm(JSONObject d,String user){
         LinearLayout l=form();
         add(l,text("Credenciales de Linux",14,MUTED,true),0);gap(l,8);
-        EditText login=add(l,input("Usuario SSH",false),0);gap(l,8);
-        EditText password=add(l,input("Contraseña SSH",true),0);gap(l,14);
-        add(l,text("Si el agente exige una contraseña adicional",13,MUTED,false),0);gap(l,6);
-        EditText access=add(l,input("Acceso de AgentDesk",true),0);
+        EditText login=add(l,input("Usuario SSH",false),0);if(user!=null)login.setText(user);gap(l,8);
+        EditText password=add(l,input("Contraseña SSH",true),0);gap(l,8);
+        CheckBox keep=add(l,new CheckBox(this),0);keep.setText("Guardar en mi cuenta");keep.setChecked(true);
         dialog("SSH · "+d.optString("title"),l,"Conectar",()->{
-            String username=login.getText().toString().trim(),secret=password.getText().toString(),extra=access.getText().toString();
+            String username=login.getText().toString().trim(),secret=password.getText().toString();
             if(username.isEmpty()||secret.isEmpty()){notifyUser("Completá usuario y contraseña de Linux.");return;}
-            String id=d.optString("id"),host=base,bearer=token;
-            runTask("Abriendo túnel SSH…",()->{
-                JSONObject req=new JSONObject();
-                if(!extra.isEmpty())req.put("device_password",extra);
-                JSONObject res=new JSONObject(api(host,"devices/"+UUID.fromString(id)+"/ssh",bearer,req));
-                String path=res.getString("relay_path");
-                if(!path.equals("/ws/relay/"+UUID.fromString(res.getString("session_id"))))throw new Problem("Ruta de conexión inesperada.");
-                Request request=new Request.Builder().url(host+path+"?role=viewer")
-                    .header("Authorization","Bearer "+res.getString("viewer_relay_token")).build();
-                return ()->{
-                    if(!foreground)return;
-                    try{
-                        terminal=new TerminalPage(this,d.optString("title"),pref(d,"sshKey"),request,username,secret);
-                        prefs.edit().putLong(pref(d,"recent"),System.currentTimeMillis()).apply();
-                    }catch(RuntimeException e){leave("No se pudo iniciar la terminal. Verificá Android System WebView.");}
-                };
-            });
+            openSsh(d,username,secret,"",keep.isChecked(),false);
+        });
+    }
+    /** Pide solo la contraseña de acceso de AgentDesk del equipo (cuando la cuenta no la tiene). */
+    void askDevicePassword(JSONObject d,String title,java.util.function.BiConsumer<String,Boolean> then){
+        LinearLayout l=form();add(l,text("Contraseña de acceso de AgentDesk de "+d.optString("title"),13,MUTED,false),0);gap(l,8);
+        EditText pw=add(l,input("Contraseña del equipo",true),0);gap(l,8);
+        CheckBox keep=add(l,new CheckBox(this),0);keep.setText("Guardar en mi cuenta");keep.setChecked(true);
+        dialog(title,l,"Conectar",()->{
+            String p=pw.getText().toString();
+            if(p.isEmpty()){notifyUser("Ingresá la contraseña del equipo.");return;}
+            then.accept(p,keep.isChecked());
+        });
+    }
+    void openSsh(JSONObject d,String username,String secret,String access,boolean saveLinux,boolean saveAccess){
+        String id=d.optString("id"),host=base,bearer=token;
+        runTask("Abriendo túnel SSH…",()->{
+            JSONObject req=new JSONObject();
+            if(!access.isEmpty())req.put("device_password",access);
+            JSONObject res;
+            try{res=new JSONObject(api(host,"devices/"+UUID.fromString(id)+"/ssh",bearer,req));}
+            catch(NeedPassword e){return ()->askDevicePassword(d,"SSH · "+d.optString("title"),(p,keep)->openSsh(d,username,secret,p,saveLinux,keep));}
+            if(saveAccess)saveDevicePassword(host,bearer,id,access);
+            if(saveLinux)try{api(host,"devices/"+UUID.fromString(id)+"/ssh-credentials",bearer,new JSONObject().put("username",username).put("password",secret),"PUT");}catch(Exception ignored){}
+            String path=res.getString("relay_path");
+            if(!path.equals("/ws/relay/"+UUID.fromString(res.getString("session_id"))))throw new Problem("Ruta de conexión inesperada.");
+            Request request=new Request.Builder().url(host+path+"?role=viewer")
+                .header("Authorization","Bearer "+res.getString("viewer_relay_token")).build();
+            return ()->{
+                if(!foreground)return;
+                try{
+                    terminal=new TerminalPage(this,d.optString("title"),pref(d,"sshKey"),request,username,secret);
+                    prefs.edit().putLong(pref(d,"recent"),System.currentTimeMillis()).apply();
+                }catch(RuntimeException e){leave("No se pudo iniciar la terminal. Verificá Android System WebView.");}
+            };
+        });
+    }
+    /** Desde la libreta, igual que la PC: con la sesión de la cuenta, sin pedir aceptación y con la contraseña guardada. */
+    void managedConnect(JSONObject d,String typed,boolean save){
+        String id=d.optString("id"),host=base,bearer=token;
+        runTask("Conectando…",()->{
+            JSONObject body=new JSONObject().put("device_id",UUID.fromString(id).toString()).put("allow_control",true)
+                .put("allow_clipboard",false).put("allow_files",false);
+            if(typed!=null)body.put("device_password",typed);
+            JSONObject answer;
+            try{answer=new JSONObject(api(host,"sessions",bearer,body));}
+            catch(NeedPassword e){return ()->askDevicePassword(d,d.optString("title"),(p,keep)->managedConnect(d,p,keep));}
+            if(save&&typed!=null)saveDevicePassword(host,bearer,id,typed);
+            String path=answer.getString("relay_ws_path"),pk=answer.getString("device_pubkey");
+            if(!path.matches("/ws/relay/[a-fA-F0-9-]{36}")||!pk.matches("[a-fA-F0-9]{64}")||!pk.equalsIgnoreCase(d.getString("ed25519_pubkey")))
+                throw new Problem("La identidad no coincide con el equipo seleccionado.");
+            Request request=new Request.Builder().url(host+path+"?role=viewer")
+                .header("Authorization","Bearer "+answer.getString("viewer_relay_token")).build();
+            return ()->startRemote(d,d.optString("title"),pk,true,request);
         });
     }
     void connectDialog(JSONObject device){
@@ -321,7 +381,7 @@ public class Main extends Activity {
         if(device!=null){id.setText(device.optString("public_code"));id.setEnabled(false);}
         gap(l,8);EditText password=add(l,input("Contraseña del equipo",true),0);
         CheckBox control=add(l,new CheckBox(this),0);control.setText("Permitir control táctil");control.setChecked(true);
-        CheckBox consent=add(l,new CheckBox(this),0);consent.setText("Pedir aceptación en el equipo");consent.setChecked(true);
+        CheckBox consent=add(l,new CheckBox(this),0);consent.setText("Pedir aceptación en el equipo");consent.setChecked(false);
         dialog(device==null?"Conectar por ID":device.optString("title"),l,"Conectar",()->{
             String code=id.getText().toString().replaceAll("[^a-zA-Z0-9]","").toUpperCase(Locale.ROOT);
             String pw=password.getText().toString();
