@@ -6,8 +6,11 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 
 ## 0.4.1 — 2026-12-16
 
-- La app de Android se actualiza desde adentro, como la de Windows: al abrirla busca versión nueva (cada 6 horas como máximo) y ofrece instalarla. También está «Buscar actualizaciones» en el inicio y «Actualizar app» en la cuenta.
-- Antes de instalar, la app verifica la firma de la versión y el SHA-256 del APK descargado. La primera vez Android pide permitir que AgentDesk instale apps.
+- Las contraseñas de los equipos que guardás quedan en tu cuenta y te siguen a cualquier PC, Mac, Linux o celular donde inicies sesión. Las que ya tenías guardadas en esta PC se suben solas. El servidor las guarda cifradas y nunca las manda a los dispositivos.
+- Equipos con el mouse configurado para zurdo: el clic izquierdo llegaba como derecho (desde la PC y desde el celular). Ahora se respeta el botón principal, como en TeamViewer.
+- Android: desde la libreta se conecta igual que la PC, con tu sesión y sin pedir aceptación en el equipo. Si la cuenta no tiene la contraseña del equipo, la pide una vez y la guarda.
+- Android: las consolas SSH usan el usuario y la contraseña de Linux guardados en tu cuenta y la contraseña de acceso del servidor; si falta algo, pide solo eso.
+- Android: la app se actualiza desde adentro, como la de Windows. Al abrirla busca versión nueva (cada 6 horas como máximo) y ofrece instalarla; también está «Buscar actualizaciones» en el inicio y «Actualizar app» en la cuenta. Antes de instalar verifica la firma y el SHA-256. La primera vez Android pide permitir que AgentDesk instale apps.
 
 ## 0.4.0 — 2026-12-16
 
