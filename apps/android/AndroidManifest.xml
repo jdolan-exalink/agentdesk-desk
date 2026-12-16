@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="ar.com.dolan.agentdesk.preview" android:versionCode="40100" android:versionName="0.4.0">
+    package="ar.com.dolan.agentdesk.preview" android:versionCode="40200" android:versionName="0.4.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:label="AgentDesk α" android:allowBackup="false" android:usesCleartextTraffic="false"
         android:icon="@drawable/agentdesk" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".Main" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
