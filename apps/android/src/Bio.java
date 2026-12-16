@@ -62,7 +62,7 @@ final class Bio {
                 @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){then.accept(r.getCryptoObject().getCipher());}
                 @Override public void onAuthenticationError(int code,CharSequence msg){
                     if(code!=BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED&&code!=BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                        &&code!=BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON)m.notifyUser(String.valueOf(msg));
+                        &&code!=13 /* BIOMETRIC_ERROR_NEGATIVE_BUTTON (no está en el SDK público) */)m.notifyUser(String.valueOf(msg));
                 }
             });
     }
