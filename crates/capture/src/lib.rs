@@ -59,6 +59,28 @@ pub fn legacy_clipboard_files(paths: &[std::path::PathBuf]) -> Vec<std::path::Pa
 use agentdesk_protocol::FrameEncoding;
 #[allow(unused_imports)]
 use agentdesk_protocol::{CursorShape, InputEvent, MonitorInfo, MouseBtn};
+/// Con el mouse para zurdo el botón principal es el derecho: intercambia izquierdo y derecho
+/// (el del medio queda igual).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn swap_primary(button: MouseBtn) -> MouseBtn {
+    match button {
+        MouseBtn::Left => MouseBtn::Right,
+        MouseBtn::Right => MouseBtn::Left,
+        MouseBtn::Middle => MouseBtn::Middle,
+    }
+}
+
+#[cfg(test)]
+mod swap_primary_tests {
+    use super::*;
+    #[test]
+    fn swaps_left_and_right_only() {
+        assert!(matches!(swap_primary(MouseBtn::Left), MouseBtn::Right));
+        assert!(matches!(swap_primary(MouseBtn::Right), MouseBtn::Left));
+        assert!(matches!(swap_primary(MouseBtn::Middle), MouseBtn::Middle));
+    }
+}
+
 use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
 use thiserror::Error;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
@@ -385,7 +407,7 @@ pub mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorInfo, GetCursorPos, GetSystemMetrics, LoadCursorW, SystemParametersInfoW, CURSORINFO,
         CURSOR_SHOWING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS,
-        IDC_SIZEWE, IDC_WAIT, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+        IDC_SIZEWE, IDC_WAIT, SM_SWAPBUTTON, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
         SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPIF_SENDCHANGE, SPI_GETDESKWALLPAPER,
         SPI_SETDESKWALLPAPER,
     };
@@ -1176,6 +1198,14 @@ pub mod win {
                     }
                 }
                 InputEvent::MouseButton { button, pressed } => {
+                    // SendInput manda botones físicos: con el mouse configurado para zurdo,
+                    // Windows invierte izquierdo y derecho. El visor manda el botón lógico
+                    // (principal / secundario), así que se compensa como hace TeamViewer.
+                    let button: MouseBtn = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+                        swap_primary(*button)
+                    } else {
+                        *button
+                    };
                     let flags = match (button, pressed) {
                         (MouseBtn::Left, true) => MOUSEEVENTF_LEFTDOWN,
                         (MouseBtn::Left, false) => MOUSEEVENTF_LEFTUP,
