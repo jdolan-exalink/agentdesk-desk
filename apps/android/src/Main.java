@@ -29,6 +29,7 @@ public class Main extends Activity {
     ScrollView scroll;
     Remote remote;
     TerminalPage terminal;
+    Updater updater;
     boolean busy,foreground;
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     GradientDrawable shape(int color,int radius){
@@ -88,6 +89,7 @@ public class Main extends Activity {
             v.setPadding(l,t,r,b);return i;
         });
         setContentView(root);home();
+        updater=new Updater(this);updater.check(false);
     }
     void home(){
         initPage();
@@ -104,7 +106,8 @@ public class Main extends Activity {
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
             add(body,button("Cambiar servidor",false,this::changeServer),0);
-            gap(body,26);add(body,text("0.4.0   ·   Android",13,MUTED,false),0);
+            gap(body,10);add(body,button("Buscar actualizaciones",false,()->updater.check(true)),0);
+            gap(body,26);add(body,text(Updater.installed(this)+"   ·   Android",13,MUTED,false),0);
             return;
         }
         EditText find=add(body,input("Buscar nombre, ID o IP",false),0);find.setText(query);
@@ -249,8 +252,8 @@ public class Main extends Activity {
         });
     }
     void account(){
-        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n0.4.0 · Favoritos locales")
-            .setNegativeButton("Volver",null).setPositiveButton("Cerrar sesión",(a,i)->{
+        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n"+Updater.installed(this)+" · Favoritos locales")
+            .setNegativeButton("Volver",null).setNeutralButton("Actualizar app",(a,i)->updater.check(true)).setPositiveButton("Cerrar sesión",(a,i)->{
                 String old=token,host=base;
                 jobs.execute(()->{try{api(host,"auth/logout",old,new JSONObject());}catch(Exception ignored){}});
                 token=user=query=scope="";filter=0;devices.clear();collapsed.clear();home();
@@ -373,6 +376,6 @@ public class Main extends Activity {
     @Override protected void onStart(){super.onStart();foreground=true;}
     @Override protected void onStop(){foreground=false;super.onStop();if(remote!=null||terminal!=null)leave("Sesión cerrada al salir de la app.");}
     @Override protected void onDestroy(){
-        epoch++;if(remote!=null)remote.stop();if(terminal!=null)terminal.close();http.dispatcher().cancelAll();jobs.shutdownNow();super.onDestroy();
+        epoch++;if(updater!=null)updater.close();if(remote!=null)remote.stop();if(terminal!=null)terminal.close();http.dispatcher().cancelAll();jobs.shutdownNow();super.onDestroy();
     }
 }

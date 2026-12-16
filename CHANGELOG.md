@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.1 — 2026-12-16
+
+- La app de Android se actualiza desde adentro, como la de Windows: al abrirla busca versión nueva (cada 6 horas como máximo) y ofrece instalarla. También está «Buscar actualizaciones» en el inicio y «Actualizar app» en la cuenta.
+- Antes de instalar, la app verifica la firma de la versión y el SHA-256 del APK descargado. La primera vez Android pide permitir que AgentDesk instale apps.
+
 ## 0.4.0 — 2026-12-16
 
 - Nueva app de AgentDesk para Android (8 o posterior), en Descargas. Conectás a un equipo con su ID y contraseña y lo manejás con el dedo: toque para clic, pulsación larga para clic derecho, arrastrar, y zoom o desplazamiento con dos dedos. Funciona en vertical y en horizontal.
