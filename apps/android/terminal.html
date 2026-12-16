@@ -1,0 +1,62 @@
+<!doctype html><html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' file:; style-src 'unsafe-inline' file:; connect-src 'none'">
+<link rel="stylesheet" href="xterm.css">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#101827;color:#dbe7ff;font:14px sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}#term{flex:1;min-height:0;padding:5px;touch-action:none}
+#bar{display:flex;flex-wrap:wrap;gap:3px;padding:4px;background:#19253b}
+button{border:none;border-radius:6px;min-width:38px;min-height:39px;flex:1;background:#273852;color:inherit;font:14px sans-serif}
+button.active,button:active{background:#2462db}#size{color:#97baff;font-size:11px;align-self:center}
+</style>
+<div id="term"></div><div id="bar"></div>
+<script src="xterm.js"></script><script src="addon-fit.js"></script>
+<script>
+const el=document.getElementById('term'),bar=document.getElementById('bar')
+const term=new Terminal({fontFamily:'monospace',fontSize:15,scrollback:3000,lineHeight:1.12,
+  cursorBlink:true,theme:{background:'#101827',foreground:'#e0edff',cursor:'#76b7ff'}})
+const fit=new FitAddon.FitAddon()
+term.loadAddon(fit);term.open(el)
+let ctrl=false,alt=false,pinch=null,started=false
+const enc=new TextEncoder()
+function send(text){
+  if(ctrl&&text.length===1)text=String.fromCharCode(text.toUpperCase().charCodeAt(0)&31)
+  if(alt)text=String.fromCharCode(27)+text
+  ctrl=alt=false
+  bar.querySelectorAll('.active').forEach(b=>b.classList.remove('active'))
+  const bytes=enc.encode(text)
+  for(let i=0;i<bytes.length;i+=4096)Bridge.input(btoa(String.fromCharCode(...bytes.slice(i,i+4096))))
+}
+function receive(data){term.write(Uint8Array.from(atob(data),c=>c.charCodeAt(0)))}
+function resize(){
+  if(el.clientWidth<30||el.clientHeight<40)return
+  fit.fit()
+  size.textContent=term.cols+'×'+term.rows
+  Bridge.resize(term.cols,term.rows)
+  if(!started){started=true;Bridge.ready()}
+}
+function zoom(n){term.options.fontSize=Math.max(10,Math.min(26,Math.round(n)));resize()}
+const esc=String.fromCharCode(27), keys={'Esc':esc,'Tab':String.fromCharCode(9),'Ctrl':'','Alt':'',
+  '↑':esc+'[A','↓':esc+'[B','←':esc+'[D','→':esc+'[C','Home':esc+'[H','End':esc+'[F',
+  'Pg↑':esc+'[5~','Pg↓':esc+'[6~','/':'/','|':'|','−A':'','+A':''}
+for(const [key,val] of Object.entries(keys)){
+  const b=document.createElement('button');b.textContent=key;bar.appendChild(b)
+  b.onmousedown=e=>e.preventDefault()
+  b.onclick=()=>{
+    if(key==='Ctrl')b.classList.toggle('active',ctrl=!ctrl)
+    else if(key==='Alt')b.classList.toggle('active',alt=!alt)
+    else if(!val)zoom(term.options.fontSize+(key==='+A'?1:-1))
+    else send(val)
+    if(val||key==='Ctrl'||key==='Alt')term.focus()
+  }
+}
+const size=document.createElement('span');size.id='size';bar.appendChild(size)
+term.onData(send)
+function distance(e){const [a,b]=e.touches;return Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)}
+el.addEventListener('touchstart',e=>{if(e.touches.length===2)pinch=[distance(e),term.options.fontSize]})
+el.addEventListener('touchmove',e=>{if(pinch&&e.touches.length===2){e.preventDefault();zoom(pinch[1]*distance(e)/Math.max(1,pinch[0]))}},{passive:false})
+el.addEventListener('touchend',()=>pinch=null)
+new ResizeObserver(()=>requestAnimationFrame(resize)).observe(el)
+window.addEventListener('resize',resize);requestAnimationFrame(resize)
+</script></html>
