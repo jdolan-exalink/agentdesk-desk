@@ -1,9 +1,22 @@
-param([string]$Sdk, [string]$Jdk, [string]$Keystore)
+# Firma: sin parámetros usa la clave de prueba target/android-sdk/preview.p12 (solo desarrollo).
+# Release: -Keystore o $env:AGENTDESK_ANDROID_KEYSTORE apuntan a la clave real, con la contraseña
+# en un archivo (-KeystorePassFile o $env:AGENTDESK_ANDROID_KEYSTORE_PASS_FILE) o en la variable
+# $env:AGENTDESK_ANDROID_KEYSTORE_PASS. La contraseña nunca pasa por la línea de comandos.
+param([string]$Sdk, [string]$Jdk, [string]$Keystore, [string]$KeystorePassFile, [string]$KeyAlias)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 if (!$Sdk) { $Sdk="$root/target/android-sdk" }
 if (!$Jdk) { $Jdk=if(Test-Path "$HOME/tools/jdk-21/bin/javac.exe"){"$HOME/tools/jdk-21"}else{$env:JAVA_HOME} }
-if (!$Keystore) { $Keystore="$Sdk/preview.p12" }
+if (!$Keystore) { $Keystore=$env:AGENTDESK_ANDROID_KEYSTORE }
+if (!$KeystorePassFile) { $KeystorePassFile=$env:AGENTDESK_ANDROID_KEYSTORE_PASS_FILE }
+$release=[bool]$Keystore
+if ($release) {
+    if (!(Test-Path $Keystore)) { throw "No existe la clave de firma $Keystore" }
+    if (!$KeyAlias) { $KeyAlias=if($env:AGENTDESK_ANDROID_KEY_ALIAS){$env:AGENTDESK_ANDROID_KEY_ALIAS}else{'agentdesk'} }
+    $ksPass=if($KeystorePassFile){"file:$((Resolve-Path $KeystorePassFile).Path)"}elseif($env:AGENTDESK_ANDROID_KEYSTORE_PASS){'env:AGENTDESK_ANDROID_KEYSTORE_PASS'}else{throw 'Falta la contraseña de la clave release (KeystorePassFile o AGENTDESK_ANDROID_KEYSTORE_PASS)'}
+} else {
+    $Keystore="$Sdk/preview.p12"; $KeyAlias='preview'; $ksPass='pass:android'
+}
 $out="$root/target/android-build"
 $dist="$root/dist/android"
 $bt="$Sdk/build/android-15"
@@ -61,11 +74,11 @@ Invoke-Checked "$Jdk/bin/jar.exe" cf "$out/classes.jar" -C $classes .
 Invoke-Checked "$Jdk/bin/java.exe" -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output $out "$out/classes.jar" $jars
 Invoke-Checked "$Jdk/bin/jar.exe" uf "$out/unsigned.apk" -C $out classes.dex
 Invoke-Checked "$bt/zipalign.exe" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
-if(!(Test-Path $Keystore)){
+if(!$release -and !(Test-Path $Keystore)){
     Invoke-Checked "$Jdk/bin/keytool.exe" -genkeypair -keystore $Keystore -alias preview -storepass android -keypass android -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=AgentDesk Local Preview'
 }
-$apk="$dist/AgentDesk-0.4.0-beta.1.apk"
-Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" sign --ks $Keystore --ks-pass pass:android --out $apk "$out/aligned.apk"
+$apk=if($release){New-Item -Force -Type Directory "$dist/release" | Out-Null; "$dist/release/AgentDesk-0.4.0-beta.1.apk"}else{"$dist/AgentDesk-0.4.0-beta.1.apk"}
+Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass $ksPass --out $apk "$out/aligned.apk"
 Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" verify --verbose $apk
 Invoke-Checked "$bt/zipalign.exe" -c 4 $apk
 Get-FileHash $apk | Format-List
