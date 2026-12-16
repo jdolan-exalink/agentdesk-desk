@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AgentDesk · Clientes 0.4.0</title>
+<style>body{margin:2vw auto;max-width:1250px;padding:0 2vw;background:light-dark(#eef2f8,#090e17);color-scheme:light dark}button{cursor:pointer}</style>
+<div id="ad040" aria-label="AgentDesk 0.4.0"></div>
+<style>
+#ad040{container-type:inline-size;--paper:light-dark(#fff,#151d2b);--wash:light-dark(#f6f8fc,#101724);--line:light-dark(#e1e7ef,#2b374a);--ink:light-dark(#15243c,#edf3ff);--sub:light-dark(#586982,#a2b1c9);--accent:light-dark(#2056d7,#8bb2ff);--soft:light-dark(#e8efff,#22375b);--ok:light-dark(#047852,#59d9aa);--warn:light-dark(#ad4905,#ffb37e);--radius:13px;color:var(--ink);font:14px/1.45 Inter,"Segoe UI",sans-serif}
+#ad040 *{box-sizing:border-box;min-width:0}
+#ad040 button,#ad040 input{font:inherit;color:inherit;background:transparent;border:0;margin:0;padding:0}
+#ad040 button,#ad040 .adrow{display:flex;align-items:center;gap:9px}
+#ad040 button{justify-content:center;padding:8px 11px;border-radius:8px;font-weight:500}
+#ad040 button:hover{background:var(--soft);color:var(--accent)}
+#ad040 svg{flex:none;display:block}
+#ad040 .adbar{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:0 0 12px;color:var(--sub);font-size:13px}
+#ad040 .adbar button[aria-pressed=true],#ad040 .sel{background:var(--soft);color:var(--accent);font-weight:650}
+#ad040 .adbar button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent)}
+#ad040 .end{margin-left:auto}
+#ad040 .adwin{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:var(--paper)}
+#ad040 .adtop{display:flex;gap:14px;align-items:center;border-bottom:1px solid var(--line);padding:13px 18px}
+#ad040 .brand{font-weight:700;font-size:18px;letter-spacing:-.6px}
+#ad040 .sub,#ad040 small{color:var(--sub);font-size:12px;font-weight:400}
+#ad040 .avatar,#ad040 .tile{display:grid;place-items:center;width:36px;height:36px;background:var(--soft);color:var(--accent);border-radius:10px;flex:none}
+#ad040 .avatar{width:32px;height:32px;border-radius:50%;font-weight:650;font-size:12px}
+#ad040 .ok{color:var(--ok);font-size:12px;white-space:nowrap}
+#ad040 .ok:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
+#ad040 .adbody{display:grid;grid-template-columns:166px 1fr}
+#ad040 .adside{padding:20px 10px;background:var(--wash);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:5px}
+#ad040 .adside button{justify-content:flex-start;font-size:13px;padding:10px}
+#ad040 .label{font-size:10.5px;font-weight:650;letter-spacing:1.1px;text-transform:uppercase;color:var(--sub);margin:22px 10px 4px}
+#ad040 .admain{padding:22px}
+#ad040 h2,#ad040 h3,#ad040 p{margin:0;color:inherit;font:inherit}
+#ad040 h2{font-size:22px;letter-spacing:-.65px;font-weight:650}
+#ad040 h3{font-size:15px;letter-spacing:-.25px;font-weight:650}
+#ad040 .spaced{justify-content:space-between;flex-wrap:wrap}
+#ad040 .hero{display:grid;grid-template-columns:1.45fr 1fr;margin-top:16px;border-radius:var(--radius);background:linear-gradient(112deg,var(--soft),var(--wash));padding:20px;gap:18px}
+#ad040 .local{border-left:1px solid color-mix(in srgb,var(--accent) 22%,transparent);padding-left:18px}
+#ad040 .search{background:var(--paper);border:1px solid var(--line);padding:0 12px;border-radius:9px;color:var(--sub);flex:1}
+#ad040 .search input{width:100%;padding:10px 0;color:var(--ink);outline-offset:3px}
+#ad040 .search input::placeholder{color:var(--sub)}
+#ad040 .primary{background:#255de3;color:white;font-weight:600;padding:10px 15px}
+#ad040 .primary:hover{background:#1748bd;color:white}
+#ad040 .mono{font:600 20px/1.5 Consolas,monospace;letter-spacing:.5px}
+#ad040 .section{margin:20px 0 10px}
+#ad040 .panes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#ad040 .preview{display:block;padding:0;border:1px solid var(--line);overflow:hidden;text-align:left;border-radius:var(--radius)}
+#ad040 .preview .adrow{padding:10px;font-size:13px}
+#ad040 .screen{position:relative;overflow:hidden;height:115px;background:radial-gradient(ellipse at 72% 15%,#8de9fb,transparent 54%),linear-gradient(128deg,#15399b,#3686e9 58%,#142a93);color:#f6fbff;isolation:isolate}
+#ad040 .screen:before,#ad040 .screen:after{content:"";position:absolute;inset:22% -20% -85% 7%;border-radius:48%;background:linear-gradient(150deg,#d5faff,#436dff 17%,#1429a5 37%,#6bb9fd 45%,#0632ad 61%);transform:rotate(-27deg);z-index:-1}
+#ad040 .screen:after{inset:40% -26% -65% 16%;transform:rotate(25deg);opacity:.85}
+#ad040 .screen.mac{background:linear-gradient(140deg,#f6b38d,#fc6c79 50%,#722a79)}
+#ad040 .mac:before,#ad040 .mac:after{background:linear-gradient(155deg,#ffdfc9,#ff626a 20%,#841259 40%,#65148f 65%);transform:rotate(-42deg)}
+#ad040 .mac:after{transform:rotate(2deg)}
+#ad040 .screen.term{background:#101b2d;color:#9de8ce;text-align:left;font:11px/1.7 Consolas,monospace;padding:12px}
+#ad040 .term:before,#ad040 .term:after{display:none}
+#ad040 .dock{position:absolute;bottom:0;left:0;right:0;display:flex;gap:5px;justify-content:center;background:#e7f0ffdb;padding:4px}
+#ad040 .dock i{border-radius:2px;width:8px;height:8px;background:#2867f2}
+#ad040 .dock i:nth-child(2n){background:#f7b947}
+#ad040 .dock i:nth-child(3n){background:#1ab9a9;border-radius:50%}
+#ad040 .mac .dock{left:24%;right:24%;bottom:4px;border-radius:6px}
+#ad040 .list{border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+#ad040 .device{display:flex;align-items:center;justify-content:flex-start;text-align:left;width:100%;gap:11px;border-radius:0;padding:11px 13px;border-bottom:1px solid var(--line);font-size:13px}
+#ad040 .device:last-child{border-bottom:0}
+#ad040 .device small{display:block}
+#ad040 .device b{font-weight:600}
+#ad040 .device.sel{box-shadow:inset 3px 0 var(--accent)}
+#ad040 .split{display:grid;grid-template-columns:1.25fr 1fr;gap:15px;margin-top:15px;align-items:start}
+#ad040 .detail{padding:16px;border:1px solid var(--line);border-radius:var(--radius)}
+#ad040 .metric{margin-top:14px;font-size:12px}
+#ad040 .track{height:6px;background:var(--line);border-radius:8px;overflow:hidden;margin-top:5px}
+#ad040 .track div{background:var(--accent);height:100%}
+#ad040 .full{width:100%;margin-top:16px}
+#ad040 .big{height:400px;padding:25px;font-size:15px}
+#ad040 .big .dock{gap:12px;padding:9px}
+#ad040 .big .dock i{width:18px;height:18px}
+#ad040 .floating{margin:55px auto 0;max-width:340px;color:var(--ink);background:var(--paper);padding:18px;border-radius:12px;box-shadow:0 12px 48px #07174750}
+#ad040 .stage{padding:28px 12px;background:radial-gradient(var(--line) 1px,transparent 1.2px) 0 0/14px 14px,var(--wash);border-radius:14px}
+#ad040 .qs{max-width:405px;margin:auto;box-shadow:0 12px 36px #132f5514}
+#ad040 .qs .mono{font-size:26px}
+#ad040 .credential{background:var(--wash);padding:15px 18px;border-radius:12px;margin:16px 0}
+#ad040 .adfoot{padding:10px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--sub)}
+#ad040 .warn{color:var(--warn)}
+@container(max-width:880px){#ad040 .adbody{grid-template-columns:58px 1fr}#ad040 .adside span,#ad040 .label{display:none}#ad040 .adside button{justify-content:center}#ad040 .admain{padding:16px}}
+@container(max-width:710px){#ad040 .hero{grid-template-columns:1fr}#ad040 .local{border:0;padding:0;display:flex;align-items:center;gap:12px;flex-wrap:wrap}#ad040 .split{grid-template-columns:1fr}#ad040 .adbody{display:block}#ad040 .adside{flex-direction:row;flex-wrap:wrap;padding:5px;border-width:0 0 1px;border-style:solid;border-color:var(--line)}#ad040 .adside span{display:block}#ad040 .adside .group{display:none}#ad040 .adbar{gap:1px}#ad040 .adbar button{padding:8px}#ad040 .adtop{padding:10px;gap:8px}}
+@container(max-width:540px){#ad040 .panes{grid-template-columns:1fr}#ad040 .preview{display:grid;grid-template-columns:38% 1fr}#ad040 .screen:not(.big){height:72px;font-size:8px;padding:5px}#ad040 .admain{padding:12px}#ad040 .optional{display:none}#ad040 .adside button{padding:8px 5px;font-size:12px;gap:4px}#ad040 .hero{padding:12px}#ad040 .device{padding:10px 8px;gap:6px}#ad040 .mono{font-size:17px}#ad040 .adtop{flex-wrap:wrap}#ad040 .connect{flex-wrap:wrap}#ad040 .connect .search{flex-basis:145px}#ad040 .qs .mono{font-size:21px}#ad040 .big{padding:12px}#ad040 .adbar .end{margin-left:0}}
+</style>
+<script>
+(()=>{
+const root=document.getElementById('ad040')
+const paths={home:'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',pc:'M3 3h18v13H3zM12 16v5m-5 0h10',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',folder:'M2 5h8l2 3h10v12H2z',ssh:'M4 6l6 6-6 6m9 0h7',moon:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',go:'M5 12h14m-6-6 6 6-6 6',find:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',eye:'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',pulse:'M2 12h5l3-9 4 18 3-9h5',close:'M5 5l14 14M5 19 19 5',lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3',server:'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h1m-1 11h1',check:'M4 12l5 5L20 6',star:'M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z'}
+const icon=(k,w=17)=>'<svg aria-hidden="true" width="'+w+'" height="'+w+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+paths[k]+'"/></svg>'
+const brand='<div class="adrow brand"><svg width="30" height="30" viewBox="0 0 52 52"><rect width="52" height="52" rx="12" fill="#2563EB"/><path d="M12 36L26 11L40 36H32L26 24L20 36Z" fill="white"/><path d="M22 33H30L26 40Z" fill="#A9CBFF"/></svg>AgentDesk</div>'
+const devices=[
+ ['Administración','Windows 11','Oficina','AgentDesk','928 456 721',24,62,91],
+ ['Servidor web','Ubuntu 24.04','Servidores','SSH','web-01.local',12,38,48],
+ ['Mac de Diseño','macOS','Oficina','AgentDesk','512 803 462',36,54,58],
+ ['Servidor SQL','Windows Server 2025','Servidores','RDP','sql-01.local',46,73,67],
+ ['Recepción','Windows 11','Oficina','AgentDesk','164 305 792',18,28,45],
+ ['Respaldo','Debian 12','Servidores','SSH','backup.local',0,0,0]]
+const names=['Inicio','Equipos','Sesiones','QuickSupport'],symbols=['home','pc','grid']
+let page=0,id=0,group='',open=[0,1,2],panel=false,qs=0,show=false,dark=matchMedia('(prefers-color-scheme:dark)').matches
+const style={radius:13}
+const btn=(a,t,c='',label='')=>'<button type="button" class="cursor-interaction '+c+'" data-a="'+a+'" '+(label?'aria-label="'+label+'"':'')+'>'+t+'</button>'
+const signal=i=>i===5?'<small>Sin conexión</small>':'<span class="ok">En línea</span>'
+const row=(i,home=false)=>{const d=devices[i];return btn('pick'+i,'<span class="tile">'+icon(d[3]==='SSH'?'ssh':d[2]==='Servidores'?'server':'pc',19)+'</span><span><b>'+d[0]+'</b><small>'+d[3]+' · '+d[2]+'</small></span><span class="end">'+(home?'<small>'+['Hace 2 min','Hace 8 min','Hace 15 min','Hace 23 min','Ayer'][i]+'</small>':signal(i))+'</span>'+icon('go',15),'device '+(!home&&i===id?'sel':''))}
+function screen(i,big=false){
+ const d=devices[i],term=d[3]==='SSH'
+ return '<div class="screen '+(term?'term':i===2?'mac':'')+(big?' big':'')+'">'+(term?'juan@web-01 ~ $ uptime<br><span style="color:#d1dcf2">14:32 · up 42 days</span><br>juan@web-01 ~ $ ▍':'<div class="dock"><i></i><i></i><i></i><i></i><i></i></div>')+(big&&panel?'<div class="floating">'+detail(i,false)+'</div>':'')+'</div>'
+}
+const previews=()=>'<div class="panes">'+open.map(i=>btn('view'+i,screen(i)+'<span class="adrow"><b>'+devices[i][0]+'</b><small class="end">'+devices[i][3]+'</small></span>','preview')).join('')+'</div>'
+function home(){return '<div class="adrow spaced"><h2>Inicio</h2><span class="ok">Listo para conectar</span></div><div class="hero"><div><h3>Conectar a otro equipo</h3><div class="adrow connect" style="margin-top:11px"><label class="adrow search">'+icon('find')+'<input aria-label="ID o nombre" placeholder="ID o nombre del equipo"></label>'+btn('connect','Conectar '+icon('go'),'primary')+'</div><div class="sub" role="status" style="margin-top:6px" id="admsg"></div></div><div class="local"><h3>Tu ID</h3><div class="mono">432 819 605</div><small>Notebook de Juan</small></div></div><div class="adrow spaced section"><h3>Sesiones activas · '+open.length+'</h3>'+btn('p2','Ver mosaico '+icon('grid',15),'sub')+'</div>'+previews()+'<div class="adrow spaced section"><h3>Conexiones recientes</h3>'+btn('p1','Ver equipos '+icon('go',15),'sub')+'</div><div class="list">'+[0,3,1,2,4].map(i=>row(i,true)).join('')+'</div>'}
+function detail(i,actions=true){const d=devices[i];return '<div class="adrow"><span class="tile">'+icon('pc',20)+'</span><div><h3>'+d[0]+'</h3><small>'+d[1]+'</small></div></div><div class="adrow spaced section"><small>'+d[4]+'</small>'+signal(i)+'</div>'+(i===5?'<p class="sub">Última conexión hace 2 h</p>':(actions?btn('view'+i,(open.includes(i)?'Ir a la sesión':'Conectar')+' '+icon('go'),'primary full'):'')+'<h3 class="section">Recursos</h3>'+['CPU','Memoria','Disco'].map((k,x)=>{const v=d[x+5];return '<div class="metric"><div class="adrow spaced"><span>'+k+'</span><b class="'+(v>85?'warn':'')+'">'+v+' %</b></div><div class="track"><div style="width:'+v+'%;background:var('+(v>85?'--warn':'--accent')+')"></div></div></div>'}).join('')+(d[7]>85?'<div class="adrow section warn">'+icon('pulse')+'Queda un 9 % de espacio</div>':''))}
+function equipment(){const list=devices.map((_,i)=>i).filter(i=>!group||devices[i][2]===group);return '<div class="adrow spaced"><h2>'+(group||'Equipos')+'</h2><small>'+list.length+' equipos</small></div><div class="adrow section" style="flex-wrap:wrap">'+['Todos','Oficina','Servidores'].map((k,i)=>btn('g'+i,k,'sub '+((group||'Todos')===k?'sel':''))).join('')+'</div><div class="split"><div class="list">'+list.map(i=>row(i)).join('')+'</div><div class="detail">'+detail(id)+'</div></div>'}
+function sessions(){return '<div class="adrow spaced"><h2>Sesiones · '+open.length+'</h2>'+btn('p1','Abrir equipo '+icon('go'),'sub')+'</div><div class="section">'+(open.length?previews():'Sin sesiones activas')+'</div>'}
+function viewer(){return '<div class="adrow section" style="flex-wrap:wrap">'+open.map(i=>btn('view'+i,devices[i][0],'sub '+(i===id?'sel':''))).join('')+'</div><div class="adwin"><div class="adrow spaced" style="padding:8px 12px"><span class="ok">Conectado · 24 ms</span>'+btn('info',icon('pulse')+' Recursos',panel?'sel':'')+btn('end',icon('close')+' Desconectar','warn')+'</div>'+screen(id,true)+'</div>'}
+function quick(){return '<div class="stage"><div class="adwin qs"><div class="adtop">'+brand+'<small>QuickSupport</small></div><div class="admain">'+(qs===0?'<span class="ok">Disponible para recibir ayuda</span><h2 style="margin:12px 0 4px">Compartí tus datos</h2><p class="sub">Pasáselos únicamente al técnico de confianza que contactaste.</p><div class="credential"><small>Tu ID</small><div class="mono">432 819 605</div><div style="margin:12px 0;border-top:1px solid var(--line)"></div><small>Contraseña temporal</small><div class="adrow spaced"><div class="mono">'+(show?'824 196':'••• •••')+'</div>'+btn('eye',icon('eye'),' ',show?'Ocultar contraseña':'Mostrar contraseña')+'</div></div>'+btn('request','Simular solicitud de acceso '+icon('go'),'primary full'):qs===1?'<h2>¿Permitís el acceso?</h2><div class="adrow credential"><span class="avatar">JD</span><div><h3>Juan D.</h3><small>Exalink · Soporte remoto</small></div></div><p>Podrá ver la pantalla y controlar el mouse y el teclado.</p><p class="sub section">Archivos y portapapeles desactivados.</p>'+btn('accept','Permitir acceso','primary full')+btn('stop','Rechazar','full'):'<span class="ok">Sesión activa</span><h2 class="section">Juan D. tiene el control</h2><p>Podés finalizar el acceso en cualquier momento.</p>'+btn('stop','Finalizar sesión','full warn'))+'</div><div class="adfoot adrow">'+icon('lock',14)+'Conexión cifrada</div></div></div>'}
+function render(){
+ root.style.colorScheme=dark?'dark':'light'
+ root.style.setProperty('--radius',style.radius+'px')
+ const p=page===4?2:page
+ const bar='<div class="adbar">'+names.map((n,i)=>'<button class="cursor-interaction" data-a="p'+i+'" aria-pressed="'+(i===p)+'">'+n+'</button>').join('')+btn('theme',icon(dark?'sun':'moon')+(dark?'Claro':'Oscuro'),'end')+'</div>'
+ const side='<div class="adside">'+symbols.map((k,i)=>btn('p'+i,icon(k)+'<span>'+names[i]+'</span>',p===i&&!group?'sel':'',names[i])).join('')+'<div class="label">Carpetas</div>'+['Oficina','Servidores'].map((n,i)=>btn('g'+(i+1),icon('folder')+'<span>'+n+'</span>','group '+(group===n?'sel':''),n)).join('')+'</div>'
+ root.innerHTML=bar+(page===3?quick():'<div class="adwin"><div class="adtop">'+brand+'<span class="sub optional">0.4.0</span><span class="end sub">Exalink</span><span class="avatar">JD</span></div><div class="adbody">'+side+'<div class="admain">'+[home,equipment,sessions,quick,viewer][page]()+'</div></div><div class="adfoot adrow"><span class="ok">Servidor conectado</span><span class="end">Demo · Datos ficticios</span></div></div>')
+}
+function act(a){
+ if(a==='connect'){
+ const q=root.querySelector('input').value.toLowerCase().replaceAll(' ','')
+ const i=devices.findIndex(d=>[d[0],d[4]].some(x=>x.toLowerCase().replaceAll(' ','').includes(q)))
+ if(!q||i<0||i===5){root.querySelector('#admsg').textContent=i===5?'Equipo sin conexión':'Probá con Administración o 928 456 721';return}
+ a='view'+i
+ }
+ if(/^p[0-3]$/.test(a)){page=+a[1];group=''}
+ if(/^g[0-2]$/.test(a)){group=['','Oficina','Servidores'][+a[1]];page=1;id=group==='Servidores'?1:0}
+ if(a.startsWith('pick')){id=+a.slice(4);page=1}
+ if(a.startsWith('view')){id=+a.slice(4);page=4;panel=false;group='';if(!open.includes(id))open.push(id)}
+ if(a==='info')panel=!panel
+ if(a==='end'){open=open.filter(i=>i!==id);page=2}
+ if(a==='theme')dark=!dark
+ if(a==='eye')show=!show
+ if(a==='request')qs=1
+ if(a==='accept')qs=2
+ if(a==='stop'){qs=0;show=false}
+ render()
+ window.openai?.setWidgetState?.({modelContent:{pantalla:names[page]||'Visor'},privateContent:{page,id,dark,open,group,qs}})?.catch(()=>{})
+}
+function restore(state){const s=state?.privateContent;if(s&&[0,1,2,3,4].includes(s.page)&&devices[s.id]&&Array.isArray(s.open)&&s.open.every(i=>Number.isInteger(i)&&i>=0&&i<5)&&['','Oficina','Servidores'].includes(s.group)){page=s.page;id=s.id;open=s.open;dark=!!s.dark;group=s.group;qs=s.qs||0}render()}
+root.addEventListener('click',e=>{const b=e.target.closest('button');if(b)act(b.dataset.a)})
+root.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT')act('connect')})
+restore(window.openai?.widgetState)
+window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState))
+if(globalThis.Tweak){const tweak=new Tweak({container:root,onChange:render});tweak.addSlider(style,'radius',{label:'Radio de esquinas',min:0,max:22,unit:'px'})}
+})()
+</script>
+</html>

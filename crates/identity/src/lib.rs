@@ -180,19 +180,22 @@ impl DeviceIdentity {
         Ok(vk.verify(message, &sig).is_ok())
     }
 
+    /// Load an existing registration without ever generating a replacement key.
+    pub fn load_existing(path: &Path) -> Result<Self, IdentityError> {
+        let raw = fs::read(path)?;
+        let plain = dpapi_unprotect(&raw).unwrap_or(raw);
+        let stored: StoredIdentity = serde_json::from_slice(&plain)?;
+        let seed_bytes = hex::decode(stored.ed25519_seed_hex)
+            .map_err(|e| IdentityError::Crypto(e.to_string()))?;
+        let seed: [u8; 32] = seed_bytes
+            .try_into()
+            .map_err(|_| IdentityError::Crypto("invalid seed length".into()))?;
+        Ok(Self { signing_key: SigningKey::from_bytes(&seed) })
+    }
+
     pub fn load_or_create(path: &Path) -> Result<Self, IdentityError> {
-        if path.exists() {
-            let raw = fs::read(path)?;
-            let plain = dpapi_unprotect(&raw).unwrap_or(raw);
-            let stored: StoredIdentity = serde_json::from_slice(&plain)?;
-            let seed_bytes = hex::decode(stored.ed25519_seed_hex)
-                .map_err(|e| IdentityError::Crypto(e.to_string()))?;
-            let seed: [u8; 32] = seed_bytes
-                .try_into()
-                .map_err(|_| IdentityError::Crypto("invalid seed length".into()))?;
-            return Ok(Self {
-                signing_key: SigningKey::from_bytes(&seed),
-            });
+        if path.try_exists()? {
+            return Self::load_existing(path);
         }
 
         let ident = Self::generate();
@@ -575,6 +578,20 @@ impl NoiseChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_loads_registration_without_creating_or_replacing_it() {
+        let path = std::env::temp_dir().join(format!("agentdesk-test-{}", generate_high_entropy_token()));
+        assert!(DeviceIdentity::load_existing(&path).is_err());
+        assert!(!path.exists());
+        let id = DeviceIdentity::load_or_create(&path).unwrap();
+        let helper = DeviceIdentity::load_existing(&path).unwrap();
+        assert_eq!(id.public_key_hex(), helper.public_key_hex());
+        fs::write(&path, b"invalid").unwrap();
+        assert!(DeviceIdentity::load_existing(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn argon2_roundtrip() {

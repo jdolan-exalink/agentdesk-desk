@@ -32,6 +32,16 @@ pub fn run() {
     };
     helper_log(&format!("session for {} (control: {})", launch.caller_name, launch.allow_control));
 
+    // This is a separate SYSTEM process. The service's process-local Noise identity
+    // is not inherited. Never create a second identity for the same registration.
+    match agentdesk_identity::DeviceIdentity::load_existing(&super::service_identity_path()) {
+        Ok(identity) => agentdesk_transport::set_local_identity(identity),
+        Err(_) => {
+            helper_log("cannot load service identity for Noise handshake");
+            return;
+        }
+    }
+
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     // "stop" o EOF desde el servicio → cortar.
     {

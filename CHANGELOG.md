@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.0-beta.1 — 2026-12-16
+
+- Windows instalado como servicio presenta la identidad registrada del equipo al iniciar la conexión cifrada. Esto permite que Android verifique el destino antes de mostrar el escritorio.
+
 ## 0.3.27 — 2026-12-14
 
 - SSH a servidores Linux con contraseña de acceso de AgentDesk: abrir desde Recientes o desde el diálogo usa la contraseña guardada (antes la ignoraba y mostraba «cerrá la pestaña y volvé a abrir»). Si falta o cambió, la pestaña la pide ahí mismo y la guarda cifrada.
