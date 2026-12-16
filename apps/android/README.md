@@ -52,3 +52,22 @@ iniciador. Comprueba el intercambio Noise, la firma del equipo, las políticas
 de transmisión, el ACK de video, mouse, Unicode y un mensaje de 150 000 bytes.
 También comprueba una ida y vuelta de LZ4 en Java. Falta validar el APK en
 un teléfono con un servidor y un equipo de prueba.
+
+## Compartir esta pantalla (0.4.4)
+
+El teléfono también puede ser el equipo remoto, como QuickSupport. **📱 Compartir esta
+pantalla** registra el teléfono en el servidor (`/api/v1/clients/register`, `client_kind`
+`quicksupport`, identidad Ed25519 en `files/host_identity.key`) con una contraseña de un uso,
+escucha `/ws/agent` y anuncia `consent`. Cada pedido de conexión muestra quién y qué pide;
+si la persona acepta, Android pide el permiso de captura (MediaProjection) y el teléfono se
+une al relay como `role=host` (Noise XX como responder, con prueba de identidad). Manda
+cuadros JPEG completos (hasta 1600 px el lado largo, 2 sin confirmar como máximo) y la
+contraseña se renueva al terminar.
+
+El control usa el servicio de accesibilidad «AgentDesk · control», que se activa a mano en
+Ajustes › Accesibilidad. En Android 13+ las apps instaladas fuera de Play primero necesitan
+«Permitir configuración restringida» en Información de la app. Sin él la sesión es solo vista.
+
+`tests/HostInterop.java` prueba `HostWire` contra un visor Rust (`tests/host_peer.rs`, con las
+crates `agentdesk-identity` y `agentdesk-protocol`): handshake, identidad, entradas del visor
+y paquetes del teléfono (video JPEG de 150 000 bytes en varios bloques, chat, portapapeles).

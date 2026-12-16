@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.4 — 2026-12-16
+
+- Android: nuevo «📱 Compartir esta pantalla». El teléfono muestra un ID y una contraseña, como QuickSupport, y aparece en el servidor como equipo. Desde AgentDesk en la PC te conectás con esos datos y ves la pantalla del celular.
+- Android: con «AgentDesk · control» activado en Accesibilidad (se activa una vez), el técnico controla el teléfono desde la PC. Clic = tocar, arrastrar = deslizar, mantener = toque largo, rueda = desplazar, clic derecho o Esc = Atrás, clic del medio o Inicio = Inicio, F3 = Recientes, F4 = Notificaciones. Lo que escribe en el teclado de la PC va al campo activo, y Ctrl+C/X/V/A funcionan.
+- Android: cada conexión pide aceptar en el teléfono, y después Android pide permiso para compartir la pantalla. La contraseña cambia después de cada sesión. Se puede cortar en cualquier momento desde la notificación.
+
 ## 0.4.3 — 2026-12-16
 
 - Android: teclado completo. El botón ⌨ abre una fila con Ctrl, Alt, Shift y Windows (se marcan y valen para la próxima tecla), Esc, Tab, Enter, flechas, Inicio, Fin, RePág, AvPág, Supr, F1 a F12, Ctrl+Alt+Supr, Alt+Tab y bloquear. Lo que escribís con el teclado del teléfono llega letra por letra al instante.
