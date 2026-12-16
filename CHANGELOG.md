@@ -4,6 +4,16 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.3 — 2026-12-16
+
+- Android: teclado completo. El botón ⌨ abre una fila con Ctrl, Alt, Shift y Windows (se marcan y valen para la próxima tecla), Esc, Tab, Enter, flechas, Inicio, Fin, RePág, AvPág, Supr, F1 a F12, Ctrl+Alt+Supr, Alt+Tab y bloquear. Lo que escribís con el teclado del teléfono llega letra por letra al instante.
+- Android: portapapeles compartido. Lo que copiás en el equipo queda copiado en el celular y lo que copiás en el celular llega al equipo. El botón 📋 pega en el equipo (Ctrl+V) o escribe el texto letra por letra, útil en pantallas de inicio de sesión.
+- Android: si el equipo tiene varios monitores aparece el botón 🖥 para elegir cuál ver.
+- Android: si se corta la red (cambio de Wi-Fi a datos, túnel, ascensor), la sesión se reconecta sola sin volver a pedir la contraseña.
+- Android: entrar con huella. Después de ingresar con tu contraseña, la app ofrece usar la huella la próxima vez; no hace falta volver a escribir contraseña ni código MFA. Cerrar sesión borra el acceso guardado.
+- Android: video H.264 por hardware cuando el equipo lo ofrece: más fluido y gasta menos datos. Si el teléfono no puede decodificarlo, vuelve solo a la imagen de siempre.
+- Android: archivos. El botón 📁 recorre las carpetas del equipo, baja archivos al celular (quedan en Descargas/AgentDesk) y sube archivos del celular a la carpeta que elijas.
+
 ## 0.4.2 — 2026-12-16
 
 - Android: nuevo modo mouse (por defecto), como TeamViewer y AnyDesk. El dedo mueve un puntero sin hacer clic, así podés recorrer la pantalla con zoom. Toque = clic, doble toque = doble clic, doble toque y arrastrar = arrastrar, mantener o tocar con dos dedos = clic derecho.

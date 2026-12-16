@@ -101,7 +101,11 @@ public class Main extends Activity {
         gap(body,10);
         if(token.isEmpty()){
             add(body,text("Conectate con el ID del equipo o ingresá a tu cuenta para ver la libreta.",16,MUTED,false),0);
-            gap(body,18);add(body,button("Conectar por ID",true,()->connectDialog(null)),0);
+            gap(body,18);
+            if(Bio.saved(prefs)&&base.equals(prefs.getString("bio_server",""))){
+                add(body,button("👆  Entrar con huella · "+prefs.getString("bio_user",""),true,this::bioLogin),0);gap(body,10);
+            }
+            add(body,button("Conectar por ID",true,()->connectDialog(null)),0);
             gap(body,10);add(body,button("Abrir mi libreta",false,this::login),0);
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
@@ -251,15 +255,37 @@ public class Main extends Activity {
                 JSONObject auth=new JSONObject(api(base,"auth/login","",body));
                 if(auth.optBoolean("mfa_enrollment_required"))throw new Problem("Configurá el segundo factor en el escritorio.");
                 String bearer=auth.getString("token"),uid=auth.getJSONObject("user").getString("id");
-                return ()->{token=bearer;user=mail;scope=base+":"+uid;home();sync(true);};
+                return ()->{token=bearer;user=mail;scope=base+":"+uid;home();sync(true);offerBio(bearer,mail,uid);};
             });
         });
+    }
+    /** Después de ingresar con contraseña: ofrece entrar con huella la próxima vez (una sola vez por cuenta). */
+    void offerBio(String bearer,String mail,String uid){
+        String asked="bio_asked:"+base+":"+uid;
+        if(!Bio.available(this)||(Bio.saved(prefs)&&uid.equals(prefs.getString("bio_uid","")))||prefs.getBoolean(asked,false))return;
+        prefs.edit().putBoolean(asked,true).apply();
+        new AlertDialog.Builder(this).setTitle("👆 Entrar con huella").setMessage("¿Querés entrar con tu huella la próxima vez, sin escribir la contraseña ni el código MFA?")
+            .setNegativeButton("Ahora no",null).setPositiveButton("Activar",(a,i)->Bio.save(this,bearer,mail,uid,base)).show();
+    }
+    void bioLogin(){
+        String host=base;
+        Bio.unlock(this,saved->runTask("Entrando…",()->{
+            JSONObject me;
+            try{me=new JSONObject(api(host,"auth/me",saved,null));}
+            catch(Problem e){
+                if(String.valueOf(e.getMessage()).contains("vencida"))runOnUiThread(()->{Bio.forget(prefs);home();});
+                throw e;
+            }
+            String mail=me.optString("email",prefs.getString("bio_user","")),uid=me.getString("id");
+            return ()->{token=saved;user=mail;scope=host+":"+uid;home();sync(true);};
+        }));
     }
     void account(){
         new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n"+Updater.installed(this)+" · Favoritos locales")
             .setNegativeButton("Volver",null).setNeutralButton("Actualizar app",(a,i)->updater.check(true)).setPositiveButton("Cerrar sesión",(a,i)->{
                 String old=token,host=base;
                 jobs.execute(()->{try{api(host,"auth/logout",old,new JSONObject());}catch(Exception ignored){}});
+                Bio.forget(prefs);
                 token=user=query=scope="";filter=0;devices.clear();collapsed.clear();home();
             }).show();
     }
@@ -361,19 +387,33 @@ public class Main extends Activity {
         String id=d.optString("id"),host=base,bearer=token;
         runTask("Conectando…",()->{
             JSONObject body=new JSONObject().put("device_id",UUID.fromString(id).toString()).put("allow_control",true)
-                .put("allow_clipboard",false).put("allow_files",false);
+                .put("allow_clipboard",true).put("allow_files",true);
             if(typed!=null)body.put("device_password",typed);
             JSONObject answer;
             try{answer=new JSONObject(api(host,"sessions",bearer,body));}
             catch(NeedPassword e){return ()->askDevicePassword(d,d.optString("title"),(p,keep)->managedConnect(d,p,keep));}
             if(save&&typed!=null)saveDevicePassword(host,bearer,id,typed);
-            String path=answer.getString("relay_ws_path"),pk=answer.getString("device_pubkey");
-            if(!path.matches("/ws/relay/[a-fA-F0-9-]{36}")||!pk.matches("[a-fA-F0-9]{64}")||!pk.equalsIgnoreCase(d.getString("ed25519_pubkey")))
-                throw new Problem("La identidad no coincide con el equipo seleccionado.");
-            Request request=new Request.Builder().url(host+path+"?role=viewer")
-                .header("Authorization","Bearer "+answer.getString("viewer_relay_token")).build();
-            return ()->startRemote(d,d.optString("title"),pk,true,request);
+            String expected=d.getString("ed25519_pubkey");
+            String[] tok={null};
+            Request request=relay(host,answer,expected,tok);
+            Remote.Again again=()->{
+                JSONObject next=new JSONObject().put("device_id",UUID.fromString(id).toString()).put("allow_control",true)
+                    .put("allow_clipboard",true).put("allow_files",true).put("reconnect_token",tok[0]);
+                return relay(host,new JSONObject(api(host,"sessions",bearer,next)),expected,tok);
+            };
+            String pk=answer.getString("device_pubkey");
+            return ()->startRemote(d,d.optString("title"),pk,true,request,tok[0]==null?null:again);
         });
+    }
+    /** Valida la respuesta de sesión, guarda el token de reconexión nuevo y arma el pedido al relay. */
+    Request relay(String host,JSONObject answer,String expectedPk,String[] tok)throws Exception{
+        String path=answer.getString("relay_ws_path"),pk=answer.getString("device_pubkey");
+        if(!path.matches("/ws/relay/[a-fA-F0-9-]{36}")||!pk.matches("[a-fA-F0-9]{64}")||(expectedPk!=null&&!pk.equalsIgnoreCase(expectedPk)))
+            throw new Problem("La identidad no coincide con el equipo seleccionado.");
+        String next=answer.optString("reconnect_token","");
+        if(!next.isEmpty()&&!"null".equals(next))tok[0]=next;
+        return new Request.Builder().url(host+path+"?role=viewer")
+            .header("Authorization","Bearer "+answer.getString("viewer_relay_token")).build();
     }
     void connectDialog(JSONObject device){
         LinearLayout l=form();add(l,text(base,13,MUTED,false),0);gap(l,10);
@@ -388,27 +428,37 @@ public class Main extends Activity {
             if(code.isEmpty()||pw.isEmpty()){notifyUser("Completá ID y contraseña.");return;}
             boolean input=control.isChecked(),ask=consent.isChecked();
             runTask(ask?"Esperando autorización del equipo…":"Conectando…",()->{
+                String host=base;
                 JSONObject body=new JSONObject().put("connection_id",code).put("password",pw)
                     .put("caller_name","AgentDesk Android").put("allow_control",input)
-                    .put("allow_clipboard",false).put("require_consent",ask);
-                JSONObject answer=new JSONObject(api(base,"sessions/connect-by-id","",body));
-                String path=answer.getString("relay_ws_path"),pk=answer.getString("device_pubkey");
-                if(!path.matches("/ws/relay/[a-fA-F0-9-]{36}")||!pk.matches("[a-fA-F0-9]{64}")||
-                    (device!=null&&!pk.equalsIgnoreCase(device.getString("ed25519_pubkey"))))
-                    throw new Problem("La identidad no coincide con el equipo seleccionado.");
-                Request request=new Request.Builder().url(base+path+"?role=viewer")
-                    .header("Authorization","Bearer "+answer.getString("viewer_relay_token")).build();
-                return ()->startRemote(device,answer.optString("target_hostname"),pk,input,request);
+                    .put("allow_clipboard",input).put("require_consent",ask);
+                JSONObject answer=new JSONObject(api(host,"sessions/connect-by-id","",body));
+                String[] tok={null};
+                Request request=relay(host,answer,device!=null?device.getString("ed25519_pubkey"):null,tok);
+                // La identidad del primer contacto queda fija para las reconexiones.
+                String first=answer.getString("device_pubkey");
+                Remote.Again again=()->{
+                    JSONObject next=new JSONObject().put("connection_id",code).put("password","")
+                        .put("caller_name","AgentDesk Android").put("allow_control",input)
+                        .put("allow_clipboard",input).put("require_consent",false).put("reconnect_token",tok[0]);
+                    return relay(host,new JSONObject(api(host,"sessions/connect-by-id","",next)),first,tok);
+                };
+                return ()->startRemote(device,answer.optString("target_hostname"),first,input,request,tok[0]==null?null:again);
             });
         });
     }
-    void startRemote(JSONObject d,String name,String pk,boolean input,Request request){
+    void startRemote(JSONObject d,String name,String pk,boolean input,Request request,Remote.Again again){
         if(!foreground)return;
         try{
-            Remote session=new Remote(this,pk,input);remote=session;
+            Remote session=new Remote(this,pk,input);remote=session;session.again=again;
             TextView hint=text("",12,MUTED,false);
-            root.removeAllViews();LinearLayout bar=add(root,box(true),0);
-            TextView label=add(bar,text("  "+name,14,INK,true),1);label.setMaxLines(2);
+            root.removeAllViews();
+            LinearLayout top=add(root,box(true),0);
+            TextView label=add(top,text("  "+name,14,INK,true),1);label.setMaxLines(1);label.setEllipsize(TextUtils.TruncateAt.END);
+            HorizontalScrollView scroller=new HorizontalScrollView(this);scroller.setHorizontalScrollBarEnabled(false);
+            top.addView(scroller,new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout bar=box(true);scroller.addView(bar);
+            LinearLayout keys=box(false);
             if(input){
                 session.screen.setMouseMode(!prefs.getBoolean("touchMode",false));
                 TextView mode=add(bar,button(session.screen.mouseMode?"🖱":"👆",false,null),0);
@@ -419,12 +469,26 @@ public class Main extends Activity {
                     mode.setText(mouse?"🖱":"👆");
                     hint.setText(hintFor(true,mouse));
                 });
-                add(bar,button("Teclado",false,()->keyboard(session)),0);
+                TextView kb=add(bar,button("⌨",false,null),0);kb.setContentDescription("Teclado");
+                EditText typer=keyStrip(session,keys);
+                kb.setOnClickListener(v->{
+                    boolean show=keys.getVisibility()!=View.VISIBLE;
+                    keys.setVisibility(show?View.VISIBLE:View.GONE);
+                    android.view.inputmethod.InputMethodManager im=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                    if(show){typer.requestFocus();im.showSoftInput(typer,0);}
+                    else im.hideSoftInputFromWindow(typer.getWindowToken(),0);
+                });
+                TextView clip=add(bar,button("📋",false,()->clipboardMenu(session)),0);clip.setContentDescription("Portapapeles");
+                monitorButton=add(bar,button("🖥",false,()->pickMonitor(session)),0);
+                monitorButton.setContentDescription("Elegir monitor");monitorButton.setVisibility(View.GONE);
+                TextView files=add(bar,button("📁",false,session.files::open),0);files.setContentDescription("Archivos");
+                clipWatch(true);
             }
             add(bar,button("Salir",true,()->leave("Sesión cerrada.")),0);
-            add(root,session.screen,1);
+            add(root,session.view,1);
+            keys.setVisibility(View.GONE);add(root,keys,0);
             hint.setText(hintFor(input,session.screen.mouseMode));add(root,hint,0);
-            session.socket=http.newWebSocket(request,session);
+            session.start(http,request);
             session.screen.postDelayed(()->{
                 if(remote==session&&!session.screen.hasImage)leave("Sin imagen después de 25 segundos.");
             },25000);
@@ -436,22 +500,188 @@ public class Main extends Activity {
         return mouse?"  🖱 Arrastrá para mover el puntero · Toque = clic · Doble toque y arrastrar = arrastrar · Mantener o 2 dedos = clic derecho · 3 dedos = rueda"
             :"  👆 Toque = clic ahí · Arrastrar = arrastrar · Mantener o 2 dedos = clic derecho · 3 dedos = rueda";
     }
-    void keyboard(Remote s){
-        LinearLayout l=form();EditText field=add(l,input("Texto para enviar",false),0);
-        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
-        LinearLayout keys=add(l,box(true),0);
-        String[] labels={"Esc","Tab","⌫","Enter"};int[] codes={27,9,8,13};
-        for(int i=0;i<4;i++){int vk=codes[i];add(keys,button(labels[i],false,()->s.press(vk)),1);}
-        dialog("Teclado remoto",l,"Enviar",()->field.getText().toString().codePoints().forEach(cp->s.input(Wire.character(cp))));
+
+    // ------------------------------------------------------------ teclado completo
+    static final String SENTINEL="\u200B";
+    final boolean[] mods=new boolean[4]; // Ctrl, Alt, Shift, Win (se sueltan después de la próxima tecla)
+    static final int[] MOD_VK={0x11,0x12,0x10,0x5B};
+    final TextView[] modViews=new TextView[4];
+    TextView monitorButton;
+    void paintMods(){
+        for(int i=0;i<4;i++)if(modViews[i]!=null){
+            modViews[i].setBackground(shape(mods[i]?BLUE:SOFT,24));modViews[i].setTextColor(mods[i]?WHITE:BLUE);
+        }
+    }
+    /** Tecla con los modificadores marcados (Ctrl, Alt, Shift, Win) y después los suelta. */
+    void combo(Remote s,int vk){
+        for(int i=0;i<4;i++)if(mods[i])s.input(Wire.key(MOD_VK[i],true));
+        s.press(vk);
+        for(int i=3;i>=0;i--)if(mods[i])s.input(Wire.key(MOD_VK[i],false));
+        Arrays.fill(mods,false);paintMods();
+    }
+    void typeChar(Remote s,int cp){
+        boolean chord=mods[0]||mods[1]||mods[3];
+        if(chord&&cp<128&&Character.isLetterOrDigit(cp))combo(s,Character.toUpperCase(cp));
+        else{s.input(Wire.character(cp));if(mods[2]){Arrays.fill(mods,false);paintMods();}}
+    }
+    EditText keyStrip(Remote s,LinearLayout panel){
+        panel.setBackgroundColor(0xffe9eef7);panel.setPadding(dp(4),dp(4),dp(4),dp(4));
+        HorizontalScrollView sc=new HorizontalScrollView(this);sc.setHorizontalScrollBarEnabled(false);
+        panel.addView(sc,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout row=box(true);sc.addView(row);
+        String[] modNames={"Ctrl","Alt","⇧","⊞"};
+        for(int i=0;i<4;i++){
+            int k=i;
+            modViews[i]=add(row,button(modNames[i],false,()->{mods[k]=!mods[k];paintMods();}),0);
+        }
+        Object[][] keys={{"Esc",27},{"Tab",9},{"↵",13},{"⌫",8},{"Supr",46},{"←",37},{"↑",38},{"↓",40},{"→",39},
+            {"Inicio",36},{"Fin",35},{"RePág",33},{"AvPág",34},{"Ins",45}};
+        for(Object[] k:keys){int vk=(Integer)k[1];add(row,button((String)k[0],false,()->combo(s,vk)),0);}
+        for(int f=1;f<=12;f++){int vk=111+f;add(row,button("F"+f,false,()->combo(s,vk)),0);}
+        add(row,button("Ctrl+Alt+Supr",false,()->{if(s.control&&s.screen.hasImage)s.send(Wire.special("Ctrl+Alt+Del"));}),0);
+        add(row,button("Alt+Tab",false,()->{if(s.control&&s.screen.hasImage)s.send(Wire.special("Alt+Tab"));}),0);
+        add(row,button("🔒",false,()->{if(s.control&&s.screen.hasImage)s.send(Wire.special("Lock"));}),0);
+        // Campo invisible que recibe el teclado del teléfono y manda cada letra al instante.
+        EditText typer=new EditText(this);
+        typer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        typer.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI|android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        typer.setSingleLine();typer.setBackground(null);typer.setTextColor(0);typer.setCursorVisible(false);
+        typer.setText(SENTINEL);typer.setSelection(1);
+        panel.addView(typer,new LinearLayout.LayoutParams(dp(2),dp(2)));
+        typer.addTextChangedListener(new TextWatcher(){
+            boolean self;
+            public void beforeTextChanged(CharSequence c,int a,int b,int n){}
+            public void onTextChanged(CharSequence c,int a,int b,int n){}
+            public void afterTextChanged(Editable e){
+                if(self)return;
+                String t=e.toString();
+                if(!t.startsWith(SENTINEL)){combo(s,8);t=t.replace(SENTINEL,"");}else t=t.substring(1);
+                t.codePoints().forEach(cp->{if(cp=='\n')combo(s,13);else typeChar(s,cp);});
+                self=true;e.replace(0,e.length(),SENTINEL);typer.setSelection(1);self=false;
+            }
+        });
+        typer.setOnEditorActionListener((v,a,ev)->{combo(s,13);return true;});
+        typer.setOnKeyListener((v,code,ev)->{
+            int vk=vkFor(code);
+            if(vk==0)return false;
+            if(ev.getAction()==KeyEvent.ACTION_DOWN)combo(s,vk);
+            return true;
+        });
+        return typer;
+    }
+    /** Teclas de un teclado físico (Bluetooth/USB) que no son letras. */
+    static int vkFor(int code){
+        switch(code){
+            case KeyEvent.KEYCODE_DPAD_LEFT:return 37;case KeyEvent.KEYCODE_DPAD_UP:return 38;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:return 39;case KeyEvent.KEYCODE_DPAD_DOWN:return 40;
+            case KeyEvent.KEYCODE_ESCAPE:return 27;case KeyEvent.KEYCODE_TAB:return 9;
+            case KeyEvent.KEYCODE_FORWARD_DEL:return 46;case KeyEvent.KEYCODE_MOVE_HOME:return 36;
+            case KeyEvent.KEYCODE_MOVE_END:return 35;case KeyEvent.KEYCODE_PAGE_UP:return 33;
+            case KeyEvent.KEYCODE_PAGE_DOWN:return 34;case KeyEvent.KEYCODE_INSERT:return 45;
+            default:
+                if(code>=KeyEvent.KEYCODE_F1&&code<=KeyEvent.KEYCODE_F12)return 112+code-KeyEvent.KEYCODE_F1;
+                return 0;
+        }
+    }
+
+    // ------------------------------------------------------------ portapapeles
+    String lastClip="";
+    android.content.ClipboardManager.OnPrimaryClipChangedListener clipListener;
+    String localClip(){
+        android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        ClipData c=cm==null?null:cm.getPrimaryClip();
+        if(c==null||c.getItemCount()==0)return "";
+        CharSequence t=c.getItemAt(0).coerceToText(this);
+        return t==null?"":t.toString();
+    }
+    /** Lo que se copia en el celular durante la sesión pasa solo al equipo (y al revés). */
+    void clipWatch(boolean on){
+        android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if(cm==null)return;
+        if(clipListener!=null){cm.removePrimaryClipChangedListener(clipListener);clipListener=null;}
+        if(!on)return;
+        lastClip=localClip();
+        clipListener=()->{
+            String t=localClip();
+            if(remote!=null&&remote.control&&!t.isEmpty()&&!t.equals(lastClip)&&t.length()<=1_000_000){lastClip=t;remote.send(Wire.clipboard(t));}
+        };
+        cm.addPrimaryClipChangedListener(clipListener);
+    }
+    void remoteClipboard(String text){
+        if(text.isEmpty()||text.equals(lastClip))return;
+        lastClip=text;
+        android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if(cm!=null)cm.setPrimaryClip(ClipData.newPlainText("AgentDesk",text));
+    }
+    void clipboardMenu(Remote s){
+        String mine=localClip();
+        String preview=mine.isEmpty()?"(vacío)":mine.length()>60?mine.substring(0,60)+"…":mine;
+        new AlertDialog.Builder(this).setTitle("📋 Portapapeles · "+preview)
+            .setItems(new String[]{"Pegar en el equipo (Ctrl+V)","Escribir el texto letra por letra (pantallas de inicio de sesión)","Lo que copies en el equipo llega solo al celular"},(a,i)->{
+                if(mine.isEmpty()&&i<2){notifyUser("El portapapeles del celular está vacío.");return;}
+                if(i==0){lastClip=mine;s.send(Wire.clipboard(mine));s.screen.postDelayed(()->{Arrays.fill(mods,false);mods[0]=true;combo(s,'V');},150);}
+                else if(i==1)mine.codePoints().limit(2000).forEach(cp->{if(cp=='\n')s.press(13);else if(cp!='\r')s.input(Wire.character(cp));});
+            }).setNegativeButton("Cerrar",null).show();
+    }
+
+    // ------------------------------------------------------------ monitores
+    java.util.List<Wire.Monitor> monitorList=new ArrayList<>();
+    int activeMonitor;
+    void monitors(Remote s,java.util.List<Wire.Monitor> list,int active){
+        if(remote!=s||monitorButton==null)return;
+        monitorList=list;activeMonitor=active;
+        monitorButton.setVisibility(list.size()>1?View.VISIBLE:View.GONE);
+        monitorButton.setText("🖥 "+(active+1));
+    }
+    void pickMonitor(Remote s){
+        String[] names=new String[monitorList.size()];
+        int checked=0;
+        for(int i=0;i<names.length;i++){names[i]=monitorList.get(i).toString();if(monitorList.get(i).index==activeMonitor)checked=i;}
+        new AlertDialog.Builder(this).setTitle("🖥 Monitor").setSingleChoiceItems(names,checked,(a,i)->{
+            a.dismiss();
+            activeMonitor=monitorList.get(i).index;
+            s.send(Wire.selectMonitor(activeMonitor));s.send(Wire.keyframe());
+            monitorButton.setText("🖥 "+(activeMonitor+1));
+        }).setNegativeButton("Cerrar",null).show();
+    }
+
+    // ------------------------------------------------------------ reconexión y archivos
+    void reconnecting(Remote s,boolean on){
+        if(remote!=s)return;
+        s.screen.banner=on?"🔄 Se cortó la red · reconectando…":null;
+        s.screen.invalidate();
+    }
+    static final int PICK_FILE=41;
+    boolean picking;
+    java.util.function.Consumer<android.net.Uri> picked;
+    void pickFile(java.util.function.Consumer<android.net.Uri> then){
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        picked=then;picking=true;
+        try{startActivityForResult(i,PICK_FILE);}
+        catch(Exception e){picking=false;notifyUser("No hay una app para elegir archivos.");}
+    }
+    @Override protected void onActivityResult(int code,int result,Intent data){
+        super.onActivityResult(code,result,data);
+        if(code!=PICK_FILE)return;
+        picking=false;
+        java.util.function.Consumer<android.net.Uri> then=picked;picked=null;
+        if(result==RESULT_OK&&data!=null&&data.getData()!=null&&then!=null&&remote!=null)then.accept(data.getData());
     }
     void leave(String reason){
         if(remote!=null)remote.stop();remote=null;
+        clipWatch(false);monitorButton=null;
+        if(getCurrentFocus()!=null)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+            .hideSoftInputFromWindow(getCurrentFocus().getWindowToken(),0);
         if(terminal!=null)terminal.close();terminal=null;
         home();notifyUser(reason);
     }
     @Override public void onBackPressed(){if(remote!=null||terminal!=null)leave("Sesión cerrada.");else super.onBackPressed();}
     @Override protected void onStart(){super.onStart();foreground=true;}
-    @Override protected void onStop(){foreground=false;super.onStop();if(remote!=null||terminal!=null)leave("Sesión cerrada al salir de la app.");}
+    @Override protected void onStop(){
+        foreground=false;super.onStop();
+        // Elegir un archivo para subir abre otra pantalla: la sesión sigue.
+        if(!picking&&(remote!=null||terminal!=null))leave("Sesión cerrada al salir de la app.");
+    }
     @Override protected void onDestroy(){
         epoch++;if(updater!=null)updater.close();if(remote!=null)remote.stop();if(terminal!=null)terminal.close();http.dispatcher().cancelAll();jobs.shutdownNow();super.onDestroy();
     }
