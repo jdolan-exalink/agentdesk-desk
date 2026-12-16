@@ -3207,6 +3207,27 @@ impl Client {
         .detach();
     }
 
+    /// Sube contraseñas fijas de equipos a la cuenta (`PUT /devices/{id}/saved-password`), en
+    /// segundo plano. El servidor verifica cada una y solo guarda la fija; los errores se ignoran.
+    pub fn save_passwords_to_account(&self, list: Vec<(Uuid, String)>, cx: &mut Context<Self>) {
+        let Some(auth) = &self.auth else { return };
+        if list.is_empty() {
+            return;
+        }
+        let base = self.base_url(cx);
+        let token = auth.token.clone();
+        std::thread::spawn(move || {
+            let Ok(c) = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).build() else { return };
+            for (did, pw) in list {
+                let _ = c
+                    .put(format!("{base}/api/v1/devices/{did}/saved-password"))
+                    .bearer_auth(&token)
+                    .json(&serde_json::json!({ "password": pw }))
+                    .send();
+            }
+        });
+    }
+
     /// Reemplaza la lista y resuelve la espera de Wake-on-LAN si la hay.
     pub fn apply_device_list(&mut self, list: Vec<agentdesk_protocol::DeviceDto>, cx: &mut Context<Self>) {
         self.devices = list;
@@ -3230,6 +3251,17 @@ impl Client {
             self.cfg.device_passwords.retain(|k, _| crate::config::keep_saved_secret(k, &alive));
             if self.cfg.device_passwords.len() != before {
                 let _ = self.cfg.save(&self.config_path);
+            }
+            // 0.4.1: una vez por ejecución, las contraseñas guardadas en esta PC pasan también a
+            // la cuenta, para que las tenga el celular y cualquier otro equipo donde inicie sesión.
+            static SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.auth.is_some() && !SYNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let list: Vec<(Uuid, String)> = self
+                    .devices
+                    .iter()
+                    .filter_map(|d| self.cfg.device_password(d.id).map(|pw| (d.id, pw)))
+                    .collect();
+                self.save_passwords_to_account(list, cx);
             }
         }
         cx.notify();

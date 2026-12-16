@@ -2494,7 +2494,10 @@ impl Client {
             // Contraseña fija guardada en Propiedades.
             self.create_managed_session(m, allow_control, Some(pw), None, cx);
         } else {
-            self.ask_managed_password(m, allow_control, None, cx);
+            // 0.4.1: sin contraseña en esta PC se prueba con la guardada en la cuenta (el
+            // servidor la usa sin mandarla); si no hay, contesta device_password_required y
+            // se pide como siempre.
+            self.create_managed_session(m, allow_control, None, None, cx);
         }
     }
 
@@ -2541,6 +2544,7 @@ impl Client {
         let token = auth.token.clone();
         let used_token = reconnect_token.is_some();
         let ManagedConnect { device_id, ticket_id, label, panel: initial_panel, consent, windows_session } = m.clone();
+        let pw_for_account = device_password.clone();
         let flight_key = managed_connection_key(device_id, windows_session);
         if self.connect_pending(flight_key.clone(), true) {
             return;
@@ -2597,6 +2601,11 @@ impl Client {
                         this.connect_auth_popup = None;
                         if let (Some(tok), Some(exp)) = (sr.reconnect_token.clone(), sr.reconnect_expires_at) {
                             this.managed_grants.insert(device_id, (tok, exp.timestamp()));
+                        }
+                        // La contraseña que sirvió queda también en la cuenta: sigue al técnico a
+                        // sus otros dispositivos (el servidor solo guarda la fija, no la aleatoria).
+                        if let Some(pw) = pw_for_account.clone() {
+                            this.save_passwords_to_account(vec![(device_id, pw)], cx);
                         }
                         let ws_base = ws_url_base(&this.base_url(cx));
                         let ws_url = format!(
