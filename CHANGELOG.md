@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.2 — 2026-12-16
+
+- Android: nuevo modo mouse (por defecto), como TeamViewer y AnyDesk. El dedo mueve un puntero sin hacer clic, así podés recorrer la pantalla con zoom. Toque = clic, doble toque = doble clic, doble toque y arrastrar = arrastrar, mantener o tocar con dos dedos = clic derecho.
+- Android: con zoom, la vista sigue al puntero cuando llega al borde. Dos dedos hacen zoom y mueven la vista; tres dedos arriba o abajo son la rueda del mouse.
+- Android: el botón 🖱/👆 de la barra cambia entre modo mouse y modo táctil (el dedo es el mouse), y la app recuerda la elección.
+
 ## 0.4.1 — 2026-12-16
 
 - Las contraseñas de los equipos que guardás quedan en tu cuenta y te siguen a cualquier PC, Mac, Linux o celular donde inicies sesión. Las que ya tenías guardadas en esta PC se suben solas. El servidor las guarda cifradas y nunca las manda a los dispositivos.

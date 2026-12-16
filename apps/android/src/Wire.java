@@ -48,6 +48,8 @@ final class Wire {
     static byte[] ack(long seq,int ms){return packet(2,16,10).putLong(seq).putShort((short)Math.min(65535,ms)).array();}
     static byte[] move(float x,float y){return packet(1,0,8).putFloat(x).putFloat(y).array();}
     static byte[] button(boolean right,boolean down){return packet(1,1,5).putInt(right?1:0).put((byte)(down?1:0)).array();}
+    /** Rueda: unidades de Windows (120 = una muesca; positivo = hacia arriba). */
+    static byte[] wheel(int delta){return packet(1,2,4).putInt(delta).array();}
     static byte[] key(int vk,boolean down){return packet(1,3,3).putShort((short)vk).put((byte)(down?1:0)).array();}
     static byte[] character(int cp){
         byte[] utf=new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);

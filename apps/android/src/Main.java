@@ -406,18 +406,35 @@ public class Main extends Activity {
         if(!foreground)return;
         try{
             Remote session=new Remote(this,pk,input);remote=session;
+            TextView hint=text("",12,MUTED,false);
             root.removeAllViews();LinearLayout bar=add(root,box(true),0);
             TextView label=add(bar,text("  "+name,14,INK,true),1);label.setMaxLines(2);
-            if(input)add(bar,button("Teclado",false,()->keyboard(session)),0);
+            if(input){
+                session.screen.setMouseMode(!prefs.getBoolean("touchMode",false));
+                TextView mode=add(bar,button(session.screen.mouseMode?"🖱":"👆",false,null),0);
+                mode.setContentDescription("Cambiar entre modo mouse y modo táctil");
+                mode.setOnClickListener(v->{
+                    boolean mouse=!session.screen.mouseMode;session.screen.setMouseMode(mouse);
+                    prefs.edit().putBoolean("touchMode",!mouse).apply();
+                    mode.setText(mouse?"🖱":"👆");
+                    hint.setText(hintFor(true,mouse));
+                });
+                add(bar,button("Teclado",false,()->keyboard(session)),0);
+            }
             add(bar,button("Salir",true,()->leave("Sesión cerrada.")),0);
             add(root,session.screen,1);
-            add(root,text(input?"  Toque para clic · Pulsación larga para clic derecho · Zoom con dos dedos":"  Solo vista · Zoom con dos dedos",12,MUTED,false),0);
+            hint.setText(hintFor(input,session.screen.mouseMode));add(root,hint,0);
             session.socket=http.newWebSocket(request,session);
             session.screen.postDelayed(()->{
                 if(remote==session&&!session.screen.hasImage)leave("Sin imagen después de 25 segundos.");
             },25000);
             if(d!=null)prefs.edit().putLong(pref(d,"recent"),System.currentTimeMillis()).apply();
         }catch(Exception e){leave("No se pudo abrir el visor.");}
+    }
+    static String hintFor(boolean input,boolean mouse){
+        if(!input)return "  Solo vista · Dos dedos: zoom y mover la vista";
+        return mouse?"  🖱 Arrastrá para mover el puntero · Toque = clic · Doble toque y arrastrar = arrastrar · Mantener o 2 dedos = clic derecho · 3 dedos = rueda"
+            :"  👆 Toque = clic ahí · Arrastrar = arrastrar · Mantener o 2 dedos = clic derecho · 3 dedos = rueda";
     }
     void keyboard(Remote s){
         LinearLayout l=form();EditText field=add(l,input("Texto para enviar",false),0);
