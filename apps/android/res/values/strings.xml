@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_input_label">AgentDesk · control</string>
+    <string name="host_input_summary">Permite que el técnico toque y escriba en este teléfono mientras compartís la pantalla con AgentDesk.</string>
+    <string name="host_input_description">Solo actúa durante una sesión de AgentDesk que vos aceptaste: ejecuta los toques, deslizamientos, Atrás, Inicio y el texto que manda el técnico desde su PC. No lee ni guarda el contenido de la pantalla por su cuenta. Podés cortar la sesión desde la notificación o desactivar esto cuando quieras.</string>
+</resources>

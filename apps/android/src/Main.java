@@ -29,6 +29,7 @@ public class Main extends Activity {
     ScrollView scroll;
     Remote remote;
     TerminalPage terminal;
+    HostPage hostPage;
     Updater updater;
     boolean busy,foreground;
     int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -68,6 +69,7 @@ public class Main extends Activity {
             new AlertDialog.Builder(this).setTitle("AgentDesk · beta 1").setMessage(s).setPositiveButton("Aceptar",null).show();
     }
     void initPage(){
+        hostPage=null;
         root.removeAllViews();root.setBackgroundColor(BG);
         scroll=add(root,new ScrollView(this),1);scroll.setFillViewport(true);
         body=box(false);body.setPadding(dp(17),dp(14),dp(17),dp(20));scroll.addView(body);
@@ -89,6 +91,7 @@ public class Main extends Activity {
             v.setPadding(l,t,r,b);return i;
         });
         setContentView(root);home();
+        if(getIntent().getBooleanExtra("host",false))HostPage.open(this);
         updater=new Updater(this);updater.check(false);
     }
     void home(){
@@ -107,6 +110,7 @@ public class Main extends Activity {
             }
             add(body,button("Conectar por ID",true,()->connectDialog(null)),0);
             gap(body,10);add(body,button("Abrir mi libreta",false,this::login),0);
+            gap(body,10);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
             add(body,button("Cambiar servidor",false,this::changeServer),0);
@@ -126,6 +130,7 @@ public class Main extends Activity {
         String[] names={"Todos","Favoritos","Recientes"};
         for(int i=0;i<3;i++){final int f=i;add(tabs,button(names[i],filter==i,()->{filter=f;home();}),1);}
         rows=add(body,box(false),0);renderRows();
+        gap(body,16);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
         LinearLayout actions=add(root,box(true),0);actions.setPadding(dp(12),dp(8),dp(12),dp(8));
         add(actions,button("Actualizar",false,()->sync(false)),1);
         add(actions,button("Conectar por ID",true,()->connectDialog(null)),2);
@@ -662,6 +667,7 @@ public class Main extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
+        if(code==HostPage.CAPTURE){HostPage.captured(result,data);return;}
         if(code!=PICK_FILE)return;
         picking=false;
         java.util.function.Consumer<android.net.Uri> then=picked;picked=null;
@@ -675,8 +681,17 @@ public class Main extends Activity {
         if(terminal!=null)terminal.close();terminal=null;
         home();notifyUser(reason);
     }
-    @Override public void onBackPressed(){if(remote!=null||terminal!=null)leave("Sesión cerrada.");else super.onBackPressed();}
-    @Override protected void onStart(){super.onStart();foreground=true;}
+    @Override public void onBackPressed(){
+        if(remote!=null||terminal!=null)leave("Sesión cerrada.");
+        else if(hostPage!=null)hostPage.back();
+        else super.onBackPressed();
+    }
+    /** Notificación del modo compartir (pedido de conexión): abre esa pantalla. */
+    @Override protected void onNewIntent(Intent i){
+        super.onNewIntent(i);setIntent(i);
+        if(i.getBooleanExtra("host",false)&&remote==null&&terminal==null)HostPage.open(this);
+    }
+    @Override protected void onStart(){super.onStart();foreground=true;if(hostPage!=null)hostPage.render();}
     @Override protected void onStop(){
         foreground=false;super.onStop();
         // Elegir un archivo para subir abre otra pantalla: la sesión sigue.
