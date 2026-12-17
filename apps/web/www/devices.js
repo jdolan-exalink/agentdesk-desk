@@ -91,6 +91,16 @@ function older(a, b) {
 export class Devices {
   constructor({ api, me, appVersion, toast, connect, connectById, onChange }) {
     Object.assign(this, { api, me, appVersion, toast, connect, connectById, onChange });
+    // Los servidores Linux con el agente no tienen escritorio: rechazan la pantalla y se entra por SSH
+    // (en la web todavía no hay terminal). Avisar en vez de abrir una ventana que se corta.
+    this.connect = (id, name, opts) => {
+      const d = this.byId(id);
+      if (d && typeOf(d) === 'linux') {
+        this.toast(`${name || 'Este equipo'} es un servidor Linux sin escritorio: se entra por SSH desde la app de escritorio.`, true);
+        return;
+      }
+      return connect(id, name, opts);
+    };
     this.devices = [];
     this.groups = [];
     this.agenda = new Map();
