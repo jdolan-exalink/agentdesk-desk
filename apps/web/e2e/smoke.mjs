@@ -70,7 +70,7 @@ try {
   const typed = ['h', 'o', 'l', 'a', 'ñ'].every((c) => log.includes(`UnicodeChar { ch: '${c}' }`));
   check(typed, typed ? 'el texto llega como caracteres Unicode (incluida la ñ)' : 'texto incompleto:\n' + log);
   await page.keyboard.press('Control+c');
-  await waitLog('Key { vk: 67, pressed: true }');
+  await waitLog('Key { vk: 17, pressed: false }');
   check(log.includes('Key { vk: 17, pressed: true }') && log.includes('Key { vk: 17, pressed: false }'), 'Ctrl+C llega como teclas con Ctrl');
   await page.keyboard.press('ArrowLeft');
   await waitLog('Key { vk: 37, pressed: false }');
@@ -102,6 +102,12 @@ try {
   check(folders.join('|') === 'Todos los grupos|Mis Dispositivos|Clientes|General|Soporte externo', `carpetas como en el escritorio (${folders.join(', ')})`);
   check((await page.locator('.trow.dev').count()) === 5 && (await page.textContent('#me')).includes('Tecnico'), 'con sesión muestra los 5 equipos y el usuario');
   check(await page.isVisible('.trow.folder[data-folder="g3"] .cloud'), 'el grupo compartido lleva la nube');
+  check(await page.isVisible('#rail .rail-btn.on[data-page="dispositivos"]') && (await page.textContent('#page-title')) === 'Dispositivos', 'riel del escritorio con Dispositivos como pantalla principal');
+  check(await page.isVisible('#rail-admin a[href="/admin/users"]'), 'un administrador ve la administración al final del riel');
+  await page.click('#rail-avatar');
+  check(await page.isVisible('#account-menu >> text=Cerrar sesión'), 'el avatar abre el menú de la cuenta');
+  await page.keyboard.press('Escape');
+  check(await page.isHidden('#account-menu'), 'Esc cierra el menú de la cuenta');
   const row = (name) => page.locator('.trow.dev', { hasText: name });
   check((await row('mac-diseño').locator('.tchip').textContent()).includes('QuickSupport') && (await row('nas').locator('.tchip').textContent()).includes('Agente Linux'), 'chips de tipo AgentDesk / QuickSupport / Agente Linux');
   check((await row('mac-diseño').locator('.badge').textContent()).includes('Inactivo · 15 min') && (await row('Apagado').locator('.badge').textContent()).startsWith('Hace'), 'estado: En línea / Inactivo · N min / Hace N h');
@@ -187,6 +193,21 @@ try {
   await viewOnly.close();
   await page.waitForSelector('.trow.folder[data-folder="recent"]');
   check(true, 'los equipos abiertos aparecen en Recientes');
+
+  await page.click('.rail-btn[data-page="inicio"]');
+  await page.waitForSelector('#recent-list li');
+  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('nas') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
+  await page.click('.rail-btn[data-page="dispositivos"]');
+  await page.waitForSelector('#inicio', { state: 'hidden' });
+  check(await page.isVisible('#devices') && !(await page.isVisible('#connect-form')), 'volver a Dispositivos desde el riel');
+
+  const tech = await browser.newContext({ viewport: { width: 1200, height: 760 } });
+  await tech.addCookies([{ name: 'prueba_sesion', value: '2', url: `http://127.0.0.1:${port}` }]);
+  const tpage = await tech.newPage();
+  await tpage.goto(`http://127.0.0.1:${port}/app/cliente/`);
+  await tpage.waitForSelector('.trow.dev');
+  check(await tpage.isVisible('#rail .rail-btn[href="/app#tickets"]') && !(await tpage.isVisible('#rail-admin')), 'un técnico ve el mismo riel sin la administración');
+  await tech.close();
 
   check(csp.length === 0, csp.length ? 'violaciones de CSP: ' + csp.join('\n') : 'sin violaciones de la CSP');
   const [popup] = await Promise.all([page.waitForEvent('popup'), row('Servidor de prueba').first().locator('[data-connect]').click()]);

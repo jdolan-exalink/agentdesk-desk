@@ -9,7 +9,7 @@
 
 import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
-import { Devices, rememberRecent } from './devices.js';
+import { Devices, rememberRecent, isAdminRole } from './devices.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -122,19 +122,68 @@ async function loadAccount() {
   chip.querySelector('span').textContent = me.display_name || me.email;
   chip.href = '/app';
   chip.title = me.email;
-  // Con sesión, la pantalla es Dispositivos y "Conectar por ID" pasa a un diálogo.
-  $('connect-dialog').appendChild($('connect-form'));
+  // Con sesión: el riel del escritorio (Inicio, Dispositivos, Soporte, Informes y, para
+  // administradores, la administración al final) y Dispositivos como pantalla principal.
+  $('home').classList.add('logged');
+  $('rail').hidden = false;
+  $('rail-admin').hidden = !isAdminRole(me.role);
+  const initials = (me.display_name || me.email || '?').split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  $('avatar-initials').textContent = initials;
+  $('acc-initials').textContent = initials;
+  $('acc-name').textContent = me.display_name || me.email;
+  $('acc-email').textContent = me.email;
+  $('rail-avatar').dataset.tip = `${me.display_name || me.email} · cuenta`;
   $('connect-form').querySelector('h2').insertAdjacentHTML('beforeend', '<span class="grow"></span><button type="button" class="icon" data-close title="Cerrar"><svg><use href="#i-x"/></svg></button>');
   $('connect-form').querySelector('[data-close]').onclick = () => $('connect-dialog').close();
-  document.querySelector('.home-grid').classList.add('logged');
-  $('devices').hidden = false;
+  $('connect-dialog').addEventListener('close', () => $('connect-slot').after($('connect-form')));
   const devices = new Devices({
     api, me, appVersion: APP_VERSION, toast,
     connect: openSessionWindow,
-    connectById: () => { $('connect-dialog').showModal(); $('device-id').focus(); },
+    connectById: () => {
+      if (page() === 'inicio') return $('device-id').focus();
+      $('connect-dialog').appendChild($('connect-form'));
+      $('connect-dialog').showModal();
+      $('device-id').focus();
+    },
+    onChange: (dv) => {
+      $('k-online').textContent = dv.devices.filter((d) => d.status === 'online').length;
+      $('k-total').textContent = dv.devices.length;
+      $('k-groups').textContent = dv.groups.length;
+      $('recent-empty').hidden = dv.renderRecent($('recent-list')) > 0;
+    },
   });
+  window.addEventListener('hashchange', route);
+  route();
   try { await devices.load(); } catch (e) { toast(e.message || String(e), true); }
 }
+
+const PAGES = { inicio: 'Inicio', dispositivos: 'Dispositivos' };
+const page = () => (PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'dispositivos');
+
+/** Páginas del riel que viven en esta app; las demás son enlaces a la consola. */
+function route() {
+  const p = page();
+  for (const a of document.querySelectorAll('.rail-btn[data-page]')) a.classList.toggle('on', a.dataset.page === p);
+  $('page-title').hidden = false;
+  $('page-title').textContent = PAGES[p];
+  document.title = `${PAGES[p]} · AgentDesk`;
+  const grid = document.querySelector('.home-grid');
+  grid.classList.toggle('logged', p === 'dispositivos');
+  grid.classList.toggle('page-inicio', p === 'inicio');
+  $('devices').hidden = p !== 'dispositivos';
+  $('inicio').hidden = p !== 'inicio';
+  $('connect-form').hidden = p !== 'inicio' && !$('connect-dialog').open;
+  if (p === 'inicio') $('device-id').focus();
+}
+
+$('rail-avatar').onclick = (e) => { e.stopPropagation(); $('account-menu').hidden = !$('account-menu').hidden; };
+document.addEventListener('click', (e) => { if (!$('account-menu').contains(e.target)) $('account-menu').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('account-menu').hidden = true; });
+$('acc-theme').onclick = () => $('btn-theme').click();
+$('acc-logout').onclick = async () => {
+  await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  location.href = '/login?next=/app/cliente/';
+};
 
 /** Una ventana por equipo (como las pestañas del cliente de escritorio). */
 function openSessionWindow(id, name, { view = false, ask = false } = {}) {

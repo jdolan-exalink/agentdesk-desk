@@ -85,15 +85,15 @@ function older(a, b) {
 }
 
 export class Devices {
-  constructor({ api, me, appVersion, toast, connect, connectById }) {
-    Object.assign(this, { api, me, appVersion, toast, connect, connectById });
+  constructor({ api, me, appVersion, toast, connect, connectById, onChange }) {
+    Object.assign(this, { api, me, appVersion, toast, connect, connectById, onChange });
     this.devices = [];
     this.groups = [];
     this.agenda = new Map();
     this.collapsed = new Set(store.get('collapsed', []));
     this.folderColors = store.get('groupColors', {});
     this.selected = null;
-    this.isAdmin = ['admin', 'owner', 'superadmin'].includes((me.role || '').toLowerCase());
+    this.isAdmin = isAdminRole(me.role);
     this.bind();
   }
 
@@ -186,6 +186,25 @@ export class Devices {
     for (const el of $('tree-rows').querySelectorAll('[data-color]')) el.style.setProperty('--c', el.dataset.color);
     for (const el of $('tree-rows').querySelectorAll('.root .ficon')) el.style.setProperty('--c', '#F5A524');
     if (this.selected) this.showDetails(this.selected, false);
+    if (this.onChange) this.onChange(this);
+  }
+
+  /** Inicio: los últimos equipos abiertos, con su estado y un botón para conectar. */
+  renderRecent(list) {
+    const recent = store.get('recent', []).map((id) => this.byId(id)).filter(Boolean);
+    list.innerHTML = recent.map((d) => {
+      const st = statusOf(d);
+      return `<li data-id="${esc(d.id)}"><span class="dot ${st.cls}"></span><span class="os" data-color="${esc(d.accent_color || '')}">${svg(deviceIcon(d))}</span>
+        <span class="who"><strong>${esc(this.name(d))}</strong><small>${esc(d.public_code)}</small></span>
+        <span class="badge ${st.cls}">${esc(st.text)}</span>
+        ${d.status === 'online' ? `<button class="go" title="Conectar">${svg('cable')}</button>` : ''}</li>`;
+    }).join('');
+    for (const el of list.querySelectorAll('[data-color]')) el.style.setProperty('--c', el.dataset.color);
+    list.onclick = (e) => {
+      const li = e.target.closest('li');
+      if (li && e.target.closest('.go')) { const d = this.byId(li.dataset.id); this.connect(d.id, this.name(d)); }
+    };
+    return recent.length;
   }
 
   row(d, f) {
@@ -580,6 +599,11 @@ export class Devices {
     dlg.showModal();
     return new Promise((resolve) => { dlg.onclose = () => resolve(dlg.returnValue === 'ok'); });
   }
+}
+
+/** Roles con administración (como `is_admin` del servidor). */
+export function isAdminRole(role) {
+  return ['instance_admin', 'admin', 'org_admin'].includes((role || '').toLowerCase());
 }
 
 /** Recientes: los últimos 5 equipos abiertos desde este navegador. */

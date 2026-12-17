@@ -47,6 +47,7 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     reader.read_line(&mut first).unwrap();
     let mut len = 0usize;
     let mut logged_in = false;
+    let mut technician = false;
     loop {
         let mut l = String::new();
         if reader.read_line(&mut l).unwrap() == 0 || l == "\r\n" {
@@ -56,8 +57,9 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
         if let Some(v) = lower.strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
         }
-        if lower.starts_with("cookie:") && lower.contains("prueba_sesion=1") {
+        if lower.starts_with("cookie:") && (lower.contains("prueba_sesion=1") || lower.contains("prueba_sesion=2")) {
             logged_in = true;
+            technician = lower.contains("prueba_sesion=2");
         }
     }
     let mut body = vec![0u8; len];
@@ -74,7 +76,9 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     };
     let json = |code: &'static str, body: &[u8]| (code, "application/json", body.to_vec());
     let (status, ctype, data) = if path == "/api/v1/auth/me" {
-        if logged_in {
+        if logged_in && technician {
+            json("200 OK", br#"{"id":"u1","email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"technician"}"#)
+        } else if logged_in {
             json("200 OK", br#"{"id":"u1","email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"admin"}"#)
         } else {
             json("401 Unauthorized", br#"{"error":"unauthorized"}"#)
@@ -92,6 +96,9 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
         } else {
             ("200 OK", "application/json", session_json())
         }
+    } else if method == "POST" && path == "/api/v1/auth/logout" {
+        println!("LOGOUT");
+        json("200 OK", br#"{"ok":true}"#)
     } else if method == "PUT" && path.ends_with("/saved-password") {
         println!("SAVED {}", String::from_utf8_lossy(&body));
         json("200 OK", br#"{"ok":true}"#)

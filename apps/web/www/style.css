@@ -213,3 +213,56 @@ dialog p { margin: 0; }
 #connect-dialog { width: min(400px, calc(100vw - 24px)); }
 #connect-dialog .card { box-shadow: var(--shadow-lg); }
 .trow.thead .id { font: inherit; color: inherit; }
+
+/* ---------------------------------------------------------------- Riel (igual que el escritorio) */
+#home.logged { flex-direction: row; height: 100vh; overflow: hidden; }
+#home .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 100%; }
+#home.logged .main { overflow: auto; }
+#home.logged .top .brand, #home.logged #me, #home.logged #btn-console, #home.logged #btn-theme { display: none; }
+.top .brand { display: inline-flex; align-items: center; gap: 8px; }
+.page-title { font-size: 15px; min-width: 140px; }
+.rail { width: 60px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 12px; background: var(--win); border-right: 1px solid var(--border); }
+.rail-logo { border-radius: 8px; margin-bottom: 14px; }
+.rail-btn { position: relative; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); border: 0; background: transparent; cursor: pointer; }
+.rail-btn svg { width: 20px; height: 20px; }
+.rail-btn:hover { background: var(--surface-2); color: var(--text); }
+.rail-btn.on { background: var(--accent-soft); color: var(--primary); }
+.rail-btn.on::before { content: ""; position: absolute; left: -10px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--primary); }
+.rail-admin { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.rail-sep { width: 28px; height: 1px; background: var(--border); margin: 8px 0 6px; }
+[data-tip]:hover::after { content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); white-space: nowrap; background: var(--surface); color: var(--text); border: 1px solid var(--line-2); box-shadow: var(--shadow); padding: 5px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 500; z-index: 30; pointer-events: none; }
+.rail-avatar { position: relative; width: 32px; height: 32px; margin-top: 6px; border-radius: 50%; border: 0; background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; cursor: pointer; flex: none; }
+.rail-avatar i { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); border: 2px solid var(--win); }
+.rail-avatar.big { width: 36px; height: 36px; margin: 0; cursor: default; }
+.menu.account { position: fixed; left: 66px; bottom: 12px; z-index: 25; }
+.menu.account .menu-item { text-decoration: none; }
+#home.logged .home-grid { max-width: none; padding: 18px 22px; }
+@media (max-width: 700px) {
+  #home.logged { flex-direction: column-reverse; }
+  .rail { width: 100%; height: 56px; flex-direction: row; justify-content: space-around; padding: 0 6px; border-right: 0; border-top: 1px solid var(--border); }
+  .rail-logo, .rail .grow, .rail-admin, .rail-btn[href="/downloads"] { display: none; }
+  .rail-btn.on::before { display: none; }
+  [data-tip]:hover::after { display: none; }
+  .menu.account { left: auto; right: 8px; bottom: 64px; }
+}
+
+/* Inicio con sesión */
+.inicio { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.kpi { flex-direction: row; align-items: center; gap: 12px; padding: 14px 16px; }
+.kpi > svg { width: 22px; height: 22px; color: var(--primary); }
+.kpi > svg[href], .kpi:first-child > svg { color: var(--ok); }
+.kpi b { display: block; font-size: 22px; line-height: 1.1; }
+.kpi small { color: var(--muted); font-size: 12px; }
+.rlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.rlist li { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 9px; }
+.rlist li:hover { background: var(--surface-2); }
+.rlist .who { flex: 1; min-width: 0; }
+.rlist .who strong, .rlist .who small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rlist .who small { color: var(--muted); font: 12px var(--mono); }
+.rlist .go { opacity: 1; }
+#home.logged .home-grid.page-inicio { grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); max-width: 1180px; }
+#home [data-close] { display: none; }
+#connect-dialog [data-close] { display: inline-flex; }
+#connect-dialog #connect-form[hidden] { display: flex !important; }
+#home.logged .dv .card-head h2 { visibility: hidden; }
