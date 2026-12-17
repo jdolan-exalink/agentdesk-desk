@@ -329,7 +329,7 @@ impl Client {
         self.ssh_pw_in.update(cx, |st, cx| st.set_value("", window, cx));
         let mut launch = crate::ssh_term::SshLaunch {
             device_id,
-            hostname,
+            hostname: self.agenda_alias(device_id).unwrap_or(hostname),
             public_code: code.clone(),
             user: user.clone(),
             device_password: dev_pw,
@@ -435,7 +435,7 @@ impl Client {
         });
         let mut launch = crate::ssh_term::SshLaunch {
             device_id,
-            hostname: d.hostname.clone(),
+            hostname: self.agenda_alias(device_id).unwrap_or_else(|| d.hostname.clone()),
             public_code: d.public_code.clone(),
             user: user.clone(),
             device_password: self.cfg.device_password(device_id),
