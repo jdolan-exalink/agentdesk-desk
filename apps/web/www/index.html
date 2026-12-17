@@ -237,6 +237,33 @@
 </section>
 
 <!-- Contraseña del equipo cuando la cuenta no la tiene guardada -->
+<section id="term" hidden>
+  <nav class="term-bar">
+    <span id="term-dot" class="dot"></span><strong id="term-name"></strong><span id="term-state" class="faint"></span>
+    <span class="grow"></span>
+    <button id="term-paste" class="chip" type="button" title="Pegar del portapapeles"><svg><use href="#i-clip"/></svg><span>Pegar</span></button>
+    <button id="term-reconnect" class="chip" type="button" hidden><svg><use href="#i-refresh"/></svg><span>Reconectar</span></button>
+    <button id="term-close" class="chip danger" type="button" title="Cerrar la sesión SSH"><svg><use href="#i-x"/></svg><span>Desconectar</span></button>
+  </nav>
+  <div id="term-box"></div>
+</section>
+
+<dialog id="ssh-dialog">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-terminal"/></svg><span id="ssh-title">SSH</span></h2>
+    <p id="ssh-note" class="bad-note" hidden></p>
+    <label>Usuario<input id="ssh-user" list="ssh-users" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+    <datalist id="ssh-users"></datalist>
+    <label>Contraseña<input id="ssh-pass" type="password" autocomplete="off"></label>
+    <label class="check"><input id="ssh-save" type="checkbox" checked> Guardar en mi cuenta (cifrada)</label>
+    <small class="faint">Va por el túnel cifrado de AgentDesk: no hace falta abrir puertos.</small>
+    <div class="row end">
+      <button value="cancel" formnovalidate class="btn">Cancelar</button>
+      <button value="ok" class="btn primary"><svg><use href="#i-arrow"/></svg>Conectar</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="pw-dialog">
   <form method="dialog" class="card">
     <h2><svg><use href="#i-lock"/></svg><span id="pw-title">Contraseña del equipo</span></h2>

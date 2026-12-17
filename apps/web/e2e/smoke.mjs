@@ -26,8 +26,22 @@ try {
   await waitLog('LISTO');
   browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  page.on('console', (m) => { if (process.env.DBG) console.error('console', m.text()); });
+  page.on('response', (r) => { if (process.env.DBG && r.status() >= 400) console.error('resp', r.status(), r.url()); });
   page.on('pageerror', (e) => console.error('pageerror', e));
+  // Sin cuenta no hay conexiones salientes (0.4.8): primero lo comprobamos, después entramos.
   await page.goto(`http://127.0.0.1:${port}/app/cliente/`);
+  await page.waitForFunction(() => !document.getElementById('connect-btn').disabled);
+  await page.fill('#device-id', '123 456 789');
+  await page.fill('#device-pw', 'buena');
+  await page.click('#connect-btn');
+  await page.waitForSelector('#toast >> text=Iniciá sesión');
+  check(!log.includes('connect-by-id'), 'sin sesión no intenta conectar y pide iniciar sesión');
+  await page.context().addCookies([{ name: 'prueba_sesion', value: '1', url: `http://127.0.0.1:${port}` }]);
+  await page.goto(`http://127.0.0.1:${port}/app/cliente/#inicio`);
+  await page.reload(); // cambiar solo el # no recarga la página
+  await page.waitForSelector('#rail:not([hidden])');
+  await page.waitForSelector('#connect-form #device-id');
   await page.waitForFunction(() => !document.getElementById('connect-btn').disabled);
   check(true, 'la PWA carga el núcleo WASM');
 
@@ -198,8 +212,16 @@ try {
   check(await page.isVisible('#connect-dialog[open] #device-id'), 'Conectar por ID se abre en un diálogo');
   await page.click('#connect-dialog [data-close]');
 
-  const [viewOnly] = await Promise.all([page.waitForEvent('popup'), (async () => {
+  const [sshWin] = await Promise.all([page.waitForEvent('popup'), (async () => {
     await row('nas').click({ button: 'right' });
+    await menuItem('Terminal SSH').click();
+  })()]);
+  check(new URL(sshWin.url()).searchParams.get('ssh') === '1', 'un servidor Linux abre la terminal SSH, no la pantalla');
+  await sshWin.waitForSelector('#ssh-dialog[open]');
+  await sshWin.close();
+
+  const [viewOnly] = await Promise.all([page.waitForEvent('popup'), (async () => {
+    await row('Servidor de prueba').click({ button: 'right' });
     await menuItem('Conectar').hover();
     await menuItem('Solo ver').click();
   })()]);
@@ -211,7 +233,7 @@ try {
 
   await page.click('.rail-btn[data-page="inicio"]');
   await page.waitForSelector('#recent-list li');
-  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('nas') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
+  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('Servidor de prueba') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
   const [cf, ini] = [await page.locator('#connect-form').boundingBox(), await page.locator('#inicio').boundingBox()];
   check(Math.abs(cf.y - ini.y) < 4 && cf.x < ini.x, 'Inicio: conectar a la izquierda y resumen a la derecha, alineados arriba');
   check(await page.isVisible('#btn-web') && (await page.getAttribute('#btn-web', 'href')) === '/' && (await page.getAttribute('.rail-logo', 'href')) === '/', 'barra superior y logo del riel vuelven al sitio web');

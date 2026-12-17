@@ -18,11 +18,16 @@ agentdesk-protocol = { path = "../../../crates/protocol" }
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode"] }
 wasm-bindgen = "=0.2.100"
 js-sys = "0.3"
+# Terminal SSH (servidores Linux por el túnel del agente): cliente SSH en el navegador.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "sync", "macros"] }
+wasm-bindgen-futures = "0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Aleatoriedad del navegador (crypto.getRandomValues) para Noise y uuid.
 getrandom = { version = "0.2", features = ["js"] }
 uuid = { version = "1", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 # Solo para examples/fake_host.rs (equipo + relay de prueba para la PWA).

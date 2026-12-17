@@ -10,6 +10,7 @@
 import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
 import { Devices, rememberRecent, isAdminRole } from './devices.js';
+import { openSsh } from './ssh.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -19,6 +20,7 @@ const WINDOW_DEVICE = /^[0-9a-f-]{36}$/i.test(params.get('device') || '') ? para
 const WINDOW_NAME = (params.get('name') || '').slice(0, 120);
 const WINDOW_VIEW = params.get('view') === '1';
 const WINDOW_ASK = params.get('ask') === '1';
+const WINDOW_SSH = params.get('ssh') === '1';
 
 let session = null;
 let me = null;
@@ -35,7 +37,7 @@ function toast(msg, bad = false) {
 }
 
 function show(view) {
-  for (const v of ['home', 'status', 'viewer']) $(v).hidden = v !== view;
+  for (const v of ['home', 'status', 'viewer', 'term']) $(v).hidden = v !== view;
 }
 
 function status(title, text, { busy = false, actions = false } = {}) {
@@ -194,9 +196,10 @@ $('acc-logout').onclick = async () => {
 };
 
 /** Una ventana por equipo (como las pestañas del cliente de escritorio). */
-function openSessionWindow(id, name, { view = false, ask = false } = {}) {
+function openSessionWindow(id, name, { view = false, ask = false, ssh = false } = {}) {
   rememberRecent(id);
   let url = `/app/cliente/?device=${encodeURIComponent(id)}&name=${encodeURIComponent(name || '')}`;
+  if (ssh) url += '&ssh=1';
   if (view) url += '&view=1';
   if (ask) url += '&ask=1';
   const w = Math.min(screen.availWidth, 1440), h = Math.min(screen.availHeight, 900);
@@ -288,10 +291,15 @@ class Session {
     url.searchParams.set('token', answer.viewer_relay_token);
     this.ws = new WebSocket(url);
     this.ws.binaryType = 'arraybuffer';
-    this.ws.onopen = () => this.ws.send(this.core.hello());
+    this.opened = false;
+    this.ws.onopen = () => { this.opened = true; this.ws.send(this.core.hello()); };
     this.ws.onmessage = (ev) => this.onMessage(new Uint8Array(ev.data));
     this.ws.onclose = () => this.finish('Se cerró la conexión con el equipo.');
-    this.ws.onerror = () => this.finish('Se cortó el enlace con el servidor.');
+    // Si el relay rechaza la entrada (403) es porque el equipo no aceptó la sesión: un servidor
+    // Linux sin escritorio, otra sesión que la cerró o la confirmación denegada.
+    this.ws.onerror = () => this.finish(this.opened
+      ? 'Se cortó el enlace con el servidor.'
+      : 'El equipo no aceptó la conexión. Si es un servidor Linux, se entra por SSH desde la app de escritorio.');
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
     this.bindInput();
@@ -496,7 +504,11 @@ coreReady = init();
 coreReady.then(() => { $('connect-btn').disabled = false; })
   .catch(() => toast('Este navegador no puede ejecutar WebAssembly.', true));
 
-if (WINDOW_DEVICE) {
+const sshUi = { api, status, show, toast, askPassword, coreReady };
+if (WINDOW_DEVICE && WINDOW_SSH) {
+  openSsh(sshUi, WINDOW_DEVICE, WINDOW_NAME);
+  $('btn-retry').onclick = () => openSsh(sshUi, WINDOW_DEVICE, WINDOW_NAME);
+} else if (WINDOW_DEVICE) {
   managedConnect(WINDOW_DEVICE, WINDOW_NAME);
 } else {
   show('home');

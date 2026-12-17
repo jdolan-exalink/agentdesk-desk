@@ -91,6 +91,13 @@ function older(a, b) {
 export class Devices {
   constructor({ api, me, appVersion, toast, connect, connectById, onChange }) {
     Object.assign(this, { api, me, appVersion, toast, connect, connectById, onChange });
+    // Los servidores Linux con el agente no tienen escritorio: rechazan la pantalla y se entra por
+    // SSH (terminal en el navegador, ssh.js).
+    this.connect = (id, name, opts) => {
+      const d = this.byId(id);
+      if (d && typeOf(d) === 'linux') return connect(id, name, { ...opts, ssh: true });
+      return connect(id, name, opts);
+    };
     this.devices = [];
     this.groups = [];
     this.agenda = new Map();
@@ -340,7 +347,9 @@ export class Devices {
     const online = d.status === 'online';
     openMenu(x, y, [
       { header: head },
-      { icon: 'cable', label: 'Conectar', sub: [
+      typeOf(d) === 'linux'
+        ? { icon: 'terminal', label: 'Terminal SSH', disabled: !online, onClick: () => this.connect(d.id, this.name(d)) }
+        : { icon: 'cable', label: 'Conectar', sub: [
         { icon: 'key', label: 'Contraseña de AgentDesk', disabled: !online, onClick: () => this.connect(d.id, this.name(d)) },
         { icon: 'hand', label: 'Solicitar confirmación', disabled: !online, onClick: () => this.connect(d.id, this.name(d), { ask: true }) },
         { icon: 'eye', label: 'Solo ver', disabled: !online, onClick: () => this.connect(d.id, this.name(d), { view: true }) },
@@ -348,7 +357,7 @@ export class Devices {
         { icon: 'external', label: 'Abrir en la app de escritorio', onClick: () => { location.href = `agentdesk://connect/${d.id}`; } },
         { icon: 'upload', label: 'Transferir archivos', disabled: true, title: desktopOnly },
         { icon: 'terminal', label: 'Terminal remota', disabled: true, title: desktopOnly },
-      ] },
+        ] },
       { icon: 'info', label: 'Mostrar detalles', onClick: () => this.showDetails(d.id, true) },
       { icon: 'pencil', label: 'Editar', onClick: () => this.edit(d) },
       { icon: 'folder-input', label: 'Mover a', sub: this.moveTargets(d) },
