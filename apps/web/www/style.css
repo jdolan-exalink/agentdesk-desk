@@ -266,3 +266,7 @@ dialog p { margin: 0; }
 #connect-dialog [data-close] { display: inline-flex; }
 #connect-dialog #connect-form[hidden] { display: flex !important; }
 #home.logged .dv .card-head h2 { visibility: hidden; }
+#share-dialog { width: min(560px, calc(100vw - 24px)); }
+.share-add { display: flex; gap: 8px; }
+.share-add input { flex: 1; min-width: 0; }
+.share-list select { padding: 6px 8px; font-size: 13px; }

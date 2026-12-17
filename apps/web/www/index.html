@@ -270,6 +270,19 @@
   </form>
 </dialog>
 <dialog id="connect-dialog"></dialog>
+<dialog id="share-dialog" class="wide">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-users"/></svg><span id="share-title">Compartir grupo</span><span class="grow"></span><button value="close" class="icon" title="Cerrar" formnovalidate><svg><use href="#i-x"/></svg></button></h2>
+    <div class="share-add">
+      <input id="share-email" type="email" placeholder="usuario@empresa.com" autocomplete="off">
+      <select id="share-perm"></select>
+      <button type="button" id="share-add" class="btn primary"><svg><use href="#i-plus"/></svg>Compartir</button>
+    </div>
+    <small class="faint">Solo lectura: ver la pantalla sin controlar. Lectura y escritura: controlar, mover y editar equipos. Control total: además compartir y borrar el grupo.</small>
+    <ul id="share-list" class="rlist share-list"></ul>
+    <p id="share-empty" class="faint">Este grupo todavía no está compartido con nadie.</p>
+  </form>
+</dialog>
 
 <div id="toast" class="toast" role="status"></div>
 </body>

@@ -2603,9 +2603,9 @@ impl Client {
                             this.managed_grants.insert(device_id, (tok, exp.timestamp()));
                         }
                         // La contraseña que sirvió queda también en la cuenta: sigue al técnico a
-                        // sus otros dispositivos (el servidor solo guarda la fija, no la aleatoria).
+                        // sus otros dispositivos (con la aleatoria, el servidor le fija una al equipo de la agenda).
                         if let Some(pw) = pw_for_account.clone() {
-                            this.save_passwords_to_account(vec![(device_id, pw)], cx);
+                            this.save_passwords_to_account(vec![(device_id, pw, sr.reconnect_token.clone())], cx);
                         }
                         let ws_base = ws_url_base(&this.base_url(cx));
                         let ws_url = format!(

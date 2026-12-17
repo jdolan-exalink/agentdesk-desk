@@ -3207,9 +3207,11 @@ impl Client {
         .detach();
     }
 
-    /// Sube contraseñas fijas de equipos a la cuenta (`PUT /devices/{id}/saved-password`), en
-    /// segundo plano. El servidor verifica cada una y solo guarda la fija; los errores se ignoran.
-    pub fn save_passwords_to_account(&self, list: Vec<(Uuid, String)>, cx: &mut Context<Self>) {
+    /// Sube contraseñas de equipos a la cuenta (`PUT /devices/{id}/saved-password`), en
+    /// segundo plano. El servidor guarda la fija; si el equipo de la agenda solo tiene la
+    /// aleatoria (vigente, o probada con el token de reconexión de la sesión recién abierta), le
+    /// pone una fija y guarda esa (0.4.7). Los errores se ignoran.
+    pub fn save_passwords_to_account(&self, list: Vec<(Uuid, String, Option<String>)>, cx: &mut Context<Self>) {
         let Some(auth) = &self.auth else { return };
         if list.is_empty() {
             return;
@@ -3218,11 +3220,11 @@ impl Client {
         let token = auth.token.clone();
         std::thread::spawn(move || {
             let Ok(c) = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).build() else { return };
-            for (did, pw) in list {
+            for (did, pw, reconnect) in list {
                 let _ = c
                     .put(format!("{base}/api/v1/devices/{did}/saved-password"))
                     .bearer_auth(&token)
-                    .json(&serde_json::json!({ "password": pw }))
+                    .json(&serde_json::json!({ "password": pw, "reconnect_token": reconnect }))
                     .send();
             }
         });
@@ -3256,10 +3258,10 @@ impl Client {
             // la cuenta, para que las tenga el celular y cualquier otro equipo donde inicie sesión.
             static SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if self.auth.is_some() && !SYNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                let list: Vec<(Uuid, String)> = self
+                let list: Vec<(Uuid, String, Option<String>)> = self
                     .devices
                     .iter()
-                    .filter_map(|d| self.cfg.device_password(d.id).map(|pw| (d.id, pw)))
+                    .filter_map(|d| self.cfg.device_password(d.id).map(|pw| (d.id, pw, None)))
                     .collect();
                 self.save_passwords_to_account(list, cx);
             }
