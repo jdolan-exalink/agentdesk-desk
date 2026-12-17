@@ -212,6 +212,8 @@ try {
   await page.click('.rail-btn[data-page="inicio"]');
   await page.waitForSelector('#recent-list li');
   check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('nas') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
+  const [cf, ini] = [await page.locator('#connect-form').boundingBox(), await page.locator('#inicio').boundingBox()];
+  check(Math.abs(cf.y - ini.y) < 4 && cf.x < ini.x, 'Inicio: conectar a la izquierda y resumen a la derecha, alineados arriba');
   await page.click('.rail-btn[data-page="dispositivos"]');
   await page.waitForSelector('#inicio', { state: 'hidden' });
   check(await page.isVisible('#devices') && !(await page.isVisible('#connect-form')), 'volver a Dispositivos desde el riel');
