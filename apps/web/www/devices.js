@@ -16,6 +16,9 @@ export const DEVICE_COLORS = ['', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B', '#
 /** Colores de carpeta del escritorio (`FOLDER_COLORS`). */
 export const FOLDER_COLORS = ['#8C95A8', '#3B7BFF', '#2BC46A', '#F5A524', '#F05252', '#A855F7', '#14B8A6', '#EC4899', '#F97316'];
 const MY_DEVICES_COLOR = '#14B8A6';
+/** Permisos de un grupo compartido, con los nombres del escritorio. */
+export const PERMS = [['read_only', 'Solo lectura'], ['read_write', 'Lectura y escritura'], ['full_control', 'Control total']];
+const permSelect = (value) => `<select>${PERMS.map(([v, l]) => `<option value="${v}"${v === value ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
 /** Íconos que acepta el servidor (`normalize_icon_kind`), en el orden del escritorio. */
 export const ICON_KINDS = [
   ['desktop', 'monitor', 'Escritorio'], ['laptop', 'laptop', 'Portátil'], ['server', 'server', 'Servidor'],
@@ -417,7 +420,7 @@ export class Devices {
       write ? { icon: 'monitor', label: 'Agregar ordenador', onClick: () => this.assign(g.id) } : null,
       { icon: 'palette', label: 'Color', sub: () => colors },
       write ? { icon: 'pencil', label: 'Renombrar', onClick: () => this.renameGroup(g) } : null,
-      owner ? { icon: 'users', label: 'Compartir grupo', title: 'Se comparte desde la consola', onClick: () => window.open('/app#groups', '_blank') } : null,
+      owner ? { icon: 'users', label: 'Compartir grupo', onClick: () => this.shareGroup(g) } : null,
       { icon: 'arrow-up', label: 'Subir', onClick: () => this.reorder(g.id, -1) },
       { icon: 'arrow-down', label: 'Bajar', onClick: () => this.reorder(g.id, 1) },
       owner ? { sep: true } : null,
@@ -531,6 +534,54 @@ export class Devices {
   async forceUpdate(d) {
     if (!await this.confirm(`¿Actualizar ${this.name(d)} a ${this.appVersion}?`, 'El equipo baja la versión nueva y se reinicia el cliente. Una sesión abierta se corta unos segundos.', 'Actualizar', false)) return;
     return this.run(() => this.api(`devices/${d.id}/force-update`, { method: 'POST', body: {} }), 'Actualización enviada.');
+  }
+
+  /** Compartir grupo: como el diálogo del escritorio (correo + permiso, y la lista de con quién). */
+  shareGroup(g) {
+    const dlg = $('share-dialog');
+    $('share-title').textContent = `Compartir «${g.name}»`;
+    $('share-email').value = '';
+    $('share-perm').innerHTML = permSelect('read_write').replace(/^<select>|<\/select>$/g, '');
+    const paint = () => {
+      const cur = this.groups.find((x) => x.id === g.id) || g;
+      const shares = cur.shares || [];
+      $('share-empty').hidden = shares.length > 0;
+      $('share-list').innerHTML = shares.map((s) => `<li data-email="${esc(s.user_email)}" data-uid="${esc(s.user_id)}">
+        <span class="who"><strong>${esc(s.user_display_name || s.user_email)}</strong><small>${esc(s.user_email)}</small></span>
+        ${permSelect(s.permission)}<button type="button" class="icon danger" data-unshare title="Dejar de compartir">${svg('x')}</button></li>`).join('');
+    };
+    const share = async (email, permission) => {
+      try {
+        await this.api(`groups/${g.id}/shares`, { method: 'POST', body: { user_email: email, permission } });
+        this.toast(`Compartido con ${email}: ${PERMS.find(([v]) => v === permission)[1]}.`);
+      } catch (e) { this.toast(e.message || String(e), true); }
+      await this.load();
+      paint();
+    };
+    $('share-add').onclick = () => {
+      const email = $('share-email').value.trim();
+      if (!email) return $('share-email').focus();
+      $('share-email').value = '';
+      share(email, $('share-perm').value);
+    };
+    $('share-email').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('share-add').click(); } };
+    $('share-list').onchange = (e) => {
+      const li = e.target.closest('li');
+      if (li && e.target.matches('select')) share(li.dataset.email, e.target.value);
+    };
+    $('share-list').onclick = async (e) => {
+      const li = e.target.closest('li');
+      if (!li || !e.target.closest('[data-unshare]')) return;
+      try {
+        await this.api(`groups/${g.id}/shares/${li.dataset.uid}`, { method: 'DELETE' });
+        this.toast(`Ya no se comparte con ${li.dataset.email}.`);
+      } catch (err) { this.toast(err.message || String(err), true); }
+      await this.load();
+      paint();
+    };
+    paint();
+    dlg.showModal();
+    $('share-email').focus();
   }
 
   // ------------------------------------------------------------------ detalles

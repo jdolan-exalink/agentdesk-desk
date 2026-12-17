@@ -207,7 +207,15 @@ async function managedConnect(deviceId, name, password = null, save = false) {
     if (password) body.device_password = password;
     const answer = await api('sessions', { method: 'POST', body });
     if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
-    if (password && save) api(`devices/${deviceId}/saved-password`, { method: 'PUT', body: { password } }).catch(() => {});
+    if (password && save) {
+      // La fija se guarda tal cual. Con la aleatoria (sirve una vez), el servidor le pone al
+      // equipo una contraseña fija larga y guarda esa: el token de reconexión prueba que entramos.
+      api(`devices/${deviceId}/saved-password`, { method: 'PUT', body: { password, reconnect_token: answer.reconnect_token || null, fix: true } })
+        .then((r) => toast(r.fixed
+          ? 'Contraseña guardada: el equipo tenía solo la aleatoria y le pusimos una fija en tu cuenta.'
+          : 'Contraseña guardada en tu cuenta.'))
+        .catch((e) => toast(`No se guardó la contraseña: ${e.message}`, true));
+    }
     await coreReady;
     session = new Session(answer, name || 'Equipo remoto', !WINDOW_VIEW);
   } catch (err) {

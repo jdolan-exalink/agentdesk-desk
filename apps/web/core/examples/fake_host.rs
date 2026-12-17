@@ -204,6 +204,21 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
             st["groups"][i]["name"] = req["name"].clone();
             ok
         }
+        ("POST", ["groups", id, "shares"]) => {
+            let i = find(&mut st["groups"], id).unwrap();
+            let email = req["user_email"].as_str().unwrap_or("").to_string();
+            let shares = st["groups"][i]["shares"].as_array().cloned().unwrap_or_default();
+            let mut shares: Vec<Value> = shares.into_iter().filter(|s| s["user_email"] != email.as_str()).collect();
+            shares.push(json!({"user_id": format!("u-{email}"), "user_email": email, "user_display_name": "", "permission": req["permission"]}));
+            st["groups"][i]["shares"] = json!(shares);
+            ok
+        }
+        ("DELETE", ["groups", id, "shares", uid]) => {
+            let i = find(&mut st["groups"], id).unwrap();
+            let shares = st["groups"][i]["shares"].as_array().cloned().unwrap_or_default();
+            st["groups"][i]["shares"] = json!(shares.into_iter().filter(|s| s["user_id"] != *uid).collect::<Vec<_>>());
+            ok
+        }
         ("DELETE", ["groups", id]) => {
             let i = find(&mut st["groups"], id).unwrap();
             st["groups"].as_array_mut().unwrap().remove(i);
