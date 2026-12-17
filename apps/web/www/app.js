@@ -72,7 +72,9 @@ async function api(path, { method = 'GET', body } = {}) {
       409: 'El equipo no está conectado.',
       429: 'Demasiados intentos. Esperá unos minutos.',
     }[res.status];
-    const msg = code && !/^[a-z_]+$/.test(code) ? code : human || `Error del servidor (${res.status}).`;
+    const msg = code.startsWith('login_required')
+      ? 'Iniciá sesión con tu cuenta de AgentDesk para conectarte a otros equipos.'
+      : code && !/^[a-z_]+$/.test(code) ? code : human || `Error del servidor (${res.status}).`;
     throw new ApiError(res.status, code, msg);
   }
   return data;
@@ -87,6 +89,12 @@ $('connect-form').addEventListener('submit', async (e) => {
   const id = $('device-id').value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   const password = $('device-pw').value;
   if (!id || !password) return toast('Completá ID y contraseña.', true);
+  // Como TeamViewer: sin cuenta no hay conexiones salientes (el servidor también lo exige).
+  if (!me) {
+    toast('Iniciá sesión con tu cuenta de AgentDesk para conectarte.', true);
+    setTimeout(() => { location.href = '/login?next=/app/cliente/'; }, 1200);
+    return;
+  }
   const btn = $('connect-btn');
   btn.disabled = true;
   try {

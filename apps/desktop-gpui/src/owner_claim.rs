@@ -1,18 +1,25 @@
-//! Desde 0.3.0 el servidor ya no asigna dueño a un equipo nuevo solo porque el registro
-//! anónimo trae `owner_email` (cualquiera podía plantar un equipo en la libreta de otro).
-//! La app, con la sesión iniciada, reclama su propio equipo con `/devices/assign`, que sí
-//! exige login. Solo si el dueño configurado es el usuario que inició sesión.
+//! Como en TeamViewer, el equipo queda a nombre de la cuenta que inicia sesión en la app:
+//! así aparece en «Mis Dispositivos» de esa cuenta y no en la de otros usuarios. La app,
+//! con la sesión iniciada, se adueña de su propio equipo con `/clients/claim` (prueba: el
+//! token del equipo). Si el equipo ya es de otra cuenta, no se toca.
 
 use std::sync::Mutex;
+use uuid::Uuid;
 
 static CLAIMED: Mutex<Option<String>> = Mutex::new(None);
 
-pub fn maybe_claim(base_url: String, token: String, auth_email: &str, owner_email: &str, connection_id: &str) {
-    let owner = owner_email.trim();
-    if owner.is_empty() || !owner.eq_ignore_ascii_case(auth_email.trim()) || connection_id.trim().is_empty() {
+/// `local`: id y token del equipo cuando el host corre dentro de la app; sin eso (servicio
+/// de Windows o del sistema) se le pide al servicio, que tiene el token.
+pub fn maybe_claim(base_url: String, user_token: String, user_email: &str, local: Option<(Uuid, String)>, via_service: bool) {
+    if user_token.trim().is_empty() || (local.is_none() && !via_service) {
         return;
     }
-    let key = format!("{base_url}|{connection_id}|{owner}").to_ascii_lowercase();
+    let key = format!(
+        "{base_url}|{}|{}",
+        user_email.trim(),
+        local.as_ref().map(|(d, _)| d.to_string()).unwrap_or_else(|| "servicio".into())
+    )
+    .to_ascii_lowercase();
     {
         let Ok(mut g) = CLAIMED.lock() else { return };
         if g.as_deref() == Some(key.as_str()) {
@@ -20,18 +27,32 @@ pub fn maybe_claim(base_url: String, token: String, auth_email: &str, owner_emai
         }
         *g = Some(key);
     }
-    let cid = connection_id.to_string();
-    let owner = owner.to_string();
     std::thread::spawn(move || {
-        let res = reqwest::blocking::Client::new()
-            .post(format!("{base_url}/api/v1/devices/assign"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({ "connection_id": cid, "owner_email": owner }))
-            .send();
-        let msg = match res {
-            Ok(r) => format!("claim own device: HTTP {}", r.status()),
+        let res: Result<String, String> = if via_service {
+            crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::ClaimOwner { user_token }).and_then(|st| match st.error {
+                Some(e) => Err(e),
+                None => Ok(format!("servicio: {}", st.message.unwrap_or_default())),
+            })
+        } else if let Some((did, tok)) = local {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| rt.block_on(crate::host::claim_own_device(&base_url, did, &tok, &user_token)))
+                .map(|owned| format!("owned={owned}"))
+        } else {
+            return;
+        };
+        let msg = match &res {
+            Ok(m) => format!("claim own device: {m}"),
             Err(e) => format!("claim own device failed: {e}"),
         };
+        // Si falló, que se pueda reintentar en el próximo refresco.
+        if res.is_err() {
+            if let Ok(mut g) = CLAIMED.lock() {
+                *g = None;
+            }
+        }
         agentdesk_protocol::telemetry::tlog("host", msg);
     });
 }

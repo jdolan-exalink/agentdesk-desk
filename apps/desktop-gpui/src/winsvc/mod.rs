@@ -145,6 +145,9 @@ pub enum PipeRequest {
     /// Ctrl+Alt+Supr real para la sesión en curso (lo genera el servicio: Windows no lo
     /// acepta de otros procesos).
     SecureAttention,
+    /// Dejar este equipo a nombre de la cuenta que inició sesión en la app (el servicio
+    /// tiene el token del equipo; la app le pasa la sesión del usuario).
+    ClaimOwner { user_token: String },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
