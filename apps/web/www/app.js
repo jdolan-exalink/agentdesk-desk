@@ -288,10 +288,15 @@ class Session {
     url.searchParams.set('token', answer.viewer_relay_token);
     this.ws = new WebSocket(url);
     this.ws.binaryType = 'arraybuffer';
-    this.ws.onopen = () => this.ws.send(this.core.hello());
+    this.opened = false;
+    this.ws.onopen = () => { this.opened = true; this.ws.send(this.core.hello()); };
     this.ws.onmessage = (ev) => this.onMessage(new Uint8Array(ev.data));
     this.ws.onclose = () => this.finish('Se cerró la conexión con el equipo.');
-    this.ws.onerror = () => this.finish('Se cortó el enlace con el servidor.');
+    // Si el relay rechaza la entrada (403) es porque el equipo no aceptó la sesión: un servidor
+    // Linux sin escritorio, otra sesión que la cerró o la confirmación denegada.
+    this.ws.onerror = () => this.finish(this.opened
+      ? 'Se cortó el enlace con el servidor.'
+      : 'El equipo no aceptó la conexión. Si es un servidor Linux, se entra por SSH desde la app de escritorio.');
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
     this.bindInput();
