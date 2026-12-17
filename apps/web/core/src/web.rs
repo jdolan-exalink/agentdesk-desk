@@ -207,6 +207,18 @@ impl WebSession {
                 set(&o, "type", "fs");
                 set(&o, "msg", js_sys::JSON::parse(&json)?);
             }
+            Event::Audio { opus, seq, rate, channels, opus_data, pcm } => {
+                set(&o, "type", "audio");
+                set(&o, "opus", opus);
+                set(&o, "seq", seq as f64);
+                set(&o, "rate", rate);
+                set(&o, "channels", channels);
+                if opus {
+                    set(&o, "data", bytes(&opus_data));
+                } else {
+                    set(&o, "pcm", js_sys::Float32Array::from(pcm.as_slice()));
+                }
+            }
             Event::Control { json } => {
                 set(&o, "type", "ctrl");
                 set(&o, "msg", js_sys::JSON::parse(&json)?);

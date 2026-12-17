@@ -94,6 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentdesk-opus"
+version = "0.4.8"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "agentdesk-protocol"
 version = "0.4.8"
 dependencies = [
@@ -134,6 +141,7 @@ name = "agentdesk-web-core"
 version = "0.4.8"
 dependencies = [
  "agentdesk-identity",
+ "agentdesk-opus",
  "agentdesk-protocol",
  "agentdesk-transport",
  "getrandom 0.2.17",

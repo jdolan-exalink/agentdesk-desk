@@ -363,6 +363,10 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
     let (mut fs, mut fs_out, _fs_ev) = FsEngine::new(FsRole::Host { allow: true });
     let mut seq = 0u64;
     let mut acked = 0u64;
+    // Audio: un La (440 Hz) en IMA-ADPCM, o en Opus si el visor lo anuncia.
+    let mut opus: Option<agentdesk_opus::Encoder> = None;
+    let mut audio_on = true;
+    let (mut audio_seq, mut audio_n, mut audio_last) = (0u64, 0u64, std::time::Instant::now());
     loop {
         if seq < 3 || acked + 2 > seq {
             seq += 1;
@@ -385,6 +389,14 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                         println!("FS {c:?}");
                     }
                     fs.handle(c);
+                }
+                DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == "audio-opus" => {
+                    println!("AUDIO opus");
+                    opus = agentdesk_opus::Encoder::new(48000, 2, agentdesk_opus::Profile::System).ok();
+                }
+                DataPacket::Control(ControlMessage::AudioControl { enabled }) => {
+                    println!("AUDIO enabled={enabled}");
+                    audio_on = enabled;
                 }
                 DataPacket::Control(ControlMessage::Chat { sender, text }) => {
                     println!("CHAT {sender}: {text}");
@@ -418,6 +430,28 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 return;
             }
         }
+        let frames = (audio_last.elapsed().as_micros() * 48 / 1000) as usize;
+        if frames >= 960 {
+            audio_last = std::time::Instant::now();
+            let pcm: Vec<i16> = (0..frames)
+                .flat_map(|i| {
+                    let v = (((audio_n + i as u64) as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16;
+                    [v, v]
+                })
+                .collect();
+            audio_n += frames as u64;
+            if audio_on {
+                let (codec, payload) = match opus.as_mut() {
+                    Some(enc) => (agentdesk_protocol::AudioCodec::Opus, enc.push(&pcm)),
+                    None => (agentdesk_protocol::AudioCodec::ImaAdpcm, ima_adpcm(&pcm)),
+                };
+                if !payload.is_empty() {
+                    audio_seq += 1;
+                    let pkt = agentdesk_protocol::AudioPacket { seq: audio_seq, sample_rate: 48000, channels: 2, codec, payload };
+                    send(&mut ws, &mut ch, DataPacket::Audio(pkt));
+                }
+            }
+        }
         while let Ok(Some(p)) = rt.block_on(async { tokio::time::timeout(Duration::from_millis(2), fs_out.recv()).await }) {
             send(&mut ws, &mut ch, p);
         }
@@ -443,4 +477,56 @@ fn frame(seq: u64) -> VideoFrame {
     let x = (seq * 4 % (W as u64 - 64)) as u16;
     push(0, x, 68, 64, 64, include_bytes!("tile.jpg"));
     VideoFrame { seq, timestamp_ms: 0, width: W as u32, height: H as u32, encoding: FrameEncoding::HybridTiles, payload }
+}
+
+/// IMA-ADPCM estéreo como `agentdesk-capture` (cabecera de 8 bytes + un byte por muestra).
+fn ima_adpcm(pcm: &[i16]) -> Vec<u8> {
+    const IDX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    const STEP: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+        118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+        1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+        6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+        32767,
+    ];
+    let step = |i: usize| STEP[i];
+    let enc = |s: i16, p: &mut i32, i: &mut usize| -> u8 {
+        let st = step(*i);
+        let mut diff = s as i32 - *p;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = st >> 3;
+        if diff >= st {
+            code |= 4;
+            diff -= st;
+            delta += st;
+        }
+        if diff >= st >> 1 {
+            code |= 2;
+            diff -= st >> 1;
+            delta += st >> 1;
+        }
+        if diff >= st >> 2 {
+            code |= 1;
+            delta += st >> 2;
+        }
+        *p = if code & 8 != 0 { *p - delta } else { *p + delta }.clamp(-32768, 32767);
+        *i = (*i as i32 + IDX[code as usize] as i32).clamp(0, 88) as usize;
+        code
+    };
+    let (mut pl, mut pr, mut il, mut ir) = (pcm[0] as i32, pcm[1] as i32, 0usize, 0usize);
+    let mut out = Vec::with_capacity(8 + pcm.len() / 2);
+    out.extend_from_slice(&(pl as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&(pr as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    for p in pcm[2..].chunks_exact(2) {
+        let a = enc(p[0], &mut pl, &mut il);
+        let b = enc(p[1], &mut pr, &mut ir);
+        out.push(a | (b << 4));
+    }
+    out
 }

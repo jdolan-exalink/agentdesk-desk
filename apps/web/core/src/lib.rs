@@ -10,7 +10,7 @@
 
 use agentdesk_identity::{verify_noise_peer_proof, NoiseChannel, NoiseHandshake};
 use agentdesk_protocol::{
-    ControlMessage, CursorShape, DataPacket, FrameEncoding, InputEvent, MouseBtn,
+    AudioCodec, ControlMessage, CursorShape, DataPacket, FrameEncoding, InputEvent, MouseBtn,
     VideoCodecPreference, VideoFrame,
 };
 
@@ -64,6 +64,9 @@ pub enum Event {
     Codec { name: String, hardware: bool },
     /// Mensaje del explorador de archivos (todo salvo los datos), en JSON de serde.
     Fs { json: String },
+    /// Audio del equipo: Opus (tramas con su largo delante, para WebCodecs) o PCM f32
+    /// estéreo entrelazado ya decodificado de IMA-ADPCM.
+    Audio { opus: bool, seq: u64, rate: u32, channels: u8, opus_data: Vec<u8>, pcm: Vec<f32> },
     /// Chat, recursos del equipo o aviso de reinicio, en JSON de serde.
     Control { json: String },
     /// Bloque de datos de una copia que manda el equipo.
@@ -146,6 +149,17 @@ pub fn start_packets(max_width: u16, jpeg_quality: u8, max_fps: u8) -> Vec<DataP
 fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
     Ok(match packet {
         DataPacket::VideoFrame(frame) => decode_frame(frame)?,
+        DataPacket::Audio(a) => match a.codec {
+            AudioCodec::Opus => Event::Audio { opus: true, seq: a.seq, rate: a.sample_rate, channels: a.channels, opus_data: a.payload, pcm: Vec::new() },
+            AudioCodec::ImaAdpcm => Event::Audio {
+                opus: false,
+                seq: a.seq,
+                rate: a.sample_rate,
+                channels: 2,
+                opus_data: Vec::new(),
+                pcm: decode_ima_adpcm_stereo(&a.payload).into_iter().map(|s| s as f32 / 32768.0).collect(),
+            },
+        },
         DataPacket::Control(c) => match c {
             ControlMessage::Ping { ts_ms } => Event::Ping { ts_ms },
             ControlMessage::Terminate { reason } => Event::End { reason },
@@ -207,17 +221,63 @@ pub fn fs_packet(json: &str) -> Result<DataPacket, CoreError> {
 }
 
 /// Acciones del menú del visor que el equipo atiende (las mismas que manda el escritorio).
-pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot", "rdp_cleanup"];
+pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot", "rdp_cleanup", "audio-opus"];
 
 /// Otros controles que la PWA manda en JSON: chat, pedir recursos y acciones de sesión.
 pub fn control_packet(json: &str) -> Result<DataPacket, CoreError> {
     let msg: ControlMessage = serde_json::from_str(json).map_err(|e| bad(&e.to_string()))?;
     match &msg {
-        ControlMessage::Chat { .. } | ControlMessage::RequestHardwareResources => {}
+        ControlMessage::Chat { .. } | ControlMessage::RequestHardwareResources | ControlMessage::AudioControl { .. } => {}
         ControlMessage::SessionAction { action, .. } if SESSION_ACTIONS.contains(&action.as_str()) => {}
         _ => return Err(bad("control no permitido")),
     }
     Ok(DataPacket::Control(msg))
+}
+
+// IMA-ADPCM estéreo del audio de sesión (mismo formato que `agentdesk-capture`): cabecera
+// de 8 bytes (predictor i16 + índice por canal) y un byte por muestra estéreo (L bajo, R alto).
+const IMA_INDEX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+fn ima_nibble(n: u8, pred: &mut i32, index: &mut usize) -> i16 {
+    let step = IMA_STEP[*index];
+    let mut delta = step >> 3;
+    if n & 4 != 0 {
+        delta += step;
+    }
+    if n & 2 != 0 {
+        delta += step >> 1;
+    }
+    if n & 1 != 0 {
+        delta += step >> 2;
+    }
+    *pred = if n & 8 != 0 { *pred - delta } else { *pred + delta }.clamp(-32768, 32767);
+    *index = (*index as i32 + IMA_INDEX[(n & 15) as usize] as i32).clamp(0, 88) as usize;
+    *pred as i16
+}
+
+pub fn decode_ima_adpcm_stereo(payload: &[u8]) -> Vec<i16> {
+    if payload.len() < 8 {
+        return Vec::new();
+    }
+    let mut pl = i16::from_le_bytes([payload[0], payload[1]]) as i32;
+    let mut il = (payload[2] as usize).min(88);
+    let mut pr = i16::from_le_bytes([payload[4], payload[5]]) as i32;
+    let mut ir = (payload[6] as usize).min(88);
+    let mut out = Vec::with_capacity((payload.len() - 7) * 2);
+    out.push(pl as i16);
+    out.push(pr as i16);
+    for &b in &payload[8..] {
+        out.push(ima_nibble(b & 15, &mut pl, &mut il));
+        out.push(ima_nibble(b >> 4, &mut pr, &mut ir));
+    }
+    out
 }
 
 fn cursor_css(shape: CursorShape) -> &'static str {

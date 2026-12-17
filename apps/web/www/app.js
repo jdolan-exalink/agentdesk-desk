@@ -13,6 +13,7 @@ import { Devices, rememberRecent, isAdminRole } from './devices.js';
 import { openSsh } from './ssh.js';
 import { Files, dropped } from './files.js';
 import { Extras } from './extras.js';
+import { RemoteAudio, opusSupported } from './audio.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -323,6 +324,12 @@ class Session {
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
     this.files = new Files(this, { toast });
+    const unlock = () => this.audio && !this.audio.muted && this.audio.unlock();
+    this.on($('viewer'), 'pointerdown', unlock, true);
+    this.on($('viewer'), 'keydown', unlock, true);
+    this.audio = new RemoteAudio();
+    window.agentdeskSession = this; // para las pruebas automáticas
+    this.audioIcon();
     this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     this.bindInput();
     this.bindClipboard();
@@ -347,6 +354,11 @@ class Session {
         this.send(this.core.accept(data));
         const [w, q, fps] = QUALITY[$('quality').value] || QUALITY.auto;
         for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps)) this.send(m);
+        // Audio: Opus si el navegador lo decodifica (si no, el equipo sigue en IMA-ADPCM).
+        opusSupported().then((ok) => {
+          if (ok) this.send(this.core.control(JSON.stringify({ SessionAction: { action: 'audio-opus', target_user: null, delay_secs: null } })));
+          if (this.audio.muted) this.send(this.core.control(JSON.stringify({ AudioControl: { enabled: false } })));
+        });
         // Explorador de archivos: el equipo contesta solo si la sesión tiene control.
         if (this.control) this.send(this.core.fs_hello());
         return;
@@ -360,6 +372,7 @@ class Session {
         case 'monitors': this.monitors(ev.names, ev.active); break;
         case 'fs': this.files.onMessage(ev.msg); break;
         case 'ctrl': this.extras.onMessage(ev.msg); break;
+        case 'audio': this.audio.push(ev); break;
         case 'fsdata': this.files.onData(ev.job, ev.data); break;
         case 'clipboard': this.remoteClipboard(ev.text); break;
         case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
@@ -466,6 +479,18 @@ class Session {
     ime.focus();
   }
 
+  audioIcon() {
+    const b = $('btn-audio');
+    b.querySelector('use').setAttribute('href', this.audio.muted ? '#i-volume-x' : '#i-volume');
+    b.title = this.audio.muted ? 'Activar el sonido del equipo' : 'Silenciar el sonido del equipo';
+  }
+
+  toggleAudio() {
+    this.audio.setMuted(!this.audio.muted);
+    this.audioIcon();
+    if (this.core.ready) this.send(this.core.control(JSON.stringify({ AudioControl: { enabled: !this.audio.muted } })));
+  }
+
   /** Portapapeles de texto en los dos sentidos, como el escritorio (si el navegador lo permite). */
   bindClipboard() {
     if (!this.control) return;
@@ -501,6 +526,7 @@ class Session {
     this.closed = true;
     this.files.close();
     this.extras.close();
+    this.audio.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }
@@ -527,6 +553,7 @@ class Session {
 }
 
 $('btn-close').onclick = () => session && session.close();
+$('btn-audio').onclick = () => session && session.toggleAudio();
 $('btn-cad').onclick = () => session && session.core.ready && session.send(session.core.special_key('Ctrl+Alt+Del'));
 $('btn-full').onclick = async () => {
   if (document.fullscreenElement) return document.exitFullscreen();

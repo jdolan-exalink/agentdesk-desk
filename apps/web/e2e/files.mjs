@@ -39,6 +39,7 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 760 }, acceptDownloads: true });
   await ctx.addCookies([{ name: 'prueba_sesion', value: '1', url: `http://127.0.0.1:${port}` }]);
   await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+  if (process.env.NO_OPUS) await ctx.addInitScript(() => { delete window.AudioDecoder; });
   const win = await ctx.newPage();
   win.on('pageerror', (e) => console.error('pageerror', e));
   await win.goto(`http://127.0.0.1:${port}/app/cliente/?device=${SRV}&name=Servidor`);
@@ -48,6 +49,16 @@ try {
   await win.waitForSelector('#viewer:not([hidden])');
   await win.waitForFunction(() => !document.getElementById('btn-files').disabled, null, { timeout: 15000 });
   check(log.includes('FS hello'), 'el visor saluda al explorador y el equipo contesta');
+
+  // Sonido del equipo (Opus por WebCodecs si el navegador lo tiene; si no, IMA-ADPCM).
+  await win.click('#screen');
+  await win.waitForFunction(() => (window.agentdeskSession.audio.played || 0) > 48000, null, { timeout: 15000 });
+  const opus = await win.evaluate(async () => 'AudioDecoder' in window && (await AudioDecoder.isConfigSupported({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 })).supported);
+  check(!opus || log.includes('AUDIO opus'), `reproduce el sonido del equipo (${opus ? 'Opus' : 'IMA-ADPCM'})`);
+  await win.click('#btn-audio');
+  await win.waitForTimeout(300);
+  check(log.includes('AUDIO enabled=false'), 'silenciar le pide al equipo que deje de mandar audio');
+  await win.click('#btn-audio');
 
   await win.click('#btn-files');
   await win.waitForSelector('#files:not([hidden]) .fs-row');

@@ -169,3 +169,71 @@ fn controles_permitidos_desde_la_pwa() {
     assert!(crate::control_packet(r#"{"SessionAction":{"action":"run_script","target_user":null,"delay_secs":null}}"#).is_err());
     assert!(crate::control_packet(r#"{"Terminate":{"reason":"x"}}"#).is_err());
 }
+
+/// Codificador de referencia de `agentdesk-capture` (copia) para probar el decodificador.
+fn ima_encode(samples: &[i16]) -> Vec<u8> {
+    const IDX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    fn step(i: usize) -> i32 {
+        let t: [i32; 89] = [
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+            107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+            876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871,
+            5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+            27086, 29794, 32767,
+        ];
+        t[i]
+    }
+    let enc = |s: i16, p: &mut i32, i: &mut usize| -> u8 {
+        let st = step(*i);
+        let mut diff = s as i32 - *p;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = st >> 3;
+        if diff >= st {
+            code |= 4;
+            diff -= st;
+            delta += st;
+        }
+        if diff >= st >> 1 {
+            code |= 2;
+            diff -= st >> 1;
+            delta += st >> 1;
+        }
+        if diff >= st >> 2 {
+            code |= 1;
+            delta += st >> 2;
+        }
+        *p = if code & 8 != 0 { *p - delta } else { *p + delta }.clamp(-32768, 32767);
+        *i = (*i as i32 + IDX[code as usize] as i32).clamp(0, 88) as usize;
+        code
+    };
+    let (mut pl, mut pr, mut il, mut ir) = (samples[0] as i32, samples[1] as i32, 0usize, 0usize);
+    let mut out = vec![];
+    out.extend_from_slice(&(pl as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&(pr as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    for p in samples[2..].chunks_exact(2) {
+        let a = enc(p[0], &mut pl, &mut il);
+        let b = enc(p[1], &mut pr, &mut ir);
+        out.push(a | (b << 4));
+    }
+    out
+}
+
+#[test]
+fn audio_ima_adpcm_se_decodifica() {
+    let pcm: Vec<i16> = (0..960)
+        .flat_map(|n| {
+            let v = ((n as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() * 12000.0) as i16;
+            [v, -v]
+        })
+        .collect();
+    let out = crate::decode_ima_adpcm_stereo(&ima_encode(&pcm));
+    assert_eq!(out.len(), pcm.len());
+    let err = out.iter().zip(&pcm).skip(200).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+    assert!(err < 1500, "error {err}");
+}
