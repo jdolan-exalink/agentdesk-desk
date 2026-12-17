@@ -10,7 +10,8 @@ use agentdesk_protocol::{ControlMessage, DataPacket, FrameEncoding, MonitorInfo,
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tungstenite::Message;
 
@@ -46,6 +47,7 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     reader.read_line(&mut first).unwrap();
     let mut len = 0usize;
     let mut logged_in = false;
+    let mut technician = false;
     loop {
         let mut l = String::new();
         if reader.read_line(&mut l).unwrap() == 0 || l == "\r\n" {
@@ -55,8 +57,9 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
         if let Some(v) = lower.strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
         }
-        if lower.starts_with("cookie:") && lower.contains("prueba_sesion=1") {
+        if lower.starts_with("cookie:") && (lower.contains("prueba_sesion=1") || lower.contains("prueba_sesion=2")) {
             logged_in = true;
+            technician = lower.contains("prueba_sesion=2");
         }
     }
     let mut body = vec![0u8; len];
@@ -73,13 +76,16 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     };
     let json = |code: &'static str, body: &[u8]| (code, "application/json", body.to_vec());
     let (status, ctype, data) = if path == "/api/v1/auth/me" {
-        if logged_in {
-            json("200 OK", br#"{"email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"admin"}"#)
+        if logged_in && technician {
+            json("200 OK", br#"{"id":"u1","email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"technician"}"#)
+        } else if logged_in {
+            json("200 OK", br#"{"id":"u1","email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"admin"}"#)
         } else {
             json("401 Unauthorized", br#"{"error":"unauthorized"}"#)
         }
-    } else if path == "/api/v1/address-book" && logged_in {
-        json("200 OK", br#"[{"id":"1","device_id":"0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12","alias":"Servidor de prueba","client_company":"Cliente SA","group_name":"General","is_favorite":true,"device_status":"online","device_public_code":"123 456 789","device_hostname":"srv"},{"id":"2","device_id":"0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a13","alias":"Apagado","client_company":"","group_name":"General","is_favorite":false,"device_status":"offline","device_public_code":"987 654 321","device_hostname":"off"}]"#)
+    } else if logged_in && path.starts_with("/api/v1/") && !path.starts_with("/api/v1/sessions") && !path.ends_with("/saved-password") {
+        let (code, out) = account(method, &path["/api/v1/".len()..], &body);
+        (code, "application/json", out.into_bytes())
     } else if method == "POST" && path == "/api/v1/sessions" {
         let req = String::from_utf8_lossy(&body);
         println!("SESSIONS {req}");
@@ -90,6 +96,9 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
         } else {
             ("200 OK", "application/json", session_json())
         }
+    } else if method == "POST" && path == "/api/v1/auth/logout" {
+        println!("LOGOUT");
+        json("200 OK", br#"{"ok":true}"#)
     } else if method == "PUT" && path.ends_with("/saved-password") {
         println!("SAVED {}", String::from_utf8_lossy(&body));
         json("200 OK", br#"{"ok":true}"#)
@@ -110,9 +119,123 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     } else {
         ("404 Not Found", "text/plain", b"no".to_vec())
     };
+    // La misma CSP que el servidor real (web_client.rs): un estilo en línea rompería en producción.
+    let csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     let mut s = stream;
-    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Security-Policy: {csp}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
     let _ = s.write_all(&data);
+}
+
+/// Cuenta de prueba en memoria: equipos, grupos (carpetas) y libreta, con las mismas rutas
+/// que el servidor. Cada cambio se imprime como `MUT <método> <ruta> <cuerpo>`.
+fn state() -> &'static Mutex<Value> {
+    static S: OnceLock<Mutex<Value>> = OnceLock::new();
+    S.get_or_init(|| {
+        let ago = |h: i64| format!("2026-12-17T{:02}:00:00Z", (10 - h).max(0));
+        let dev = |n: u8, host: &str, code: &str, os: &str, kind: &str, ck: &str, status: &str, idle: u64, group: Value, ver: &str| {
+            json!({"id": format!("0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a{n:02}"), "hostname": host, "public_code": code, "os_name": os,
+                "os_arch": "x86_64", "kind": kind, "client_kind": ck, "status": status, "idle_secs": idle, "last_heartbeat_at": ago(3),
+                "group_id": group, "agent_version": ver, "owner_email": "tecnico@prueba", "icon_kind": "", "accent_color": "",
+                "lan_ips": ["192.168.1.20"], "mac_addresses": ["AA:BB:CC:00:11:22"], "has_personal_password": true, "managed": true})
+        };
+        Mutex::new(json!({
+            "groups": [
+                {"id": "g1", "name": "General", "description": "", "owner_user_id": "u1", "owner_email": "tecnico@prueba", "my_permission": "full_control", "device_count": 2},
+                {"id": "g2", "name": "Clientes", "description": "", "owner_user_id": "u1", "owner_email": "tecnico@prueba", "my_permission": "full_control", "device_count": 1},
+                {"id": "g3", "name": "Soporte externo", "description": "", "owner_user_id": "u2", "owner_email": "otro@prueba", "my_permission": "read_only", "device_count": 1}
+            ],
+            "devices": [
+                dev(12, "srv", "123 456 789", "Windows 11 Pro", "desktop", "agentdesk", "online", 0, json!("g1"), "0.4.5"),
+                dev(13, "off", "987 654 321", "Ubuntu 24.04", "server", "agentdesk", "offline", 0, json!("g1"), "0.4.1"),
+                dev(14, "mac-diseño", "555 111 222", "macOS 15.2", "desktop", "quicksupport", "online", 900, json!("g2"), "0.4.5"),
+                dev(15, "contable", "444 333 222", "Windows 10", "desktop", "agentdesk", "online", 0, Value::Null, "0.4.4"),
+                dev(16, "nas", "777 888 999", "Debian 12", "server", "agentdesk", "online", 0, json!("g3"), "0.4.5")
+            ],
+            "book": [
+                {"id": "1", "device_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12", "alias": "Servidor de prueba", "client_company": "Cliente SA", "group_name": "General", "is_favorite": true, "device_status": "online", "device_public_code": "123 456 789", "device_hostname": "srv"},
+                {"id": "2", "device_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a13", "alias": "Apagado", "client_company": "", "group_name": "General", "is_favorite": false, "device_status": "offline", "device_public_code": "987 654 321", "device_hostname": "off"}
+            ],
+            "next": 100
+        }))
+    })
+}
+
+fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
+    let mut st = state().lock().unwrap();
+    let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    if method != "GET" {
+        println!("MUT {method} {path} {}", String::from_utf8_lossy(body));
+    }
+    let seg: Vec<&str> = path.split('/').collect();
+    let find = |list: &mut Value, id: &str| -> Option<usize> { list.as_array().unwrap().iter().position(|x| x["id"] == id) };
+    let ok = ("200 OK", "{\"ok\":true}".to_string());
+    match (method, seg.as_slice()) {
+        ("GET", ["devices"]) => ("200 OK", st["devices"].to_string()),
+        ("GET", ["groups"]) => ("200 OK", st["groups"].to_string()),
+        ("GET", ["address-book"]) => ("200 OK", st["book"].to_string()),
+        ("PATCH", ["devices", id, "group"]) => {
+            let i = find(&mut st["devices"], id).unwrap();
+            st["devices"][i]["group_id"] = req["group_id"].clone();
+            ok
+        }
+        ("PATCH", ["devices", id, "appearance"]) => {
+            let i = find(&mut st["devices"], id).unwrap();
+            st["devices"][i]["icon_kind"] = req["icon_kind"].clone();
+            st["devices"][i]["accent_color"] = req["accent_color"].clone();
+            ok
+        }
+        ("DELETE", ["devices", id]) => {
+            let i = find(&mut st["devices"], id).unwrap();
+            st["devices"].as_array_mut().unwrap().remove(i);
+            ok
+        }
+        ("POST", ["devices", _, "force-update"]) => ok,
+        ("POST", ["devices", "assign"]) => ok,
+        ("POST", ["groups"]) => {
+            let n = st["next"].as_u64().unwrap();
+            st["next"] = json!(n + 1);
+            let g = json!({"id": format!("g{n}"), "name": req["name"], "description": req["description"], "owner_user_id": "u1",
+                "owner_email": "tecnico@prueba", "my_permission": "full_control", "device_count": 0});
+            st["groups"].as_array_mut().unwrap().push(g.clone());
+            ("200 OK", g.to_string())
+        }
+        ("PATCH", ["groups", id]) => {
+            let i = find(&mut st["groups"], id).unwrap();
+            st["groups"][i]["name"] = req["name"].clone();
+            ok
+        }
+        ("DELETE", ["groups", id]) => {
+            let i = find(&mut st["groups"], id).unwrap();
+            st["groups"].as_array_mut().unwrap().remove(i);
+            for d in st["devices"].as_array_mut().unwrap() {
+                if d["group_id"] == *id {
+                    d["group_id"] = Value::Null;
+                }
+            }
+            ok
+        }
+        ("POST", ["address-book"]) => {
+            let n = st["next"].as_u64().unwrap();
+            st["next"] = json!(n + 1);
+            let mut e = req.clone();
+            e["id"] = json!(n.to_string());
+            st["book"].as_array_mut().unwrap().push(e.clone());
+            ("200 OK", e.to_string())
+        }
+        ("PATCH", ["address-book", id]) => {
+            let i = find(&mut st["book"], id).unwrap();
+            for (k, v) in req.as_object().unwrap() {
+                st["book"][i][k] = v.clone();
+            }
+            ok
+        }
+        ("DELETE", ["address-book", id]) => {
+            let i = find(&mut st["book"], id).unwrap();
+            st["book"].as_array_mut().unwrap().remove(i);
+            ok
+        }
+        _ => ("404 Not Found", "{\"error\":\"not_found\"}".to_string()),
+    }
 }
 
 fn mime(p: &str) -> &'static str {

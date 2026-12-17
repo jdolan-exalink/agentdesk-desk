@@ -70,7 +70,7 @@ try {
   const typed = ['h', 'o', 'l', 'a', 'ñ'].every((c) => log.includes(`UnicodeChar { ch: '${c}' }`));
   check(typed, typed ? 'el texto llega como caracteres Unicode (incluida la ñ)' : 'texto incompleto:\n' + log);
   await page.keyboard.press('Control+c');
-  await waitLog('Key { vk: 67, pressed: true }');
+  await waitLog('Key { vk: 17, pressed: false }');
   check(log.includes('Key { vk: 17, pressed: true }') && log.includes('Key { vk: 17, pressed: false }'), 'Ctrl+C llega como teclas con Ctrl');
   await page.keyboard.press('ArrowLeft');
   await waitLog('Key { vk: 37, pressed: false }');
@@ -90,15 +90,127 @@ try {
   await waitLog('TERMINATE');
   check(await page.isVisible('#home'), 'desconectar avisa al equipo y vuelve al inicio');
 
-  // --- Consola: ventana emergente por equipo con la cuenta y su contraseña guardada.
+  // --- Dispositivos: el árbol del escritorio con la cuenta (carpetas, menú, mover, editar).
   const ctx = page.context();
   await ctx.addCookies([{ name: 'prueba_sesion', value: '1', url: `http://127.0.0.1:${port}` }]);
+  const csp = [];
+  page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) csp.push(m.text()); });
+  await page.setViewportSize({ width: 1360, height: 800 });
   await page.goto(`http://127.0.0.1:${port}/app/cliente/`);
-  await page.waitForSelector('#device-list li');
-  check((await page.locator('#device-list li').count()) === 2 && (await page.textContent('#me')).includes('Tecnico'), 'con sesión muestra "Mis equipos" y el usuario');
-  await page.fill('#device-filter', 'servidor');
-  check((await page.locator('#device-list li').count()) === 1, 'el buscador filtra la libreta');
-  const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#device-list li button')]);
+  await page.waitForSelector('.trow.dev');
+  const folders = await page.locator('.trow.folder strong').allTextContents();
+  check(folders.join('|') === 'Todos los grupos|Mis Dispositivos|Clientes|General|Soporte externo', `carpetas como en el escritorio (${folders.join(', ')})`);
+  check((await page.locator('.trow.dev').count()) === 5 && (await page.textContent('#me')).includes('Tecnico'), 'con sesión muestra los 5 equipos y el usuario');
+  check(await page.isVisible('.trow.folder[data-folder="g3"] .cloud'), 'el grupo compartido lleva la nube');
+  check(await page.isVisible('#rail .rail-btn.on[data-page="dispositivos"]') && (await page.textContent('#page-title')) === 'Dispositivos', 'riel del escritorio con Dispositivos como pantalla principal');
+  check(await page.isVisible('#rail-admin a[href="/admin/users"]'), 'un administrador ve la administración al final del riel');
+  await page.click('#rail-avatar');
+  check(await page.isVisible('#account-menu >> text=Cerrar sesión'), 'el avatar abre el menú de la cuenta');
+  await page.keyboard.press('Escape');
+  check(await page.isHidden('#account-menu'), 'Esc cierra el menú de la cuenta');
+  const row = (name) => page.locator('.trow.dev', { hasText: name });
+  check((await row('mac-diseño').locator('.tchip').textContent()).includes('QuickSupport') && (await row('nas').locator('.tchip').textContent()).includes('Agente Linux'), 'chips de tipo AgentDesk / QuickSupport / Agente Linux');
+  check((await row('mac-diseño').locator('.badge').textContent()).includes('Inactivo · 15 min') && (await row('Apagado').locator('.badge').textContent()).startsWith('Hace'), 'estado: En línea / Inactivo · N min / Hace N h');
+  check(await row('mac-diseño').locator('use[href="#i-os-macos"]').count() === 1 && await row('contable').locator('use[href="#i-os-windows"]').count() === 1, 'íconos por sistema operativo');
+  check(await row('contable').locator('.ver.old').count() === 1, 'versión vieja marcada en naranja');
+  await page.fill('#device-filter', 'nas');
+  check((await page.locator('.trow.dev').count()) === 1, 'el buscador filtra el árbol');
+  await page.fill('#device-filter', '');
+
+  const menuItem = (label) => page.locator('.menu-item', { hasText: label }).last();
+  const mut = async (text) => { await waitLog(text); check(true, `el servidor recibe ${text.slice(4)}`); };
+  await row('Servidor de prueba').click({ button: 'right' });
+  check(await page.isVisible('.menu-header >> text=Servidor de prueba'), 'clic derecho abre el menú del equipo');
+  await menuItem('Mover a').hover();
+  await menuItem('Clientes').click();
+  await mut('MUT PATCH devices/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12/group {"group_id":"g2"}');
+  await page.waitForFunction(() => document.querySelector('.trow.dev[data-id$="9a12"]').dataset.folder === 'g2');
+  check(true, 'Mover a → Clientes lo pasa a esa carpeta');
+
+  await row('contable').dragTo(page.locator('.trow.folder[data-folder="g1"]'));
+  await mut('MUT PATCH devices/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a15/group {"group_id":"g1"}');
+  check(true, 'arrastrar un equipo a una carpeta lo mueve');
+
+  await row('nas').click({ button: 'right' });
+  await menuItem('Color e icono').hover();
+  await page.click('.look [data-c="#EF4444"]');
+  await mut('MUT PATCH devices/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a16/appearance {"icon_kind":"desktop","accent_color":"#EF4444"}');
+  await page.waitForFunction(() => document.querySelector('.trow.dev[data-id$="9a16"] .os').style.getPropertyValue('--c') === '#EF4444');
+  check(true, 'el color elegido se ve en el ícono del equipo');
+
+  await row('contable').click({ button: 'right' });
+  await menuItem('Editar').click();
+  await page.fill('#form-dialog [name=alias]', 'Contaduría');
+  await page.fill('#form-dialog [name=client_company]', 'Estudio Pérez');
+  await page.click('#form-ok');
+  await mut('MUT POST address-book');
+  await page.waitForSelector('.trow.dev >> text=Contaduría');
+  check(true, 'Editar guarda nombre y empresa en la libreta');
+
+  await row('mac-diseño').click({ button: 'right' });
+  await menuItem('Agregar a favoritos').click();
+  await waitLog('"is_favorite":true');
+  await page.waitForSelector('.trow.dev:has-text("mac-diseño") .fav');
+  check(true, 'favoritos con estrella');
+
+  await page.click('#dv-new-group');
+  await page.fill('#form-dialog [name=name]', 'Sucursal');
+  await page.click('#form-ok');
+  await mut('MUT POST groups');
+  await page.waitForSelector('.trow.folder >> text=Sucursal');
+  await page.click('.trow.folder:has-text("Sucursal")', { button: 'right' });
+  await menuItem('Renombrar').click();
+  await page.fill('#form-dialog [name=name]', 'Sucursal Norte');
+  await page.click('#form-ok');
+  await mut('MUT PATCH groups/g1');
+  await page.click('.trow.folder:has-text("Sucursal Norte")', { button: 'right' });
+  await menuItem('Color').hover();
+  await page.click('.look [data-c="#2BC46A"]');
+  check(await page.evaluate(() => [...document.querySelectorAll('.trow.folder')].find((r) => r.textContent.includes('Sucursal Norte')).querySelector('.ficon').style.getPropertyValue('--c')) === '#2BC46A', 'color de carpeta');
+  await page.click('.trow.folder:has-text("Sucursal Norte")', { button: 'right' });
+  await menuItem('Eliminar grupo').click();
+  await page.click('#confirm-ok');
+  await mut('MUT DELETE groups/g1');
+  await page.waitForSelector('.trow.folder >> text=Sucursal Norte', { state: 'detached' });
+  check(true, 'crear, renombrar y eliminar grupos desde el árbol');
+
+  await row('nas').click({ button: 'right' });
+  await menuItem('Mostrar detalles').click();
+  check(await page.isVisible('#drawer') && (await page.textContent('#drawer')).includes('Debian 12'), 'Mostrar detalles abre el panel lateral');
+  await page.click('#drawer-close');
+
+  await page.click('#dv-connect-id');
+  check(await page.isVisible('#connect-dialog[open] #device-id'), 'Conectar por ID se abre en un diálogo');
+  await page.click('#connect-dialog [data-close]');
+
+  const [viewOnly] = await Promise.all([page.waitForEvent('popup'), (async () => {
+    await row('nas').click({ button: 'right' });
+    await menuItem('Conectar').hover();
+    await menuItem('Solo ver').click();
+  })()]);
+  check(new URL(viewOnly.url()).searchParams.get('view') === '1', 'Conectar ▸ Solo ver abre la ventana en modo solo ver');
+  await viewOnly.waitForSelector('#pw-dialog[open]');
+  await viewOnly.close();
+  await page.waitForSelector('.trow.folder[data-folder="recent"]');
+  check(true, 'los equipos abiertos aparecen en Recientes');
+
+  await page.click('.rail-btn[data-page="inicio"]');
+  await page.waitForSelector('#recent-list li');
+  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('nas') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
+  await page.click('.rail-btn[data-page="dispositivos"]');
+  await page.waitForSelector('#inicio', { state: 'hidden' });
+  check(await page.isVisible('#devices') && !(await page.isVisible('#connect-form')), 'volver a Dispositivos desde el riel');
+
+  const tech = await browser.newContext({ viewport: { width: 1200, height: 760 } });
+  await tech.addCookies([{ name: 'prueba_sesion', value: '2', url: `http://127.0.0.1:${port}` }]);
+  const tpage = await tech.newPage();
+  await tpage.goto(`http://127.0.0.1:${port}/app/cliente/`);
+  await tpage.waitForSelector('.trow.dev');
+  check(await tpage.isVisible('#rail .rail-btn[href="/app#tickets"]') && !(await tpage.isVisible('#rail-admin')), 'un técnico ve el mismo riel sin la administración');
+  await tech.close();
+
+  check(csp.length === 0, csp.length ? 'violaciones de CSP: ' + csp.join('\n') : 'sin violaciones de la CSP');
+  const [popup] = await Promise.all([page.waitForEvent('popup'), row('Servidor de prueba').first().locator('[data-connect]').click()]);
   await popup.waitForSelector('#pw-dialog[open]');
   check(new URL(popup.url()).searchParams.get('device') === '0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12', 'Conectar abre una ventana emergente para ese equipo');
   check((await popup.title()).startsWith('Servidor de prueba'), 'la ventana lleva el nombre del equipo');
