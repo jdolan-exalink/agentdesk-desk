@@ -354,3 +354,12 @@ dialog p { margin: 0; }
 .info-session > span { flex: 1; min-width: 0; }
 .info-session svg { width: 16px; height: 16px; color: var(--muted); }
 .info-rdp { display: flex; align-items: center; gap: 10px; justify-content: space-between; margin-top: 12px; font-size: 12.5px; }
+
+/* Pizarra */
+#board { position: absolute; pointer-events: none; touch-action: none; }
+#board.on { pointer-events: auto; cursor: crosshair; }
+.board-palette { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); z-index: 4; }
+.board-palette .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+.board-palette .icon.on { background: var(--accent-soft); color: var(--primary); }
+.swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border); background: var(--c); margin: 0 2px; padding: 0; }
+.swatch.on { outline: 2px solid var(--primary); outline-offset: 2px; }

@@ -237,3 +237,21 @@ fn audio_ima_adpcm_se_decodifica() {
     let err = out.iter().zip(&pcm).skip(200).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
     assert!(err < 1500, "error {err}");
 }
+
+#[test]
+fn pizarra_desde_la_pwa() {
+    use agentdesk_protocol::{DataPacket, WhiteboardTool};
+    let p = crate::control_packet(
+        r#"{"WhiteboardStroke":{"id":1,"tool":"Arrow","color_rgba":4031006975,"thickness":3.5,"points":[[0.1,0.2],[0.5,0.5]]}}"#,
+    )
+    .unwrap();
+    match p {
+        DataPacket::Control(ControlMessage::WhiteboardStroke(st)) => {
+            assert_eq!(st.tool, WhiteboardTool::Arrow);
+            assert_eq!(st.points, vec![(0.1, 0.2), (0.5, 0.5)]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(crate::control_packet(r#""WhiteboardUndo""#).is_ok());
+    assert!(crate::control_packet(r#"{"WhiteboardToggle":{"active":true}}"#).is_ok());
+}

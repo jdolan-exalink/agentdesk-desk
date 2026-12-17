@@ -143,6 +143,25 @@ try {
   await new Promise((r) => setTimeout(r, 600));
   check(log.includes('ClipboardText { text: "copiado en el PC" }'), 'manda el portapapeles de texto al equipo');
 
+  // Pizarra: un trazo y una flecha viajan normalizados; deshacer y cerrar.
+  await win.click('#btn-board');
+  const box = await win.locator('#board').boundingBox();
+  await win.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+  await win.mouse.down();
+  for (let i = 1; i <= 10; i++) await win.mouse.move(box.x + box.width * (0.2 + i * 0.03), box.y + box.height * 0.3);
+  await win.mouse.up();
+  await win.click('#board-palette [data-tool=Arrow]');
+  await win.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6);
+  await win.mouse.down();
+  await win.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.7, { steps: 4 });
+  await win.mouse.up();
+  await win.screenshot({ path: process.env.SHOT_BOARD || '/tmp/board.png' });
+  await win.click('#board-undo');
+  await win.click('#board-close');
+  await win.waitForTimeout(400);
+  check(/WhiteboardToggle \{ active: true \}/.test(log) && /WhiteboardStroke\(WhiteboardStroke \{ id: 1, tool: Pen/.test(log)
+    && /tool: Arrow, color_rgba: 4014228735/.test(log) && log.includes('CONTROL WhiteboardUndo'), 'pizarra: lápiz, flecha y deshacer llegan al equipo');
+
   // Chat con la persona del equipo.
   await win.click('#btn-chat');
   await win.fill('#chat-input', 'hola Vero');
@@ -174,7 +193,7 @@ try {
   console.log('Todo OK');
 } catch (e) {
   console.error('FALLÓ:', e.message);
-  console.error(log.split('\n').filter((l) => l.startsWith('FS')).slice(-12).join('\n'));
+  console.error(log.split('\n').filter((l) => /^(FS|CONTROL)/.test(l)).slice(-12).join('\n'));
   process.exitCode = 1;
 } finally {
   if (browser) await browser.close();

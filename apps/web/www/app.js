@@ -14,6 +14,7 @@ import { openSsh } from './ssh.js';
 import { Files, dropped } from './files.js';
 import { Extras } from './extras.js';
 import { RemoteAudio, opusSupported } from './audio.js';
+import { Board } from './board.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -330,6 +331,7 @@ class Session {
     this.audio = new RemoteAudio();
     window.agentdeskSession = this; // para las pruebas automáticas
     this.audioIcon();
+    this.board = new Board(this);
     this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     this.bindInput();
     this.bindClipboard();
@@ -371,7 +373,7 @@ class Session {
         case 'end': this.finish(ev.reason || 'El equipo finalizó la conexión.'); break;
         case 'monitors': this.monitors(ev.names, ev.active); break;
         case 'fs': this.files.onMessage(ev.msg); break;
-        case 'ctrl': this.extras.onMessage(ev.msg); break;
+        case 'ctrl': if (ev.msg === 'WhiteboardClear') this.board.clear(false); else this.extras.onMessage(ev.msg); break;
         case 'audio': this.audio.push(ev); break;
         case 'fsdata': this.files.onData(ev.job, ev.data); break;
         case 'clipboard': this.remoteClipboard(ev.text); break;
@@ -406,6 +408,7 @@ class Session {
     const s = Math.min(stage.width / w, stage.height / h);
     this.canvas.style.width = Math.floor(w * s) + 'px';
     this.canvas.style.height = Math.floor(h * s) + 'px';
+    if (this.board) this.board.fit();
   }
 
   monitors(names, active) {
@@ -527,6 +530,7 @@ class Session {
     this.files.close();
     this.extras.close();
     this.audio.close();
+    this.board.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }

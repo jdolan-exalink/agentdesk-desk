@@ -66,6 +66,9 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
     <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6m0-6 6 6"/></symbol>
+    <symbol id="i-highlighter" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></symbol>
+    <symbol id="i-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-wand" viewBox="0 0 24 24"><path d="m21.6 2.4-1.2-1.2a1.2 1.2 0 0 0-1.7 0L1.2 18.7a1.2 1.2 0 0 0 0 1.7l1.2 1.2a1.2 1.2 0 0 0 1.7 0L21.6 4.1a1.2 1.2 0 0 0 0-1.7zM14 7l3 3M5 6v4m14 4v4M10 2v2M7 8H3m18 8h-4M11 3H9"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/></symbol>
@@ -221,6 +224,7 @@
 <section id="viewer" hidden>
   <div id="stage">
     <canvas id="screen"></canvas>
+    <canvas id="board"></canvas>
     <textarea id="ime" aria-label="Teclado del equipo remoto" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
     <div id="wait" class="faint">Esperando imagen del equipo…</div>
   </div>
@@ -237,6 +241,7 @@
     </label>
     <button id="btn-audio" class="icon" title="Sonido del equipo"><svg><use href="#i-volume"/></svg></button>
     <button id="btn-chat" class="icon badge-host" title="Chat con el equipo"><svg><use href="#i-message"/></svg><span id="chat-badge" class="badge" hidden></span></button>
+    <button id="btn-board" class="icon" title="Pizarra: dibujar sobre la pantalla del equipo"><svg><use href="#i-pencil"/></svg></button>
     <button id="btn-files" class="icon" title="Archivos del equipo"><svg><use href="#i-folder"/></svg></button>
     <button id="btn-type" class="icon" title="Escribir el portapapeles en el remoto"><svg><use href="#i-clip"/></svg></button>
     <button id="btn-cad" class="icon" title="Ctrl+Alt+Supr"><svg><use href="#i-keys"/></svg></button>
@@ -244,6 +249,7 @@
     <button id="btn-full" class="icon" title="Pantalla completa"><svg><use href="#i-full"/></svg></button>
     <button id="btn-close" class="icon danger" title="Desconectar"><svg><use href="#i-x"/></svg></button>
   </nav>
+  <div id="board-palette" class="board-palette" hidden></div>
   <div id="drop-hint" hidden><svg><use href="#i-clip"/></svg><span>Soltá para copiar al portapapeles del equipo</span></div>
   <aside id="chat" class="files chat" hidden>
     <header class="fs-head"><svg><use href="#i-message"/></svg><strong>Chat</strong><span class="grow"></span>

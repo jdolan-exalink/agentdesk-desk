@@ -179,7 +179,8 @@ fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
             msg if is_fs(&msg) => Event::Fs { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? },
             msg @ (ControlMessage::Chat { .. }
             | ControlMessage::HardwareResourcesSnapshot { .. }
-            | ControlMessage::RebootPending { .. }) => {
+            | ControlMessage::RebootPending { .. }
+            | ControlMessage::WhiteboardClear) => {
                 Event::Control { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? }
             }
             _ => Event::Ignored,
@@ -227,7 +228,13 @@ pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot
 pub fn control_packet(json: &str) -> Result<DataPacket, CoreError> {
     let msg: ControlMessage = serde_json::from_str(json).map_err(|e| bad(&e.to_string()))?;
     match &msg {
-        ControlMessage::Chat { .. } | ControlMessage::RequestHardwareResources | ControlMessage::AudioControl { .. } => {}
+        ControlMessage::Chat { .. }
+        | ControlMessage::RequestHardwareResources
+        | ControlMessage::AudioControl { .. }
+        | ControlMessage::WhiteboardStroke(_)
+        | ControlMessage::WhiteboardUndo
+        | ControlMessage::WhiteboardClear
+        | ControlMessage::WhiteboardToggle { .. } => {}
         ControlMessage::SessionAction { action, .. } if SESSION_ACTIONS.contains(&action.as_str()) => {}
         _ => return Err(bad("control no permitido")),
     }
