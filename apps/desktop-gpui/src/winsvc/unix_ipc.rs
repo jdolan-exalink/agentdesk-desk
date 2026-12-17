@@ -226,6 +226,15 @@ async fn handle_request(
                 },
             }
         }
+        PipeRequest::ClaimOwner { user_token } => {
+            let Some((did, tok)) = reg else {
+                return PipeStatus { error: Some("El equipo todavía no está registrado".into()), ..snapshot() };
+            };
+            match crate::host::claim_own_device(&server, did, &tok, &user_token).await {
+                Ok(owned) => PipeStatus { message: Some(if owned { "ok" } else { "otro dueño" }.into()), ..snapshot() },
+                Err(e) => PipeStatus { error: Some(e), ..snapshot() },
+            }
+        }
         PipeRequest::Update => PipeStatus {
             message: Some("Descargá o aplicá actualizaciones desde la app AgentDesk".into()),
             ..snapshot()

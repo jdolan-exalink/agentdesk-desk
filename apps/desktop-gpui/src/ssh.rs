@@ -507,6 +507,9 @@ impl Client {
     }
 
     pub fn open_direct_ssh_with(&mut self, id: Uuid, persist_key: Option<String>, cx: &mut Context<Self>) {
+        if !self.ensure_logged_in_for_outgoing(cx) {
+            return;
+        }
         let Some(e) = self.cfg.direct_ssh.iter().find(|e| e.id == id).cloned() else { return };
         if persist_key.is_none() {
             let name = if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() };

@@ -103,7 +103,7 @@ public class Main extends Activity {
         gap(body,21);add(body,text("Dispositivos",27,INK,true),0);
         gap(body,10);
         if(token.isEmpty()){
-            add(body,text("Conectate con el ID del equipo o ingresá a tu cuenta para ver la libreta.",16,MUTED,false),0);
+            add(body,text("Ingresá a tu cuenta para conectarte a otros equipos y ver tu libreta.",16,MUTED,false),0);
             gap(body,18);
             if(Bio.saved(prefs)&&base.equals(prefs.getString("bio_server",""))){
                 add(body,button("👆  Entrar con huella · "+prefs.getString("bio_user",""),true,this::bioLogin),0);gap(body,10);
@@ -223,6 +223,9 @@ public class Main extends Activity {
             if(payload.contains("rechazó la conexión"))throw new Problem("El usuario remoto rechazó la conexión.");
             if(payload.contains("no respondió"))throw new Problem("El usuario remoto no respondió a tiempo.");
             if(payload.contains("sin pantalla"))throw new Problem("Abrí SSH desde la ficha del servidor en Dispositivos.");
+            if(r.code()==401&&payload.contains("login_required"))throw new Problem("Ingresá a tu cuenta de AgentDesk para conectarte a otros equipos.");
+            // connect-by-id ahora va con la sesión: un 401 ahí es la clave del equipo, no la sesión.
+            if(r.code()==401&&path.equals("sessions/connect-by-id"))throw new Problem("ID o contraseña del equipo incorrectos.");
             if(r.code()==401&&!bearer.isEmpty())throw new Problem("Sesión vencida. Volvé a iniciar sesión.");
             if(payload.contains("mfa_code_required"))throw new Problem("Ingresá también el código de verificación.");
             if(r.code()==401)throw new Problem("Verificá el ID, correo, contraseña o segundo factor.");
@@ -421,6 +424,8 @@ public class Main extends Activity {
             .header("Authorization","Bearer "+answer.getString("viewer_relay_token")).build();
     }
     void connectDialog(JSONObject device){
+        // Como TeamViewer: sin cuenta no hay conexiones salientes (el servidor también lo exige).
+        if(token.isEmpty()){notifyUser("Ingresá a tu cuenta de AgentDesk para conectarte a otros equipos.");login();return;}
         LinearLayout l=form();add(l,text(base,13,MUTED,false),0);gap(l,10);
         EditText id=add(l,input("ID del equipo",false),0);
         if(device!=null){id.setText(device.optString("public_code"));id.setEnabled(false);}
@@ -433,11 +438,11 @@ public class Main extends Activity {
             if(code.isEmpty()||pw.isEmpty()){notifyUser("Completá ID y contraseña.");return;}
             boolean input=control.isChecked(),ask=consent.isChecked();
             runTask(ask?"Esperando autorización del equipo…":"Conectando…",()->{
-                String host=base;
+                String host=base,auth=token;
                 JSONObject body=new JSONObject().put("connection_id",code).put("password",pw)
                     .put("caller_name","AgentDesk Android").put("allow_control",input)
                     .put("allow_clipboard",input).put("require_consent",ask);
-                JSONObject answer=new JSONObject(api(host,"sessions/connect-by-id","",body));
+                JSONObject answer=new JSONObject(api(host,"sessions/connect-by-id",auth,body));
                 String[] tok={null};
                 Request request=relay(host,answer,device!=null?device.getString("ed25519_pubkey"):null,tok);
                 // La identidad del primer contacto queda fija para las reconexiones.
@@ -446,7 +451,7 @@ public class Main extends Activity {
                     JSONObject next=new JSONObject().put("connection_id",code).put("password","")
                         .put("caller_name","AgentDesk Android").put("allow_control",input)
                         .put("allow_clipboard",input).put("require_consent",false).put("reconnect_token",tok[0]);
-                    return relay(host,new JSONObject(api(host,"sessions/connect-by-id","",next)),first,tok);
+                    return relay(host,new JSONObject(api(host,"sessions/connect-by-id",auth,next)),first,tok);
                 };
                 return ()->startRemote(device,answer.optString("target_hostname"),first,input,request,tok[0]==null?null:again);
             });
