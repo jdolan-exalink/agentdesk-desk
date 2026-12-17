@@ -223,7 +223,9 @@ dialog p { margin: 0; }
 .top .brand { display: inline-flex; align-items: center; gap: 8px; }
 .page-title { font-size: 15px; min-width: 140px; }
 .rail { width: 60px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 12px; background: var(--win); border-right: 1px solid var(--border); }
-.rail-logo { border-radius: 8px; margin-bottom: 14px; }
+.rail-logo { position: relative; display: block; margin-bottom: 14px; }
+.rail-logo img { display: block; border-radius: 8px; }
+@media (max-width: 760px) { #btn-web span { display: none; } }
 .rail-btn { position: relative; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); border: 0; background: transparent; cursor: pointer; }
 .rail-btn svg { width: 20px; height: 20px; }
 .rail-btn:hover { background: var(--surface-2); color: var(--text); }
@@ -268,6 +270,12 @@ dialog p { margin: 0; }
 #connect-dialog #connect-form[hidden] { display: flex !important; }
 #home.logged .dv .card-head h2 { visibility: hidden; }
 #share-dialog { width: min(560px, calc(100vw - 24px)); }
-.share-add { display: flex; gap: 8px; }
-.share-add input { flex: 1; min-width: 0; }
+#share-dialog label { display: block; font-size: 12.5px; color: var(--muted); margin: 10px 0 5px; }
+#share-dialog input#share-email { width: 100%; }
+.perm-seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.perm-seg button { flex: 1; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; font: inherit; font-size: 13px; }
+.perm-seg button.on { border-color: var(--primary); background: var(--accent-soft); color: var(--primary); font-weight: 600; }
+#share-help { display: block; margin-top: 6px; }
+.share-go { display: flex; justify-content: flex-end; margin: 12px 0 4px; }
+.sec-title { font-size: 11.5px; font-weight: 700; letter-spacing: .06em; color: var(--faint); text-transform: uppercase; margin-top: 8px; }
 .share-list select { padding: 6px 8px; font-size: 13px; }

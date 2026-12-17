@@ -18,6 +18,7 @@ export const FOLDER_COLORS = ['#8C95A8', '#3B7BFF', '#2BC46A', '#F5A524', '#F052
 const MY_DEVICES_COLOR = '#14B8A6';
 /** Permisos de un grupo compartido, con los nombres del escritorio. */
 export const PERMS = [['read_only', 'Solo lectura'], ['read_write', 'Lectura y escritura'], ['full_control', 'Control total']];
+const PERM_HELP = { read_only: 'Ve la pantalla de los equipos del grupo, sin controlar.', read_write: 'Controla, mueve y edita los equipos del grupo.', full_control: 'Además puede compartir y borrar el grupo.' };
 const permSelect = (value) => `<select>${PERMS.map(([v, l]) => `<option value="${v}"${v === value ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
 /** Íconos que acepta el servidor (`normalize_icon_kind`), en el orden del escritorio. */
 export const ICON_KINDS = [
@@ -541,7 +542,23 @@ export class Devices {
     const dlg = $('share-dialog');
     $('share-title').textContent = `Compartir «${g.name}»`;
     $('share-email').value = '';
-    $('share-perm').innerHTML = permSelect('read_write').replace(/^<select>|<\/select>$/g, '');
+    let perm = 'read_write';
+    const paintPerm = () => {
+      $('share-perm').innerHTML = PERMS.map(([v, l]) => `<button type="button" role="radio" data-perm="${v}" aria-checked="${v === perm}" class="${v === perm ? 'on' : ''}">${l}</button>`).join('');
+      $('share-help').textContent = PERM_HELP[perm];
+    };
+    $('share-perm').onclick = (e) => { const b = e.target.closest('[data-perm]'); if (b) { perm = b.dataset.perm; paintPerm(); } };
+    paintPerm();
+    // Lista de usuarios de la organización para elegir (si la cuenta puede verla).
+    if (!this.orgUsers) {
+      this.orgUsers = [];
+      this.api('users').then((l) => { this.orgUsers = Array.isArray(l) ? l : []; fillUsers(); }).catch(() => {});
+    }
+    const fillUsers = () => {
+      $('share-users').innerHTML = this.orgUsers.filter((u) => u.is_active !== false && u.role !== 'client' && u.email !== (this.me && this.me.email))
+        .map((u) => `<option value="${esc(u.email)}">${esc(u.display_name || '')}</option>`).join('');
+    };
+    fillUsers();
     const paint = () => {
       const cur = this.groups.find((x) => x.id === g.id) || g;
       const shares = cur.shares || [];
@@ -562,7 +579,7 @@ export class Devices {
       const email = $('share-email').value.trim();
       if (!email) return $('share-email').focus();
       $('share-email').value = '';
-      share(email, $('share-perm').value);
+      share(email, perm);
     };
     $('share-email').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('share-add').click(); } };
     $('share-list').onchange = (e) => {

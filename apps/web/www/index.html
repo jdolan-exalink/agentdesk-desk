@@ -90,7 +90,7 @@
 <main id="home">
   <!-- Riel de navegación: el mismo del cliente de escritorio (y de la consola /app) -->
   <nav id="rail" class="rail" hidden>
-    <img src="icons/icon.svg" alt="AgentDesk" width="30" height="30" class="rail-logo">
+    <a href="/" class="rail-logo" data-tip="Sitio web"><img src="icons/icon.svg" alt="AgentDesk" width="30" height="30"></a>
     <a class="rail-btn" data-page="inicio" href="#inicio" data-tip="Inicio"><svg><use href="#i-home"/></svg></a>
     <a class="rail-btn" data-page="dispositivos" href="#dispositivos" data-tip="Dispositivos"><svg><use href="#i-monitor"/></svg></a>
     <a class="rail-btn" href="/app#tickets" data-tip="Soporte"><svg><use href="#i-life-buoy"/></svg></a>
@@ -117,6 +117,7 @@
     <strong>AgentDesk</strong><span class="faint">Web</span></span>
     <strong id="page-title" class="page-title" hidden></strong>
     <span class="grow"></span>
+    <a id="btn-web" class="chip" href="/" title="Volver al sitio web"><svg><use href="#i-globe"/></svg><span>Sitio web</span></a>
     <a id="me" class="chip" href="/login?next=/app/cliente/" title="Iniciar sesión"><svg><use href="#i-user"/></svg><span>Iniciar sesión</span></a>
     <button id="btn-install" class="icon" hidden title="Instalar como app"><svg><use href="#i-download"/></svg></button>
     <button id="btn-theme" class="icon" title="Tema claro u oscuro"><svg><use href="#i-sun"/></svg></button>
@@ -273,12 +274,14 @@
 <dialog id="share-dialog" class="wide">
   <form method="dialog" class="card">
     <h2><svg><use href="#i-users"/></svg><span id="share-title">Compartir grupo</span><span class="grow"></span><button value="close" class="icon" title="Cerrar" formnovalidate><svg><use href="#i-x"/></svg></button></h2>
-    <div class="share-add">
-      <input id="share-email" type="email" placeholder="usuario@empresa.com" autocomplete="off">
-      <select id="share-perm"></select>
-      <button type="button" id="share-add" class="btn primary"><svg><use href="#i-plus"/></svg>Compartir</button>
-    </div>
-    <small class="faint">Solo lectura: ver la pantalla sin controlar. Lectura y escritura: controlar, mover y editar equipos. Control total: además compartir y borrar el grupo.</small>
+    <label for="share-email">Usuario</label>
+    <input id="share-email" type="email" list="share-users" placeholder="usuario@empresa.com" autocomplete="off">
+    <datalist id="share-users"></datalist>
+    <label>Permiso</label>
+    <div id="share-perm" class="perm-seg" role="radiogroup"></div>
+    <small id="share-help" class="faint"></small>
+    <div class="share-go"><button type="button" id="share-add" class="btn primary"><svg><use href="#i-plus"/></svg>Compartir</button></div>
+    <div class="sec-title">Usuarios con acceso</div>
     <ul id="share-list" class="rlist share-list"></ul>
     <p id="share-empty" class="faint">Este grupo todavía no está compartido con nadie.</p>
   </form>
