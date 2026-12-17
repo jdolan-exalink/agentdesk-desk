@@ -24,7 +24,7 @@ if command -v wasm-opt >/dev/null 2>&1; then
     -o "$out/pkg/agentdesk_web_core_bg.wasm" "$out/pkg/agentdesk_web_core_bg.wasm"
 fi
 cp -r "$here/www/." "$out/"
-sed -i "s/__VERSION__/$version/" "$out/sw.js"
+sed -i "s/__VERSION__/$version/" "$out/sw.js" "$out/app.js"
 echo "$version" > "$out/version"
 # Índice de hashes para verificar lo que sirve el servidor.
 (cd "$out" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)

@@ -3,71 +3,122 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0e1729">
+<meta name="theme-color" content="#0D0F14">
 <title>AgentDesk Web</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<main id="connect">
-  <header class="brand">
-    <img src="icons/icon.svg" alt="" width="40" height="40">
-    <div><h1>AgentDesk</h1><span class="muted">Cliente web</span></div>
-    <button id="btn-install" class="ghost" hidden title="Instalar como app">
-      <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
-    </button>
-    <a class="ghost" href="/app" title="Panel">
-      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-    </a>
+<svg class="sprite" aria-hidden="true">
+  <defs>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/></symbol>
+  </defs>
+</svg>
+
+<!-- Inicio: conectar por ID y equipos de la cuenta -->
+<main id="home">
+  <header class="top">
+    <img src="icons/icon.svg" alt="" width="28" height="28">
+    <strong>AgentDesk</strong><span class="faint">Web</span>
+    <span class="grow"></span>
+    <a id="me" class="chip" href="/login?next=/app/cliente/" title="Iniciar sesión"><svg><use href="#i-user"/></svg><span>Iniciar sesión</span></a>
+    <button id="btn-install" class="icon" hidden title="Instalar como app"><svg><use href="#i-download"/></svg></button>
+    <button id="btn-theme" class="icon" title="Tema claro u oscuro"><svg><use href="#i-sun"/></svg></button>
+    <a class="icon" href="/app" title="Consola"><svg><use href="#i-grid"/></svg></a>
   </header>
-  <form id="connect-form" class="card" autocomplete="off">
-    <h2>
-      <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-      Conectar a un equipo
-    </h2>
-    <label>ID del equipo<input id="device-id" inputmode="numeric" placeholder="123 456 789" required autofocus></label>
-    <label>Contraseña<input id="device-pw" type="password" autocomplete="off" required></label>
-    <label class="check"><input id="allow-control" type="checkbox" checked> Controlar mouse y teclado</label>
-    <label class="check"><input id="ask-consent" type="checkbox"> Pedir aceptación en el equipo</label>
-    <button id="connect-btn" class="primary" disabled>
-      <svg viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg> Conectar
-    </button>
-    <p id="connect-status" class="muted"></p>
-  </form>
-  <footer class="muted">Cifrado de punta a punta con el equipo · <span id="version"></span></footer>
+
+  <div class="home-grid">
+    <form id="connect-form" class="card" autocomplete="off">
+      <h2><svg><use href="#i-monitor"/></svg>Conectar por ID</h2>
+      <label>ID del equipo<input id="device-id" inputmode="numeric" placeholder="123 456 789" required></label>
+      <label>Contraseña<input id="device-pw" type="password" autocomplete="off" required></label>
+      <label class="check"><input id="allow-control" type="checkbox" checked> Controlar mouse y teclado</label>
+      <label class="check"><input id="ask-consent" type="checkbox"> Pedir aceptación en el equipo</label>
+      <button id="connect-btn" class="btn primary" disabled><svg><use href="#i-arrow"/></svg>Conectar</button>
+    </form>
+
+    <section id="devices" class="card" hidden>
+      <div class="card-head">
+        <h2><svg><use href="#i-star"/></svg>Mis equipos</h2>
+        <label class="search"><svg><use href="#i-search"/></svg><input id="device-filter" type="search" placeholder="Buscar"></label>
+      </div>
+      <ul id="device-list" class="list"></ul>
+      <p id="device-empty" class="faint" hidden>No hay equipos en tu libreta.</p>
+    </section>
+  </div>
+  <footer class="faint"><svg><use href="#i-lock"/></svg> Cifrado de punta a punta con el equipo · <span id="version"></span></footer>
 </main>
 
+<!-- Pantalla de espera / fin de sesión (ventana emergente desde la consola) -->
+<main id="status" hidden>
+  <div class="card status-card">
+    <img src="icons/icon.svg" alt="" width="40" height="40">
+    <h2 id="status-title"></h2>
+    <p id="status-text" class="muted"></p>
+    <div class="spinner" id="status-spin"></div>
+    <div class="row" id="status-actions" hidden>
+      <button id="btn-retry" class="btn primary"><svg><use href="#i-refresh"/></svg>Reconectar</button>
+      <button id="btn-winclose" class="btn"><svg><use href="#i-x"/></svg>Cerrar</button>
+    </div>
+  </div>
+</main>
+
+<!-- Sesión: pantalla completa con barra flotante -->
 <section id="viewer" hidden>
-  <nav class="bar">
-    <span id="session-name" class="name"></span>
-    <select id="monitor" hidden title="Monitor"></select>
-    <select id="quality" title="Calidad">
-      <option value="auto">Calidad: auto</option>
-      <option value="alta">Calidad: alta</option>
-      <option value="baja">Calidad: baja (enlace lento)</option>
-    </select>
-    <button id="btn-type" title="Escribir el texto del portapapeles en el remoto">
-      <svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
-    </button>
-    <button id="btn-cad" title="Ctrl+Alt+Supr">
-      <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
-    </button>
-    <button id="btn-full" title="Pantalla completa">
-      <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-    </button>
-    <button id="btn-close" class="danger" title="Desconectar">
-      <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-  </nav>
   <div id="stage">
     <canvas id="screen"></canvas>
     <textarea id="ime" aria-label="Teclado del equipo remoto" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
-    <div id="wait" class="muted">Esperando imagen del equipo…</div>
+    <div id="wait" class="faint">Esperando imagen del equipo…</div>
   </div>
+  <nav id="dock" class="dock">
+    <span class="dot ok"></span><span id="session-name" class="name"></span>
+    <span class="sep"></span>
+    <select id="monitor" hidden title="Monitor"></select>
+    <label class="select" title="Calidad"><svg><use href="#i-gauge"/></svg>
+      <select id="quality">
+        <option value="auto">Auto</option>
+        <option value="alta">Alta</option>
+        <option value="baja">Enlace lento</option>
+      </select>
+    </label>
+    <button id="btn-type" class="icon" title="Escribir el portapapeles en el remoto"><svg><use href="#i-clip"/></svg></button>
+    <button id="btn-cad" class="icon" title="Ctrl+Alt+Supr"><svg><use href="#i-keys"/></svg></button>
+    <button id="btn-full" class="icon" title="Pantalla completa"><svg><use href="#i-full"/></svg></button>
+    <button id="btn-close" class="icon danger" title="Desconectar"><svg><use href="#i-x"/></svg></button>
+  </nav>
 </section>
+
+<!-- Contraseña del equipo cuando la cuenta no la tiene guardada -->
+<dialog id="pw-dialog">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-lock"/></svg><span id="pw-title">Contraseña del equipo</span></h2>
+    <label>Contraseña<input id="pw-input" type="password" autocomplete="off" required></label>
+    <label class="check"><input id="pw-save" type="checkbox" checked> Guardar en mi cuenta</label>
+    <div class="row end">
+      <button value="cancel" formnovalidate class="btn">Cancelar</button>
+      <button value="ok" class="btn primary"><svg><use href="#i-arrow"/></svg>Conectar</button>
+    </div>
+  </form>
+</dialog>
+
 <div id="toast" class="toast" role="status"></div>
 </body>
 </html>

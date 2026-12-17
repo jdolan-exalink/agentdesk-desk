@@ -35,7 +35,7 @@ try {
   await page.fill('#device-pw', 'mala');
   await page.click('#connect-btn');
   await page.waitForSelector('.toast.bad.show');
-  check(await page.isVisible('#connect'), 'contraseña incorrecta: queda en la pantalla de conexión con aviso');
+  check(await page.isVisible('#home'), 'contraseña incorrecta: queda en el inicio con aviso');
 
   await page.fill('#device-pw', 'buena');
   await page.click('#connect-btn');
@@ -88,7 +88,39 @@ try {
 
   await page.click('#btn-close');
   await waitLog('TERMINATE');
-  check(await page.isVisible('#connect'), 'desconectar avisa al equipo y vuelve al inicio');
+  check(await page.isVisible('#home'), 'desconectar avisa al equipo y vuelve al inicio');
+
+  // --- Consola: ventana emergente por equipo con la cuenta y su contraseña guardada.
+  const ctx = page.context();
+  await ctx.addCookies([{ name: 'prueba_sesion', value: '1', url: `http://127.0.0.1:${port}` }]);
+  await page.goto(`http://127.0.0.1:${port}/app/cliente/`);
+  await page.waitForSelector('#device-list li');
+  check((await page.locator('#device-list li').count()) === 2 && (await page.textContent('#me')).includes('Tecnico'), 'con sesión muestra "Mis equipos" y el usuario');
+  await page.fill('#device-filter', 'servidor');
+  check((await page.locator('#device-list li').count()) === 1, 'el buscador filtra la libreta');
+  const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#device-list li button')]);
+  await popup.waitForSelector('#pw-dialog[open]');
+  check(new URL(popup.url()).searchParams.get('device') === '0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12', 'Conectar abre una ventana emergente para ese equipo');
+  check((await popup.title()).startsWith('Servidor de prueba'), 'la ventana lleva el nombre del equipo');
+  await popup.fill('#pw-input', 'mala');
+  await popup.click('#pw-dialog button[value=ok]');
+  await popup.waitForFunction(() => document.getElementById('pw-title').textContent.includes('incorrecta') && document.getElementById('pw-dialog').open);
+  check(true, 'contraseña incorrecta: vuelve a pedirla');
+  log = log.replace('HANDSHAKE ok', 'handshake-1');
+  await popup.fill('#pw-input', 'buena');
+  await popup.click('#pw-dialog button[value=ok]');
+  await waitLog('HANDSHAKE ok');
+  await waitLog('SAVED {"password":"buena"}');
+  check(true, 'conecta con la cuenta y guarda la contraseña en la cuenta');
+  await popup.waitForSelector('#wait', { state: 'hidden' });
+  await popup.waitForSelector('#dock.hide', { timeout: 6000 });
+  check(true, 'la barra flotante se esconde sola');
+  await popup.mouse.move(400, 20);
+  await popup.waitForSelector('#dock:not(.hide)');
+  check(true, 'y vuelve al acercar el mouse arriba');
+  await popup.click('#btn-close');
+  await popup.waitForSelector('#status-actions:not([hidden])');
+  check((await popup.textContent('#status-title')).includes('terminada'), 'al desconectar la ventana muestra Reconectar/Cerrar');
   console.log('\nTodo OK');
 } catch (e) {
   console.error('FALLÓ:', e.message);

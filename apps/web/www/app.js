@@ -1,17 +1,25 @@
-// AgentDesk Web (F0): conectar por ID + contraseña, ver la pantalla y manejar mouse y teclado.
+// AgentDesk Web: visor remoto en el navegador.
+//
+// - Inicio: conectar por ID + contraseña y, con sesión iniciada, "Mis equipos" (libreta).
+// - Ventana de sesión: `?device=<uuid>&name=<alias>` conecta directo con la cuenta (lo usa el
+//   botón Conectar de la consola /app, que la abre como ventana emergente).
 // El cifrado y el protocolo viven en el núcleo Rust compilado a WebAssembly (pkg/).
 
-import init, { WebSession, core_version } from './pkg/agentdesk_web_core.js';
+import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
 
+const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
-const QUALITY = {
-  auto: [1920, 70, 30],
-  alta: [2560, 85, 30],
-  baja: [1280, 55, 15],
-};
+const QUALITY = { auto: [1920, 70, 30], alta: [2560, 85, 30], baja: [1280, 55, 15] };
+const params = new URLSearchParams(location.search);
+const WINDOW_DEVICE = /^[0-9a-f-]{36}$/i.test(params.get('device') || '') ? params.get('device') : null;
+const WINDOW_NAME = (params.get('name') || '').slice(0, 120);
 
 let session = null;
+let me = null;
+let coreReady = null;
+
+// ---------------------------------------------------------------- utilidades de interfaz
 
 function toast(msg, bad = false) {
   const t = $('toast');
@@ -22,28 +30,52 @@ function toast(msg, bad = false) {
 }
 
 function show(view) {
-  for (const v of ['connect', 'viewer']) $(v).hidden = v !== view;
+  for (const v of ['home', 'status', 'viewer']) $(v).hidden = v !== view;
 }
 
-async function api(path, body) {
+function status(title, text, { busy = false, actions = false } = {}) {
+  $('status-title').textContent = title;
+  $('status-text').textContent = text || '';
+  $('status-spin').hidden = !busy;
+  $('status-actions').hidden = !actions;
+  show('status');
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+class ApiError extends Error {
+  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+}
+
+async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch('/api/v1/' + path, {
-    method: 'POST',
+    method,
     credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
   });
   let data = {};
   try { data = await res.json(); } catch { /* sin cuerpo */ }
   if (!res.ok) {
-    const msg = data.error || data.message || '';
-    if (res.status === 401 || res.status === 403) throw new Error(msg || 'ID o contraseña incorrectos.');
-    if (res.status === 404) throw new Error(msg || 'No existe un equipo con ese ID.');
-    if (res.status === 409) throw new Error(msg || 'El equipo no está conectado.');
-    if (res.status === 429) throw new Error(msg || 'Demasiados intentos. Esperá unos minutos.');
-    throw new Error(msg || `Error del servidor (${res.status}).`);
+    const code = data.error || '';
+    const human = {
+      401: 'ID o contraseña incorrectos.',
+      403: 'No tenés permiso para este equipo.',
+      404: 'No existe un equipo con ese ID.',
+      409: 'El equipo no está conectado.',
+      429: 'Demasiados intentos. Esperá unos minutos.',
+    }[res.status];
+    const msg = code && !/^[a-z_]+$/.test(code) ? code : human || `Error del servidor (${res.status}).`;
+    throw new ApiError(res.status, code, msg);
   }
   return data;
 }
+
+const validAnswer = (a) => /^\/ws\/relay\/[0-9a-fA-F-]{36}$/.test(a.relay_ws_path || '') && /^[0-9a-fA-F]{64}$/.test(a.device_pubkey || '');
+
+// ---------------------------------------------------------------- conectar por ID
 
 $('connect-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -52,34 +84,138 @@ $('connect-form').addEventListener('submit', async (e) => {
   if (!id || !password) return toast('Completá ID y contraseña.', true);
   const btn = $('connect-btn');
   btn.disabled = true;
-  const ask = $('ask-consent').checked;
-  $('connect-status').textContent = ask ? 'Esperando que acepten en el equipo…' : 'Conectando…';
   try {
+    const ask = $('ask-consent').checked;
+    if (ask) toast('Esperando que acepten en el equipo…');
     const answer = await api('sessions/connect-by-id', {
-      connection_id: id,
-      password,
-      caller_name: 'AgentDesk Web',
-      allow_control: $('allow-control').checked,
-      allow_clipboard: false,
-      require_consent: ask,
+      method: 'POST',
+      body: {
+        connection_id: id, password, caller_name: me ? `${me.display_name || me.email} (web)` : 'AgentDesk Web',
+        allow_control: $('allow-control').checked, allow_clipboard: false, require_consent: ask,
+      },
     });
-    if (!/^\/ws\/relay\/[0-9a-fA-F-]{36}$/.test(answer.relay_ws_path || '') || !/^[0-9a-fA-F]{64}$/.test(answer.device_pubkey || ''))
-      throw new Error('Respuesta inesperada del servidor.');
+    if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
     $('device-pw').value = '';
-    session = new Session(answer, $('allow-control').checked);
+    await coreReady;
+    session = new Session(answer, answer.target_hostname || id, $('allow-control').checked);
   } catch (err) {
     toast(err.message || String(err), true);
   } finally {
     btn.disabled = false;
-    $('connect-status').textContent = '';
   }
 });
 
+// ---------------------------------------------------------------- equipos de la cuenta
+
+let devices = [];
+
+async function loadAccount() {
+  try {
+    me = await api('auth/me');
+  } catch { me = null; }
+  const chip = $('me');
+  if (!me) return;
+  chip.querySelector('span').textContent = me.display_name || me.email;
+  chip.href = '/app';
+  chip.title = me.email;
+  try {
+    const book = await api('address-book');
+    devices = book.filter((a) => a.device_id);
+    devices.sort((a, b) => (b.is_favorite - a.is_favorite) || ((b.device_status === 'online') - (a.device_status === 'online')) || a.alias.localeCompare(b.alias));
+    $('devices').hidden = false;
+    renderDevices();
+  } catch { /* sin libreta */ }
+}
+
+function renderDevices() {
+  const q = $('device-filter').value.trim().toLowerCase();
+  const list = devices.filter((d) => !q || [d.alias, d.client_company, d.device_hostname, d.device_public_code, d.group_name]
+    .some((v) => (v || '').toLowerCase().includes(q)));
+  $('device-empty').hidden = list.length > 0;
+  $('device-list').innerHTML = list.map((d) => {
+    const online = d.device_status === 'online';
+    return `<li class="${online ? '' : 'off'}" data-id="${esc(d.device_id)}" data-name="${esc(d.alias)}">
+      <span class="os"><svg><use href="#i-monitor"/></svg></span>
+      <span class="who"><strong>${d.is_favorite ? '★ ' : ''}${esc(d.alias)}</strong><span>${esc(d.client_company || d.group_name || d.device_hostname || '')}</span></span>
+      <span class="code">${esc(d.device_public_code || '')}</span>
+      <span class="dot ${online ? 'ok' : ''}" title="${online ? 'En línea' : 'Desconectado'}"></span>
+      <button class="btn primary" title="Conectar"><svg><use href="#i-arrow"/></svg></button>
+    </li>`;
+  }).join('');
+}
+
+$('device-filter').addEventListener('input', renderDevices);
+$('device-list').addEventListener('click', (e) => {
+  const li = e.target.closest('li');
+  if (!li || !e.target.closest('button')) return;
+  openSessionWindow(li.dataset.id, li.dataset.name);
+});
+$('device-list').addEventListener('dblclick', (e) => {
+  const li = e.target.closest('li:not(.off)');
+  if (li) openSessionWindow(li.dataset.id, li.dataset.name);
+});
+
+/** Una ventana por equipo (como las pestañas del cliente de escritorio). */
+function openSessionWindow(id, name) {
+  const url = `/app/cliente/?device=${encodeURIComponent(id)}&name=${encodeURIComponent(name || '')}`;
+  const w = Math.min(screen.availWidth, 1440), h = Math.min(screen.availHeight, 900);
+  const win = window.open(url, 'agentdesk-' + id, `popup=yes,width=${w},height=${h},left=${(screen.availWidth - w) / 2},top=${(screen.availHeight - h) / 2}`);
+  if (!win) location.href = url; // ventanas emergentes bloqueadas: se abre acá mismo
+}
+
+// ---------------------------------------------------------------- sesión desde la cuenta
+
+async function managedConnect(deviceId, name, password = null, save = false) {
+  document.title = `${name || 'Equipo'} · AgentDesk`;
+  status(`Conectando con ${name || 'el equipo'}`, 'Abriendo un canal cifrado…', { busy: true });
+  try {
+    const body = { device_id: deviceId, ticket_id: null, allow_control: true, allow_clipboard: false, allow_files: false };
+    if (password) body.device_password = password;
+    const answer = await api('sessions', { method: 'POST', body });
+    if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
+    if (password && save) api(`devices/${deviceId}/saved-password`, { method: 'PUT', body: { password } }).catch(() => {});
+    await coreReady;
+    session = new Session(answer, name || 'Equipo remoto', true);
+  } catch (err) {
+    if (err.code === 'device_password_required') {
+      const pw = await askPassword(name, Boolean(password));
+      if (pw) return managedConnect(deviceId, name, pw.password, pw.save);
+      return status('Hace falta la contraseña', 'La cuenta no tiene guardada la contraseña de este equipo.', { actions: true });
+    }
+    if (err.status === 401) {
+      status('Iniciá sesión', 'Para conectar desde la libreta tenés que iniciar sesión en la consola.', { actions: true });
+      $('btn-retry').lastChild.textContent = 'Iniciar sesión';
+      $('btn-retry').onclick = () => { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); };
+      return;
+    }
+    status('No se pudo conectar', err.message || String(err), { actions: true });
+  }
+}
+
+function askPassword(name, wrong) {
+  const dlg = $('pw-dialog');
+  $('pw-title').textContent = wrong ? 'Contraseña incorrecta' : `Contraseña de ${name || 'el equipo'}`;
+  $('pw-input').value = '';
+  dlg.showModal();
+  return new Promise((resolve) => {
+    dlg.onclose = () => {
+      const pw = $('pw-input').value;
+      $('pw-input').value = '';
+      resolve(dlg.returnValue === 'ok' && pw ? { password: pw, save: $('pw-save').checked } : null);
+    };
+  });
+}
+
+$('btn-retry').onclick = () => WINDOW_DEVICE ? managedConnect(WINDOW_DEVICE, WINDOW_NAME) : show('home');
+$('btn-winclose').onclick = () => { window.close(); setTimeout(() => { location.href = '/app/cliente/'; }, 200); };
+
+// ---------------------------------------------------------------- visor
+
 class Session {
-  constructor(answer, control) {
+  constructor(answer, name, control) {
     this.control = control;
     this.core = new WebSession(answer.device_pubkey);
-    this.name = answer.target_hostname || 'Equipo remoto';
+    this.name = name;
     this.canvas = $('screen');
     this.ime = $('ime');
     this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -91,7 +227,9 @@ class Session {
       if (kind === 'text') for (const m of this.core.text(v)) this.send(m);
       else this.send(this.core.key(v, pressed));
     });
-    $('session-name').textContent = this.name;
+    document.title = `${name} · AgentDesk`;
+    $('session-name').textContent = name;
+    $('monitor').hidden = true;
     $('wait').hidden = false;
     show('viewer');
     const url = new URL(answer.relay_ws_path, location.href);
@@ -105,9 +243,16 @@ class Session {
     this.ws.onclose = () => this.finish('Se cerró la conexión con el equipo.');
     this.ws.onerror = () => this.finish('Se cortó el enlace con el servidor.');
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
+    this.handlers = [];
     this.bindInput();
+    this.bindDock();
     this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe($('stage'));
+  }
+
+  on(target, type, fn, opts) {
+    target.addEventListener(type, fn, opts);
+    this.handlers.push([target, type, fn, opts]);
   }
 
   send(bytes) {
@@ -133,8 +278,7 @@ class Session {
         case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
       }
     } catch (e) {
-      const msg = String(e.message || e);
-      this.finish(this.core.ready ? 'No se pudo interpretar la transmisión.' : 'No se pudo verificar la identidad del equipo. Conexión cancelada. ' + msg);
+      this.finish(this.core.ready ? 'No se pudo interpretar la transmisión.' : 'No se pudo verificar la identidad del equipo. Conexión cancelada.');
     }
   }
 
@@ -147,14 +291,12 @@ class Session {
       this.fit();
     }
     // Los JPEG se decodifican en paralelo (nativo del navegador) y se pintan en orden.
-    const images = await Promise.all(ev.tiles.map((t) => t.jpeg
-      ? createImageBitmap(new Blob([t.data], { type: 'image/jpeg' }))
-      : null));
+    const images = await Promise.all(ev.tiles.map((t) => t.jpeg ? createImageBitmap(new Blob([t.data], { type: 'image/jpeg' })) : null));
     ev.tiles.forEach((t, i) => {
       if (images[i]) { this.ctx.drawImage(images[i], t.x, t.y, t.w, t.h); images[i].close(); }
       else this.ctx.putImageData(new ImageData(new Uint8ClampedArray(t.data.buffer, t.data.byteOffset, t.w * t.h * 4), t.w, t.h), t.x, t.y);
     });
-    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; }
+    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
     this.send(this.core.frame_ack(BigInt(ev.seq), Math.min(65535, Math.round(performance.now() - start))));
   }
 
@@ -178,66 +320,83 @@ class Session {
     return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
   }
 
+  /** Barra flotante: se esconde a los 3 s y vuelve al acercar el mouse arriba. */
+  bindDock() {
+    const dock = $('dock');
+    dock.classList.remove('hide');
+    this.on(window, 'pointermove', (e) => {
+      if (e.clientY < 70 || dock.contains(e.target)) { dock.classList.remove('hide'); this.dockSoon(); }
+    });
+    this.on(dock, 'focusin', () => { dock.classList.remove('hide'); clearTimeout(this.dockTimer); });
+  }
+
+  dockSoon() {
+    clearTimeout(this.dockTimer);
+    this.dockTimer = setTimeout(() => { if (!$('dock').matches(':hover, :focus-within')) $('dock').classList.add('hide'); }, 3000);
+  }
+
   bindInput() {
     const c = this.canvas;
-    this.handlers = [];
-    const on = (target, type, fn, opts) => { target.addEventListener(type, fn, opts); this.handlers.push([target, type, fn, opts]); };
-    if (this.control) {
-      on(c, 'pointermove', (e) => {
-        this.pendingMove = this.norm(e);
-        if (this.moveFrame) return;
-        this.moveFrame = requestAnimationFrame(() => {
-          this.moveFrame = 0;
-          if (this.pendingMove) this.send(this.core.mouse_move(...this.pendingMove));
-        });
+    const ime = this.ime;
+    if (!this.control) return;
+    this.on(c, 'pointermove', (e) => {
+      this.pendingMove = this.norm(e);
+      if (this.moveFrame) return;
+      this.moveFrame = requestAnimationFrame(() => {
+        this.moveFrame = 0;
+        if (this.pendingMove) this.send(this.core.mouse_move(...this.pendingMove));
       });
-      on(c, 'pointerdown', (e) => {
-        this.ime.focus({ preventScroll: true });
-        c.setPointerCapture(e.pointerId);
-        this.send(this.core.mouse_move(...this.norm(e)));
-        this.send(this.core.mouse_button(e.button, true));
-        e.preventDefault();
-      });
-      on(c, 'pointerup', (e) => { this.send(this.core.mouse_move(...this.norm(e))); this.send(this.core.mouse_button(e.button, false)); });
-      on(c, 'contextmenu', (e) => e.preventDefault());
-      on(c, 'wheel', (e) => {
-        const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-        if (dy) this.send(this.core.wheel(Math.round(-dy)));
-        e.preventDefault();
-      }, { passive: false });
-      // El foco vive en un textarea invisible: las teclas van por keydown/keyup y lo que
-      // el sistema compone (acentos con tecla muerta, IME, teclado del celular) llega por
-      // `input` y se manda como texto.
-      const ime = this.ime;
-      on(ime, 'keydown', (e) => { if (!e.isComposing && this.keyboard.down(e)) e.preventDefault(); });
-      on(ime, 'keyup', (e) => { if (this.keyboard.up(e)) e.preventDefault(); });
-      on(ime, 'input', (e) => {
-        if (e.isComposing) return;
-        const text = e.data || ime.value;
-        ime.value = '';
-        if (text) for (const m of this.core.text(text)) this.send(m);
-      });
-      on(ime, 'compositionend', (e) => {
-        ime.value = '';
-        if (e.data) for (const m of this.core.text(e.data)) this.send(m);
-      });
-      on(ime, 'blur', () => this.keyboard.releaseAll());
-      ime.focus();
-    }
+    });
+    this.on(c, 'pointerdown', (e) => {
+      ime.focus({ preventScroll: true });
+      c.setPointerCapture(e.pointerId);
+      this.send(this.core.mouse_move(...this.norm(e)));
+      this.send(this.core.mouse_button(e.button, true));
+      e.preventDefault();
+    });
+    this.on(c, 'pointerup', (e) => { this.send(this.core.mouse_move(...this.norm(e))); this.send(this.core.mouse_button(e.button, false)); });
+    this.on(c, 'contextmenu', (e) => e.preventDefault());
+    this.on(c, 'wheel', (e) => {
+      const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      if (dy) this.send(this.core.wheel(Math.round(-dy)));
+      e.preventDefault();
+    }, { passive: false });
+    // El foco vive en un textarea invisible: las teclas van por keydown/keyup y lo que el
+    // sistema compone (acentos con tecla muerta, IME, teclado del celular) llega por `input`.
+    this.on(ime, 'keydown', (e) => { if (!e.isComposing && this.keyboard.down(e)) e.preventDefault(); });
+    this.on(ime, 'keyup', (e) => { if (this.keyboard.up(e)) e.preventDefault(); });
+    this.on(ime, 'input', (e) => {
+      if (e.isComposing) return;
+      const text = e.data || ime.value;
+      ime.value = '';
+      if (text) for (const m of this.core.text(text)) this.send(m);
+    });
+    this.on(ime, 'compositionend', (e) => {
+      ime.value = '';
+      if (e.data) for (const m of this.core.text(e.data)) this.send(m);
+    });
+    this.on(ime, 'blur', () => this.keyboard.releaseAll());
+    ime.focus();
   }
 
   finish(reason) {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.noImage);
+    clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }
-    for (const [t, type, fn, opts] of this.handlers || []) t.removeEventListener(type, fn, opts);
+    for (const [t, type, fn, opts] of this.handlers) t.removeEventListener(type, fn, opts);
     this.resize.disconnect();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     try { this.core.free(); } catch { /* ya liberado */ }
     if (session === this) session = null;
-    show('connect');
-    if (reason) toast(reason);
+    if (WINDOW_DEVICE) {
+      status(`Sesión con ${this.name} terminada`, reason, { actions: true });
+    } else {
+      show('home');
+      document.title = 'AgentDesk Web';
+      if (reason) toast(reason);
+    }
   }
 
   close() {
@@ -269,6 +428,11 @@ $('btn-type').onclick = async () => {
   } catch { toast('El navegador no dio acceso al portapapeles.', true); }
   session.ime.focus();
 };
+$('btn-theme').onclick = () => {
+  const light = document.documentElement.dataset.theme === 'light';
+  document.documentElement.dataset.theme = light ? '' : 'light';
+  try { localStorage.setItem('agentdesk-theme', light ? 'dark' : 'light'); } catch { /* sin almacenamiento */ }
+};
 window.addEventListener('beforeunload', () => session && session.close());
 
 let deferredInstall = null;
@@ -277,7 +441,15 @@ $('btn-install').onclick = async () => { if (!deferredInstall) return; deferredI
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
-init().then(() => {
-  $('version').textContent = 'núcleo ' + core_version();
-  $('connect-btn').disabled = false;
-}).catch(() => toast('Este navegador no puede ejecutar WebAssembly.', true));
+$('version').textContent = 'v' + APP_VERSION;
+coreReady = init();
+coreReady.then(() => { $('connect-btn').disabled = false; })
+  .catch(() => toast('Este navegador no puede ejecutar WebAssembly.', true));
+
+if (WINDOW_DEVICE) {
+  managedConnect(WINDOW_DEVICE, WINDOW_NAME);
+} else {
+  show('home');
+  $('device-id').focus();
+  loadAccount();
+}

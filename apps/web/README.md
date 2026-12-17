@@ -18,6 +18,13 @@ Conectar por ID + contraseña (con o sin aceptación en el equipo), ver la panta
 pantalla completa con Keyboard Lock (Chrome/Edge) y escribir el portapapeles en el remoto.
 Todo por el relay WSS del servidor, cifrado de punta a punta.
 
+Desde la consola (`/app`), **Conectar** abre `/app/cliente/?device=<uuid>&name=<alias>` en una
+ventana emergente propia (una por equipo). Conecta con la sesión de la cuenta y la contraseña
+guardada en la cuenta; si no hay, la pide y ofrece guardarla. Con la PWA instalada, la ventana
+no tiene barra de direcciones; como ventana emergente común, Chrome/Edge muestran una barra
+mínima. Con sesión iniciada, el inicio de la PWA también lista "Mis equipos" (la libreta).
+Usa la misma paleta y el mismo tema claro/oscuro que la consola.
+
 Pendiente (ver el plan): H.264 por WebCodecs, audio, portapapeles bidireccional, libreta
 con cuenta y MFA, archivos, SSH, RDP.
 

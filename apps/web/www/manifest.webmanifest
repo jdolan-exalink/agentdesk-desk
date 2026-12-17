@@ -7,8 +7,8 @@
   "scope": "/app/cliente/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
-  "background_color": "#0e1729",
-  "theme_color": "#0e1729",
+  "background_color": "#07080B",
+  "theme_color": "#0D0F14",
   "lang": "es",
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
