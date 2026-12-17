@@ -53,12 +53,22 @@ impl WebSession {
     }
 
     /// Mensajes iniciales (tiles híbridas, política y cuadro completo).
-    pub fn start(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8) -> Result<Array, JsValue> {
+    /// `h264`: el navegador decodifica H.264 (WebCodecs) y se le ofrece al equipo.
+    pub fn start(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8, h264: bool) -> Result<Array, JsValue> {
         let out = Array::new();
-        for p in start_packets(max_width, jpeg_quality, max_fps) {
+        for p in start_packets(max_width, jpeg_quality, max_fps, h264) {
             out.push(&self.seal(p)?.into());
         }
         Ok(out)
+    }
+
+    /// Cambia de códec (p. ej. vuelve a tiles si el decodificador H.264 falló).
+    pub fn codec_policy(&mut self, h264: bool) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::codec_policy(h264))
+    }
+
+    pub fn keyframe(&mut self) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::RequestKeyframe))
     }
 
     pub fn stream_policy(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8) -> Result<Uint8Array, JsValue> {
@@ -109,6 +119,36 @@ impl WebSession {
         self.seal(DataPacket::Control(ControlMessage::Pong { ts_ms }))
     }
 
+    /// Saludo del explorador de archivos: el equipo contesta `FsHello` si la sesión tiene control.
+    pub fn fs_hello(&mut self) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::SessionAction {
+            action: "fs2".into(),
+            target_user: None,
+            delay_secs: None,
+        }))
+    }
+
+    /// Mensaje del explorador en JSON de serde, p. ej. `{"FsRequest":{"req_id":1,"op":"Drives"}}`.
+    pub fn fs(&mut self, json: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::fs_packet(json)?)
+    }
+
+    /// Chat, `RequestHardwareResources` o una acción de sesión (bloquear, reiniciar...) en JSON.
+    pub fn control(&mut self, json: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::control_packet(json)?)
+    }
+
+    /// Bloque de un archivo que se sube (`job` = UUID del trabajo).
+    pub fn fs_data(&mut self, job: &str, data: &[u8]) -> Result<Uint8Array, JsValue> {
+        let job = job.parse().map_err(|_| JsError::new("trabajo inválido"))?;
+        self.seal(DataPacket::Control(ControlMessage::FsData { job, data: data.to_vec() }))
+    }
+
+    /// Texto del portapapeles local para el equipo.
+    pub fn clipboard(&mut self, text: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::ClipboardText { text: text.to_string() }))
+    }
+
     pub fn terminate(&mut self) -> Result<Uint8Array, JsValue> {
         self.seal(DataPacket::Control(ControlMessage::Terminate { reason: "El técnico cerró la sesión web.".into() }))
     }
@@ -135,6 +175,17 @@ impl WebSession {
                     list.push(&to);
                 }
                 set(&o, "tiles", list);
+            }
+            Event::H264 { seq, width, height, key, codec, data } => {
+                set(&o, "type", "h264");
+                set(&o, "seq", seq as f64);
+                set(&o, "width", width);
+                set(&o, "height", height);
+                set(&o, "key", key);
+                if let Some(c) = codec {
+                    set(&o, "codec", c);
+                }
+                set(&o, "data", bytes(&data));
             }
             Event::Skipped { seq } => {
                 set(&o, "type", "skipped");
@@ -172,6 +223,31 @@ impl WebSession {
                 set(&o, "type", "codec");
                 set(&o, "name", name);
                 set(&o, "hardware", hardware);
+            }
+            Event::Fs { json } => {
+                set(&o, "type", "fs");
+                set(&o, "msg", js_sys::JSON::parse(&json)?);
+            }
+            Event::Audio { opus, seq, rate, channels, opus_data, pcm } => {
+                set(&o, "type", "audio");
+                set(&o, "opus", opus);
+                set(&o, "seq", seq as f64);
+                set(&o, "rate", rate);
+                set(&o, "channels", channels);
+                if opus {
+                    set(&o, "data", bytes(&opus_data));
+                } else {
+                    set(&o, "pcm", js_sys::Float32Array::from(pcm.as_slice()));
+                }
+            }
+            Event::Control { json } => {
+                set(&o, "type", "ctrl");
+                set(&o, "msg", js_sys::JSON::parse(&json)?);
+            }
+            Event::FsData { job, data } => {
+                set(&o, "type", "fsdata");
+                set(&o, "job", job);
+                set(&o, "data", bytes(&data));
             }
             Event::Ignored => set(&o, "type", "ignored"),
         }

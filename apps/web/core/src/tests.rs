@@ -48,7 +48,7 @@ fn connect() -> (Channel, FakeHost) {
 #[test]
 fn handshake_and_input_reach_the_host() {
     let (mut viewer, mut host) = connect();
-    for p in start_packets(1920, 75, 30) {
+    for p in start_packets(1920, 75, 30, false) {
         let sealed = viewer.seal(&p).unwrap();
         assert!(matches!(host.recv(&sealed), DataPacket::Control(_)));
     }
@@ -131,4 +131,139 @@ fn control_messages_map_to_events() {
     assert_eq!(viewer.open(&end).unwrap(), Event::End { reason: "chau".into() });
     let big = host.send(&DataPacket::Control(ControlMessage::ClipboardText { text: "x".repeat(150_000) }));
     assert!(matches!(viewer.open(&big).unwrap(), Event::Clipboard { text } if text.len() == 150_000));
+}
+
+#[test]
+fn archivos_en_json_ida_y_vuelta() {
+    use agentdesk_protocol::{DataPacket, FsConflict, FsDest};
+    let p = crate::fs_packet(r#"{"FsRequest":{"req_id":3,"op":{"List":{"path":"C:\\Users"}}}}"#).unwrap();
+    assert!(matches!(p, DataPacket::Control(ControlMessage::FsRequest { req_id: 3, .. })));
+    let job = "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a16";
+    let start = format!(
+        r#"{{"FsJobStart":{{"job":"{job}","dest":{{"Dir":"/tmp"}},"conflict":"KeepBoth","total_bytes":5,"total_files":1}}}}"#
+    );
+    match crate::fs_packet(&start).unwrap() {
+        DataPacket::Control(ControlMessage::FsJobStart { job: j, dest, conflict, .. }) => {
+            assert_eq!(j.to_string(), job);
+            assert_eq!(dest, FsDest::Dir("/tmp".into()));
+            assert_eq!(conflict, FsConflict::KeepBoth);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Un visor no puede mandar otros controles por esta vía.
+    assert!(crate::fs_packet(r#"{"SpecialKey":{"combo":"x"}}"#).is_err());
+    assert!(crate::fs_packet(r#"{"FsHello":{"version":2}}"#).is_err());
+    // Lo que llega del equipo sale como JSON que la PWA entiende.
+    let reply = ControlMessage::FsResponse { req_id: 1, result: Err("sin permiso".into()) };
+    assert!(crate::is_fs(&reply));
+    assert_eq!(serde_json::to_string(&reply).unwrap(), r#"{"FsResponse":{"req_id":1,"result":{"Err":"sin permiso"}}}"#);
+}
+
+#[test]
+fn controles_permitidos_desde_la_pwa() {
+    use agentdesk_protocol::DataPacket;
+    assert!(crate::control_packet(r#"{"Chat":{"sender":"Juan","text":"hola"}}"#).is_ok());
+    assert!(crate::control_packet(r#""RequestHardwareResources""#).is_ok());
+    let p = crate::control_packet(r#"{"SessionAction":{"action":"reboot","target_user":null,"delay_secs":5}}"#).unwrap();
+    assert!(matches!(p, DataPacket::Control(ControlMessage::SessionAction { delay_secs: Some(5), .. })));
+    assert!(crate::control_packet(r#"{"SessionAction":{"action":"run_script","target_user":null,"delay_secs":null}}"#).is_err());
+    assert!(crate::control_packet(r#"{"Terminate":{"reason":"x"}}"#).is_err());
+}
+
+/// Codificador de referencia de `agentdesk-capture` (copia) para probar el decodificador.
+fn ima_encode(samples: &[i16]) -> Vec<u8> {
+    const IDX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    fn step(i: usize) -> i32 {
+        let t: [i32; 89] = [
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+            107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+            876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871,
+            5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+            27086, 29794, 32767,
+        ];
+        t[i]
+    }
+    let enc = |s: i16, p: &mut i32, i: &mut usize| -> u8 {
+        let st = step(*i);
+        let mut diff = s as i32 - *p;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = st >> 3;
+        if diff >= st {
+            code |= 4;
+            diff -= st;
+            delta += st;
+        }
+        if diff >= st >> 1 {
+            code |= 2;
+            diff -= st >> 1;
+            delta += st >> 1;
+        }
+        if diff >= st >> 2 {
+            code |= 1;
+            delta += st >> 2;
+        }
+        *p = if code & 8 != 0 { *p - delta } else { *p + delta }.clamp(-32768, 32767);
+        *i = (*i as i32 + IDX[code as usize] as i32).clamp(0, 88) as usize;
+        code
+    };
+    let (mut pl, mut pr, mut il, mut ir) = (samples[0] as i32, samples[1] as i32, 0usize, 0usize);
+    let mut out = vec![];
+    out.extend_from_slice(&(pl as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&(pr as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    for p in samples[2..].chunks_exact(2) {
+        let a = enc(p[0], &mut pl, &mut il);
+        let b = enc(p[1], &mut pr, &mut ir);
+        out.push(a | (b << 4));
+    }
+    out
+}
+
+#[test]
+fn audio_ima_adpcm_se_decodifica() {
+    let pcm: Vec<i16> = (0..960)
+        .flat_map(|n| {
+            let v = ((n as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() * 12000.0) as i16;
+            [v, -v]
+        })
+        .collect();
+    let out = crate::decode_ima_adpcm_stereo(&ima_encode(&pcm));
+    assert_eq!(out.len(), pcm.len());
+    let err = out.iter().zip(&pcm).skip(200).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+    assert!(err < 1500, "error {err}");
+}
+
+#[test]
+fn pizarra_desde_la_pwa() {
+    use agentdesk_protocol::{DataPacket, WhiteboardTool};
+    let p = crate::control_packet(
+        r#"{"WhiteboardStroke":{"id":1,"tool":"Arrow","color_rgba":4031006975,"thickness":3.5,"points":[[0.1,0.2],[0.5,0.5]]}}"#,
+    )
+    .unwrap();
+    match p {
+        DataPacket::Control(ControlMessage::WhiteboardStroke(st)) => {
+            assert_eq!(st.tool, WhiteboardTool::Arrow);
+            assert_eq!(st.points, vec![(0.1, 0.2), (0.5, 0.5)]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(crate::control_packet(r#""WhiteboardUndo""#).is_ok());
+    assert!(crate::control_packet(r#"{"WhiteboardToggle":{"active":true}}"#).is_ok());
+}
+
+#[test]
+fn h264_annexb_cuadro_clave_y_codec() {
+    // AUD, SPS (Baseline 3.1), PPS, IDR con códigos de inicio de 4 y 3 bytes.
+    let au = [
+        0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xda, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 1, 0x65, 0x88,
+        0x84,
+    ];
+    assert_eq!(crate::nal_units(&au).len(), 4);
+    assert_eq!(crate::h264_info(&au), (true, Some("avc1.42c01f".into())));
+    assert_eq!(crate::h264_info(&[0, 0, 1, 0x41, 0x9a]), (false, None));
 }

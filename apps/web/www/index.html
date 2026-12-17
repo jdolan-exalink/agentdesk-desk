@@ -60,6 +60,15 @@
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></symbol>
     <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14m7-7-7 7-7-7"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M5 13 7.5 4h9l2.5 9M6 17h.01M10 17h.01"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6m0-6 6 6"/></symbol>
+    <symbol id="i-highlighter" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></symbol>
+    <symbol id="i-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-wand" viewBox="0 0 24 24"><path d="m21.6 2.4-1.2-1.2a1.2 1.2 0 0 0-1.7 0L1.2 18.7a1.2 1.2 0 0 0 0 1.7l1.2 1.2a1.2 1.2 0 0 0 1.7 0L21.6 4.1a1.2 1.2 0 0 0 0-1.7zM14 7l3 3M5 6v4m14 4v4M10 2v2M7 8H3m18 8h-4M11 3H9"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/></symbol>
@@ -215,6 +224,7 @@
 <section id="viewer" hidden>
   <div id="stage">
     <canvas id="screen"></canvas>
+    <canvas id="board"></canvas>
     <textarea id="ime" aria-label="Teclado del equipo remoto" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
     <div id="wait" class="faint">Esperando imagen del equipo…</div>
   </div>
@@ -229,11 +239,50 @@
         <option value="baja">Enlace lento</option>
       </select>
     </label>
+    <button id="btn-audio" class="icon" title="Sonido del equipo"><svg><use href="#i-volume"/></svg></button>
+    <button id="btn-chat" class="icon badge-host" title="Chat con el equipo"><svg><use href="#i-message"/></svg><span id="chat-badge" class="badge" hidden></span></button>
+    <button id="btn-board" class="icon" title="Pizarra: dibujar sobre la pantalla del equipo"><svg><use href="#i-pencil"/></svg></button>
+    <button id="btn-files" class="icon" title="Archivos del equipo"><svg><use href="#i-folder"/></svg></button>
     <button id="btn-type" class="icon" title="Escribir el portapapeles en el remoto"><svg><use href="#i-clip"/></svg></button>
     <button id="btn-cad" class="icon" title="Ctrl+Alt+Supr"><svg><use href="#i-keys"/></svg></button>
+    <button id="btn-more" class="icon" title="Acciones del equipo"><svg><use href="#i-more"/></svg></button>
     <button id="btn-full" class="icon" title="Pantalla completa"><svg><use href="#i-full"/></svg></button>
     <button id="btn-close" class="icon danger" title="Desconectar"><svg><use href="#i-x"/></svg></button>
   </nav>
+  <div id="board-palette" class="board-palette" hidden></div>
+  <div id="drop-hint" hidden><svg><use href="#i-clip"/></svg><span>Soltá para copiar al portapapeles del equipo</span></div>
+  <aside id="chat" class="files chat" hidden>
+    <header class="fs-head"><svg><use href="#i-message"/></svg><strong>Chat</strong><span class="grow"></span>
+      <button id="chat-close" class="icon" title="Cerrar"><svg><use href="#i-x"/></svg></button></header>
+    <div id="chat-log" class="chat-log"></div>
+    <form id="chat-form" class="chat-form"><input id="chat-input" autocomplete="off" placeholder="Escribí un mensaje…" maxlength="4000">
+      <button class="icon" title="Enviar"><svg><use href="#i-arrow"/></svg></button></form>
+  </aside>
+  <aside id="files" class="files" hidden>
+    <header class="fs-head"><svg><use href="#i-folder"/></svg><strong>Archivos del equipo</strong><span class="grow"></span>
+      <button id="fs-close" class="icon" title="Cerrar"><svg><use href="#i-x"/></svg></button></header>
+    <div class="fs-path">
+      <button id="fs-home" class="icon" title="Unidades y lugares"><svg><use href="#i-disk"/></svg></button>
+      <button id="fs-up" class="icon" title="Carpeta de arriba"><svg><use href="#i-up"/></svg></button>
+      <input id="fs-path" spellcheck="false" autocomplete="off" aria-label="Carpeta">
+      <button id="fs-refresh" class="icon" title="Actualizar"><svg><use href="#i-refresh"/></svg></button>
+    </div>
+    <div class="fs-tools">
+      <button id="fs-upload" class="chip" type="button" title="Subir archivos del PC a esta carpeta"><svg><use href="#i-upload"/></svg><span>Subir</span></button>
+      <button id="fs-download" class="chip" type="button" title="Bajar al PC"><svg><use href="#i-download"/></svg><span>Bajar</span></button>
+      <button id="fs-mkdir" class="icon" type="button" title="Nueva carpeta"><svg><use href="#i-folder-plus"/></svg></button>
+      <button id="fs-rename" class="icon" type="button" title="Renombrar (F2)"><svg><use href="#i-pencil"/></svg></button>
+      <button id="fs-delete" class="icon danger" type="button" title="Borrar (Supr)"><svg><use href="#i-trash"/></svg></button>
+      <input id="fs-pick" type="file" multiple hidden>
+    </div>
+    <div id="fs-list" class="fs-list" tabindex="0"></div>
+    <p class="fs-hint faint">Arrastrá archivos o carpetas acá para subirlos.</p>
+    <div id="fs-job" class="fs-job" hidden>
+      <div class="fs-job-text"><span id="fs-job-name"></span><span id="fs-job-pct" class="faint"></span></div>
+      <progress id="fs-job-bar" max="1" value="0"></progress>
+      <button id="fs-job-cancel" class="icon" title="Cancelar la copia"><svg><use href="#i-x"/></svg></button>
+    </div>
+  </aside>
 </section>
 
 <!-- Contraseña del equipo cuando la cuenta no la tiene guardada -->
@@ -298,6 +347,15 @@
   </form>
 </dialog>
 <dialog id="connect-dialog"></dialog>
+<dialog id="info-dialog" class="wide">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-info"/></svg><span>Información del equipo</span></h2>
+    <div id="info-body"></div>
+    <div class="row end"><span id="info-state" class="faint grow"></span>
+      <button id="info-refresh" type="button" class="btn"><svg><use href="#i-refresh"/></svg>Actualizar</button>
+      <button value="cancel" class="btn primary">Cerrar</button></div>
+  </form>
+</dialog>
 <dialog id="share-dialog" class="wide">
   <form method="dialog" class="card">
     <h2><svg><use href="#i-users"/></svg><span id="share-title">Compartir grupo</span><span class="grow"></span><button value="close" class="icon" title="Cerrar" formnovalidate><svg><use href="#i-x"/></svg></button></h2>

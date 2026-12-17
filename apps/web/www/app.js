@@ -11,6 +11,11 @@ import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
 import { Devices, rememberRecent, isAdminRole } from './devices.js';
 import { openSsh } from './ssh.js';
+import { Files, dropped } from './files.js';
+import { Extras } from './extras.js';
+import { RemoteAudio, opusSupported } from './audio.js';
+import { Board } from './board.js';
+import { H264, h264Supported } from './h264.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -25,6 +30,9 @@ const WINDOW_SSH = params.get('ssh') === '1';
 let session = null;
 let me = null;
 let coreReady = null;
+// H.264 por WebCodecs si el navegador lo decodifica (se puede apagar con agentdesk.h264=off).
+let h264ok = false;
+if (localStorage.getItem('agentdesk.h264') !== 'off') h264Supported().then((v) => { h264ok = v; });
 
 // ---------------------------------------------------------------- utilidades de interfaz
 
@@ -106,7 +114,8 @@ $('connect-form').addEventListener('submit', async (e) => {
       method: 'POST',
       body: {
         connection_id: id, password, caller_name: me ? `${me.display_name || me.email} (web)` : 'AgentDesk Web',
-        allow_control: $('allow-control').checked, allow_clipboard: false, require_consent: ask,
+        allow_control: $('allow-control').checked, allow_clipboard: $('allow-control').checked,
+        allow_files: $('allow-control').checked, require_consent: ask,
       },
     });
     if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
@@ -209,11 +218,11 @@ function openSessionWindow(id, name, { view = false, ask = false, ssh = false } 
 
 // ---------------------------------------------------------------- sesión desde la cuenta
 
-async function managedConnect(deviceId, name, password = null, save = false) {
+async function managedConnect(deviceId, name, password = null, save = false, { quiet = false } = {}) {
   document.title = `${name || 'Equipo'} · AgentDesk`;
-  status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
+  if (!quiet) status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
   try {
-    const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: false, allow_files: false };
+    const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: !WINDOW_VIEW, allow_files: !WINDOW_VIEW };
     if (WINDOW_ASK) body.require_consent = true;
     if (password) body.device_password = password;
     const answer = await api('sessions', { method: 'POST', body });
@@ -230,6 +239,7 @@ async function managedConnect(deviceId, name, password = null, save = false) {
     await coreReady;
     session = new Session(answer, name || 'Equipo remoto', !WINDOW_VIEW);
   } catch (err) {
+    if (quiet) throw err;
     if (err.code === 'device_password_required') {
       const pw = await askPassword(name, Boolean(password));
       if (pw) return managedConnect(deviceId, name, pw.password, pw.save);
@@ -243,6 +253,22 @@ async function managedConnect(deviceId, name, password = null, save = false) {
     }
     status('No se pudo conectar', err.message || String(err), { actions: true });
   }
+}
+
+/** Después de "Reiniciar y volver a conectar": reintenta cada 10 s hasta 5 minutos. */
+function rebootReconnect(deviceId, name) {
+  const until = Date.now() + 5 * 60000;
+  status(`Reiniciando ${name}`, 'La ventana se conecta sola cuando el equipo vuelva.', { busy: true });
+  const tick = async () => {
+    if (session) return;
+    try {
+      await managedConnect(deviceId, name, null, false, { quiet: true });
+    } catch {
+      if (Date.now() < until) setTimeout(tick, 10000);
+      else status(`${name} no volvió`, 'Pasaron 5 minutos y el equipo sigue sin conectarse.', { actions: true });
+    }
+  };
+  setTimeout(tick, 20000);
 }
 
 function askPassword(name, wrong) {
@@ -302,7 +328,18 @@ class Session {
       : 'El equipo no aceptó la conexión. Si es un servidor Linux, se entra por SSH desde la app de escritorio.');
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
+    this.files = new Files(this, { toast });
+    const unlock = () => this.audio && !this.audio.muted && this.audio.unlock();
+    this.on($('viewer'), 'pointerdown', unlock, true);
+    this.on($('viewer'), 'keydown', unlock, true);
+    this.audio = new RemoteAudio();
+    window.agentdeskSession = this; // para las pruebas automáticas
+    this.audioIcon();
+    this.board = new Board(this);
+    this.h264 = new H264(this);
+    this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     this.bindInput();
+    this.bindClipboard();
     this.bindDock();
     this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe($('stage'));
@@ -323,16 +360,29 @@ class Session {
       if (!this.core.ready) {
         this.send(this.core.accept(data));
         const [w, q, fps] = QUALITY[$('quality').value] || QUALITY.auto;
-        for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps)) this.send(m);
+        for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps, h264ok)) this.send(m);
+        // Audio: Opus si el navegador lo decodifica (si no, el equipo sigue en IMA-ADPCM).
+        opusSupported().then((ok) => {
+          if (ok) this.send(this.core.control(JSON.stringify({ SessionAction: { action: 'audio-opus', target_user: null, delay_secs: null } })));
+          if (this.audio.muted) this.send(this.core.control(JSON.stringify({ AudioControl: { enabled: false } })));
+        });
+        // Explorador de archivos: el equipo contesta solo si la sesión tiene control.
+        if (this.control) this.send(this.core.fs_hello());
         return;
       }
       const ev = this.core.open(data);
       switch (ev.type) {
         case 'frame': this.queue = this.queue.then(() => this.draw(ev)).catch((e) => this.finish('No se pudo dibujar la pantalla: ' + e.message)); break;
+        case 'h264': this.h264.push(ev); break;
         case 'skipped': this.send(this.core.frame_ack(BigInt(ev.seq), 0)); break;
         case 'ping': this.send(this.core.pong(BigInt(ev.ts))); break;
         case 'end': this.finish(ev.reason || 'El equipo finalizó la conexión.'); break;
         case 'monitors': this.monitors(ev.names, ev.active); break;
+        case 'fs': this.files.onMessage(ev.msg); break;
+        case 'ctrl': if (ev.msg === 'WhiteboardClear') this.board.clear(false); else this.extras.onMessage(ev.msg); break;
+        case 'audio': this.audio.push(ev); break;
+        case 'fsdata': this.files.onData(ev.job, ev.data); break;
+        case 'clipboard': this.remoteClipboard(ev.text); break;
         case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
       }
     } catch (e) {
@@ -354,8 +404,12 @@ class Session {
       if (images[i]) { this.ctx.drawImage(images[i], t.x, t.y, t.w, t.h); images[i].close(); }
       else this.ctx.putImageData(new ImageData(new Uint8ClampedArray(t.data.buffer, t.data.byteOffset, t.w * t.h * 4), t.w, t.h), t.x, t.y);
     });
-    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
+    this.firstImage();
     this.send(this.core.frame_ack(BigInt(ev.seq), Math.min(65535, Math.round(performance.now() - start))));
+  }
+
+  firstImage() {
+    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
   }
 
   fit() {
@@ -364,6 +418,7 @@ class Session {
     const s = Math.min(stage.width / w, stage.height / h);
     this.canvas.style.width = Math.floor(w * s) + 'px';
     this.canvas.style.height = Math.floor(h * s) + 'px';
+    if (this.board) this.board.fit();
   }
 
   monitors(names, active) {
@@ -437,9 +492,56 @@ class Session {
     ime.focus();
   }
 
+  audioIcon() {
+    const b = $('btn-audio');
+    b.querySelector('use').setAttribute('href', this.audio.muted ? '#i-volume-x' : '#i-volume');
+    b.title = this.audio.muted ? 'Activar el sonido del equipo' : 'Silenciar el sonido del equipo';
+  }
+
+  toggleAudio() {
+    this.audio.setMuted(!this.audio.muted);
+    this.audioIcon();
+    if (this.core.ready) this.send(this.core.control(JSON.stringify({ AudioControl: { enabled: !this.audio.muted } })));
+  }
+
+  /** Portapapeles de texto en los dos sentidos, como el escritorio (si el navegador lo permite). */
+  bindClipboard() {
+    if (!this.control) return;
+    this.clip = '';
+    const push = async () => {
+      if (!this.core.ready || !navigator.clipboard || !navigator.clipboard.readText) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text !== this.clip && text.length <= 1 << 20) { this.clip = text; this.send(this.core.clipboard(text)); }
+      } catch { /* sin permiso o sin foco */ }
+    };
+    this.on(window, 'focus', push);
+    this.on(this.ime, 'focus', push);
+    // Archivos del PC soltados sobre la pantalla: al portapapeles del equipo (Ctrl+V allá).
+    const stage = $('stage'), hint = $('drop-hint');
+    this.on(stage, 'dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); hint.hidden = false; } });
+    this.on(stage, 'dragleave', (e) => { if (!stage.contains(e.relatedTarget)) hint.hidden = true; });
+    this.on(stage, 'drop', async (e) => {
+      e.preventDefault();
+      hint.hidden = true;
+      const items = await dropped(e.dataTransfer);
+      if (items.length) this.files.upload(items, null);
+    });
+  }
+
+  remoteClipboard(text) {
+    this.clip = text;
+    if (navigator.clipboard && navigator.clipboard.writeText && document.hasFocus()) navigator.clipboard.writeText(text).catch(() => {});
+  }
+
   finish(reason) {
     if (this.closed) return;
     this.closed = true;
+    this.files.close();
+    this.extras.close();
+    this.audio.close();
+    this.board.close();
+    this.h264.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }
@@ -448,7 +550,9 @@ class Session {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     try { this.core.free(); } catch { /* ya liberado */ }
     if (session === this) session = null;
-    if (WINDOW_DEVICE) {
+    if (this.rebooting && WINDOW_DEVICE) {
+      rebootReconnect(WINDOW_DEVICE, this.name);
+    } else if (WINDOW_DEVICE) {
       status(`Sesión con ${this.name} terminada`, reason, { actions: true });
     } else {
       show('home');
@@ -464,6 +568,7 @@ class Session {
 }
 
 $('btn-close').onclick = () => session && session.close();
+$('btn-audio').onclick = () => session && session.toggleAudio();
 $('btn-cad').onclick = () => session && session.core.ready && session.send(session.core.special_key('Ctrl+Alt+Del'));
 $('btn-full').onclick = async () => {
   if (document.fullscreenElement) return document.exitFullscreen();

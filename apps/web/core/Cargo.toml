@@ -22,6 +22,8 @@ js-sys = "0.3"
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 tokio = { version = "1", default-features = false, features = ["io-util", "sync", "macros"] }
 wasm-bindgen-futures = "0.4"
+# Archivos: los mensajes del explorador pasan a JS como JSON (salvo los bloques de datos).
+serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Aleatoriedad del navegador (crypto.getRandomValues) para Noise y uuid.
@@ -33,6 +35,11 @@ getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 # Solo para examples/fake_host.rs (equipo + relay de prueba para la PWA).
 tungstenite = "0.24"
 serde_json = "1"
+# El fake_host usa el motor de archivos real de los hosts (el mismo que agent-host/escritorio).
+agentdesk-transport = { path = "../../../crates/transport" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+# Audio de prueba en Opus (el mismo codificador de los hosts).
+agentdesk-opus = { path = "../../../crates/opus" }
 
 [profile.release]
 opt-level = "s"

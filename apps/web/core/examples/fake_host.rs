@@ -6,6 +6,7 @@
 //! una línea por cada entrada que recibe (`INPUT ...`), para las pruebas automáticas.
 
 use agentdesk_identity::{DeviceIdentity, NoiseHandshake};
+use agentdesk_transport::fs::{FsEngine, FsRole};
 use agentdesk_protocol::{ControlMessage, DataPacket, FrameEncoding, MonitorInfo, VideoFrame};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -356,12 +357,31 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
         }),
     );
     ws.get_mut().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    // Explorador de archivos con el motor real de los hosts (con control: atiende todo).
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _rt = rt.enter();
+    let (mut fs, mut fs_out, _fs_ev) = FsEngine::new(FsRole::Host { allow: true });
     let mut seq = 0u64;
     let mut acked = 0u64;
+    // Audio: un La (440 Hz) en IMA-ADPCM, o en Opus si el visor lo anuncia.
+    let mut opus: Option<agentdesk_opus::Encoder> = None;
+    // H.264 de prueba (FAKE_H264 = archivo Annex B con AUD): se usa si el visor pide Auto.
+    let h264_aus = std::env::var("FAKE_H264").ok().and_then(|p| std::fs::read(p).ok()).map(split_aus).unwrap_or_default();
+    let mut h264 = false;
+    let mut h264_at = 0usize;
+    let mut audio_on = true;
+    let (mut audio_seq, mut audio_n, mut audio_last) = (0u64, 0u64, std::time::Instant::now());
     loop {
         if seq < 3 || acked + 2 > seq {
             seq += 1;
-            send(&mut ws, &mut ch, DataPacket::VideoFrame(frame(seq)));
+            if h264 && !h264_aus.is_empty() {
+                let payload = h264_aus[h264_at % h264_aus.len()].clone();
+                h264_at += 1;
+                let f = VideoFrame { seq, timestamp_ms: 0, width: 320, height: 200, encoding: FrameEncoding::H264AnnexB, payload };
+                send(&mut ws, &mut ch, DataPacket::VideoFrame(f));
+            } else {
+                send(&mut ws, &mut ch, DataPacket::VideoFrame(frame(seq)));
+            }
         }
         match ws.read() {
             Ok(Message::Binary(data)) => match DataPacket::decode(&ch.decrypt(&data).unwrap()).unwrap() {
@@ -370,6 +390,51 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 DataPacket::Control(ControlMessage::Terminate { reason }) => {
                     println!("TERMINATE {reason}");
                     return;
+                }
+                DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == "fs2" => {
+                    println!("FS hello");
+                    fs.accept_hello();
+                }
+                DataPacket::Control(c) if FsEngine::is_fs_message(&c) => {
+                    if !matches!(c, ControlMessage::FsData { .. }) {
+                        println!("FS {c:?}");
+                    }
+                    fs.handle(c);
+                }
+                DataPacket::Control(ControlMessage::VideoCodecPolicy { preference }) => {
+                    h264 = preference != agentdesk_protocol::VideoCodecPreference::HybridTiles && !h264_aus.is_empty();
+                    h264_at = 0;
+                    println!("VIDEO {preference:?} h264={h264}");
+                }
+                DataPacket::Control(ControlMessage::RequestKeyframe) => {
+                    h264_at = 0;
+                    println!("CONTROL RequestKeyframe");
+                }
+                DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == "audio-opus" => {
+                    println!("AUDIO opus");
+                    opus = agentdesk_opus::Encoder::new(48000, 2, agentdesk_opus::Profile::System).ok();
+                }
+                DataPacket::Control(ControlMessage::AudioControl { enabled }) => {
+                    println!("AUDIO enabled={enabled}");
+                    audio_on = enabled;
+                }
+                DataPacket::Control(ControlMessage::Chat { sender, text }) => {
+                    println!("CHAT {sender}: {text}");
+                    send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::Chat { sender: "Vero".into(), text: format!("recibido: {text}") }));
+                }
+                DataPacket::Control(ControlMessage::RequestHardwareResources) => {
+                    println!("CONTROL RequestHardwareResources");
+                    let hw = json!({
+                        "hostname": "PC-PRUEBA", "os_caption": "Microsoft Windows 11 Pro", "uptime_hours": 50.5,
+                        "collected_at": "2026-12-17T21:00:00Z",
+                        "cpu": {"name": "Intel Core i5", "cores": 6, "load_pct": 23.0},
+                        "ram": {"total_gb": 16.0, "used_gb": 13.5, "free_gb": 2.5, "load_pct": 84.4},
+                        "disks": [{"drive": "C:", "label": "Sistema", "total_gb": 476.0, "free_gb": 20.0, "used_pct": 95.8, "status": "critical"}],
+                        "gpus": [{"name": "Intel UHD 630", "vram_gb": 1.0}],
+                        "windows_sessions": [{"username": "vero", "session_name": "console", "id": "1", "state": "Active"}],
+                        "rdp_disconnect_limit_min": null
+                    });
+                    send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json: hw.to_string() }));
                 }
                 DataPacket::Control(c) => println!("CONTROL {c:?}"),
                 _ => {}
@@ -384,6 +449,31 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 println!("ERROR {e}");
                 return;
             }
+        }
+        let frames = (audio_last.elapsed().as_micros() * 48 / 1000) as usize;
+        if frames >= 960 {
+            audio_last = std::time::Instant::now();
+            let pcm: Vec<i16> = (0..frames)
+                .flat_map(|i| {
+                    let v = (((audio_n + i as u64) as f32 / 48000.0 * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16;
+                    [v, v]
+                })
+                .collect();
+            audio_n += frames as u64;
+            if audio_on {
+                let (codec, payload) = match opus.as_mut() {
+                    Some(enc) => (agentdesk_protocol::AudioCodec::Opus, enc.push(&pcm)),
+                    None => (agentdesk_protocol::AudioCodec::ImaAdpcm, ima_adpcm(&pcm)),
+                };
+                if !payload.is_empty() {
+                    audio_seq += 1;
+                    let pkt = agentdesk_protocol::AudioPacket { seq: audio_seq, sample_rate: 48000, channels: 2, codec, payload };
+                    send(&mut ws, &mut ch, DataPacket::Audio(pkt));
+                }
+            }
+        }
+        while let Ok(Some(p)) = rt.block_on(async { tokio::time::timeout(Duration::from_millis(2), fs_out.recv()).await }) {
+            send(&mut ws, &mut ch, p);
         }
         if seq > 200 {
             std::thread::sleep(Duration::from_millis(30));
@@ -407,4 +497,68 @@ fn frame(seq: u64) -> VideoFrame {
     let x = (seq * 4 % (W as u64 - 64)) as u16;
     push(0, x, 68, 64, 64, include_bytes!("tile.jpg"));
     VideoFrame { seq, timestamp_ms: 0, width: W as u32, height: H as u32, encoding: FrameEncoding::HybridTiles, payload }
+}
+
+/// IMA-ADPCM estéreo como `agentdesk-capture` (cabecera de 8 bytes + un byte por muestra).
+fn ima_adpcm(pcm: &[i16]) -> Vec<u8> {
+    const IDX: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    const STEP: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+        118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+        1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+        6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+        32767,
+    ];
+    let step = |i: usize| STEP[i];
+    let enc = |s: i16, p: &mut i32, i: &mut usize| -> u8 {
+        let st = step(*i);
+        let mut diff = s as i32 - *p;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = st >> 3;
+        if diff >= st {
+            code |= 4;
+            diff -= st;
+            delta += st;
+        }
+        if diff >= st >> 1 {
+            code |= 2;
+            diff -= st >> 1;
+            delta += st >> 1;
+        }
+        if diff >= st >> 2 {
+            code |= 1;
+            delta += st >> 2;
+        }
+        *p = if code & 8 != 0 { *p - delta } else { *p + delta }.clamp(-32768, 32767);
+        *i = (*i as i32 + IDX[code as usize] as i32).clamp(0, 88) as usize;
+        code
+    };
+    let (mut pl, mut pr, mut il, mut ir) = (pcm[0] as i32, pcm[1] as i32, 0usize, 0usize);
+    let mut out = Vec::with_capacity(8 + pcm.len() / 2);
+    out.extend_from_slice(&(pl as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&(pr as i16).to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    for p in pcm[2..].chunks_exact(2) {
+        let a = enc(p[0], &mut pl, &mut il);
+        let b = enc(p[1], &mut pr, &mut ir);
+        out.push(a | (b << 4));
+    }
+    out
+}
+
+/// Corta un flujo Annex B en unidades de acceso (cada una empieza con un AUD, NAL 9).
+fn split_aus(data: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut cuts = vec![];
+    for i in 0..data.len().saturating_sub(4) {
+        if data[i..i + 4] == [0, 0, 0, 1] && data[i + 4] & 0x1f == 9 {
+            cuts.push(i);
+        }
+    }
+    cuts.push(data.len());
+    cuts.windows(2).map(|w| data[w[0]..w[1]].to_vec()).collect()
 }
