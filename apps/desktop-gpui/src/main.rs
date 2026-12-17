@@ -2733,6 +2733,11 @@ impl Client {
                 .map(|d| d.id),
             None => None,
         };
+        // La pestaña lleva el nombre de la agenda (como la lista de Dispositivos), no el
+        // hostname que reporta el equipo.
+        let label = resolved_device_id
+            .and_then(|id| self.agenda_alias(id))
+            .unwrap_or(label);
         let launch = ViewerLaunch {
             session_id,
             ws_url,

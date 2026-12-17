@@ -419,6 +419,15 @@ impl Client {
             .unwrap_or_else(|| hostname.to_string())
     }
 
+    /// Alias de la agenda del usuario para este equipo, si lo agendó.
+    pub(crate) fn agenda_alias(&self, did: Uuid) -> Option<String> {
+        self.agenda
+            .iter()
+            .find(|a| a.device_id == Some(did))
+            .map(|a| a.alias.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     /// ID del equipo agrupado («322 263 248»), o vacío si no se conoce.
     pub(crate) fn device_code(&self, did: Uuid, fallback: &str) -> String {
         let raw = self
