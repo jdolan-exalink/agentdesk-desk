@@ -269,5 +269,8 @@ pub fn mouse_button(code: u8) -> MouseBtn {
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+#[cfg(target_arch = "wasm32")]
+mod ssh;
+
 #[cfg(test)]
 mod tests;

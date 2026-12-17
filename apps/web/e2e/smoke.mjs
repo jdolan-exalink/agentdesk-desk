@@ -212,11 +212,13 @@ try {
   check(await page.isVisible('#connect-dialog[open] #device-id'), 'Conectar por ID se abre en un diálogo');
   await page.click('#connect-dialog [data-close]');
 
-  await row('nas').click({ button: 'right' });
-  await menuItem('Conectar').hover();
-  await menuItem('Solo ver').click();
-  await page.waitForSelector('#toast >> text=servidor Linux sin escritorio');
-  check(page.context().pages().length === 1, 'un servidor Linux no abre una ventana de pantalla: avisa que se entra por SSH');
+  const [sshWin] = await Promise.all([page.waitForEvent('popup'), (async () => {
+    await row('nas').click({ button: 'right' });
+    await menuItem('Terminal SSH').click();
+  })()]);
+  check(new URL(sshWin.url()).searchParams.get('ssh') === '1', 'un servidor Linux abre la terminal SSH, no la pantalla');
+  await sshWin.waitForSelector('#ssh-dialog[open]');
+  await sshWin.close();
 
   const [viewOnly] = await Promise.all([page.waitForEvent('popup'), (async () => {
     await row('Servidor de prueba').click({ button: 'right' });

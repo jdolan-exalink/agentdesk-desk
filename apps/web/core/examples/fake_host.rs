@@ -16,6 +16,8 @@ use std::time::Duration;
 use tungstenite::Message;
 
 const SESSION: &str = "/ws/relay/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a11";
+/// Túnel SSH de prueba: el relay copia bytes al sshd de FAKE_SSH_ADDR (como el agente Linux).
+const SSH_TUNNEL: &str = "/ws/relay/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a55";
 const W: u16 = 320;
 const H: u16 = 200;
 
@@ -34,6 +36,8 @@ fn main() {
             let line = String::from_utf8_lossy(&head[..n]).lines().next().unwrap_or("").to_string();
             if line.starts_with(&format!("GET {SESSION}")) {
                 host(stream, &id);
+            } else if line.starts_with(&format!("GET {SSH_TUNNEL}")) {
+                ssh_tunnel(stream);
             } else {
                 http(stream, &root, &id);
             }
@@ -151,6 +155,7 @@ fn state() -> &'static Mutex<Value> {
                 dev(15, "contable", "444 333 222", "Windows 10", "desktop", "agentdesk", "online", 0, Value::Null, "0.4.4"),
                 dev(16, "nas", "777 888 999", "Debian 12", "server", "agentdesk", "online", 0, json!("g3"), "0.4.5")
             ],
+            "ssh": {},
             "book": [
                 {"id": "1", "device_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12", "alias": "Servidor de prueba", "client_company": "Cliente SA", "group_name": "General", "is_favorite": true, "device_status": "online", "device_public_code": "123 456 789", "device_hostname": "srv"},
                 {"id": "2", "device_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a13", "alias": "Apagado", "client_company": "", "group_name": "General", "is_favorite": false, "device_status": "offline", "device_public_code": "987 654 321", "device_hostname": "off"}
@@ -249,8 +254,68 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
             st["book"].as_array_mut().unwrap().remove(i);
             ok
         }
+        ("POST", ["devices", _, "ssh"]) => (
+            "200 OK",
+            json!({"session_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a55", "relay_path": SSH_TUNNEL, "viewer_relay_token": "tok", "public_code": "777 888 999"}).to_string(),
+        ),
+        ("POST", ["sessions", _, "terminate"]) => ok,
+        ("GET", ["devices", _, "ssh-credentials"]) => {
+            let list: Vec<Value> = st["ssh"].as_object().map(|m| m.iter().map(|(u, p)| json!({"username": u, "has_password": !p.is_null(), "last_used_at": null})).collect()).unwrap_or_default();
+            ("200 OK", json!(list).to_string())
+        }
+        ("PUT", ["devices", _, "ssh-credentials"]) => {
+            let u = req["username"].as_str().unwrap_or("").to_string();
+            st["ssh"][u] = req["password"].clone();
+            ok
+        }
+        ("POST", ["devices", _, "ssh-credentials", "reveal"]) => {
+            let u = req["username"].as_str().unwrap_or("").to_string();
+            match st["ssh"].get(&u).and_then(|p| p.as_str()) {
+                Some(p) => ("200 OK", json!({"username": u, "password": p}).to_string()),
+                None => ("404 Not Found", "{\"error\":\"sin contraseña guardada\"}".to_string()),
+            }
+        }
         _ => ("404 Not Found", "{\"error\":\"not_found\"}".to_string()),
     }
+}
+
+/// Relay del túnel SSH: WebSocket (bytes binarios) <-> TCP al sshd de prueba.
+fn ssh_tunnel(stream: TcpStream) {
+    let mut ws = tungstenite::accept(stream).unwrap();
+    let addr = std::env::var("FAKE_SSH_ADDR").unwrap_or_else(|_| "127.0.0.1:2222".into());
+    let Ok(mut tcp) = TcpStream::connect(&addr) else {
+        println!("SSH sin sshd en {addr}");
+        return;
+    };
+    println!("SSH TUNEL abierto");
+    tcp.set_read_timeout(Some(Duration::from_millis(15))).unwrap();
+    ws.get_mut().set_read_timeout(Some(Duration::from_millis(15))).unwrap();
+    let mut buf = vec![0u8; 32 * 1024];
+    loop {
+        match ws.read() {
+            Ok(Message::Binary(b)) => {
+                if tcp.write_all(&b).is_err() {
+                    break;
+                }
+            }
+            Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => break,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => break,
+        }
+        match tcp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if ws.send(Message::binary(buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => break,
+        }
+    }
+    println!("SSH TUNEL cerrado");
+    let _ = ws.close(None);
 }
 
 fn mime(p: &str) -> &'static str {
