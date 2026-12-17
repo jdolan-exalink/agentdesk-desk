@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1729">
+<title>AgentDesk Web</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="connect">
+  <header class="brand">
+    <img src="icons/icon.svg" alt="" width="40" height="40">
+    <div><h1>AgentDesk</h1><span class="muted">Cliente web</span></div>
+    <button id="btn-install" class="ghost" hidden title="Instalar como app">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>
+    </button>
+    <a class="ghost" href="/app" title="Panel">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+    </a>
+  </header>
+  <form id="connect-form" class="card" autocomplete="off">
+    <h2>
+      <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+      Conectar a un equipo
+    </h2>
+    <label>ID del equipo<input id="device-id" inputmode="numeric" placeholder="123 456 789" required autofocus></label>
+    <label>Contraseña<input id="device-pw" type="password" autocomplete="off" required></label>
+    <label class="check"><input id="allow-control" type="checkbox" checked> Controlar mouse y teclado</label>
+    <label class="check"><input id="ask-consent" type="checkbox"> Pedir aceptación en el equipo</label>
+    <button id="connect-btn" class="primary" disabled>
+      <svg viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg> Conectar
+    </button>
+    <p id="connect-status" class="muted"></p>
+  </form>
+  <footer class="muted">Cifrado de punta a punta con el equipo · <span id="version"></span></footer>
+</main>
+
+<section id="viewer" hidden>
+  <nav class="bar">
+    <span id="session-name" class="name"></span>
+    <select id="monitor" hidden title="Monitor"></select>
+    <select id="quality" title="Calidad">
+      <option value="auto">Calidad: auto</option>
+      <option value="alta">Calidad: alta</option>
+      <option value="baja">Calidad: baja (enlace lento)</option>
+    </select>
+    <button id="btn-type" title="Escribir el texto del portapapeles en el remoto">
+      <svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+    </button>
+    <button id="btn-cad" title="Ctrl+Alt+Supr">
+      <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+    </button>
+    <button id="btn-full" title="Pantalla completa">
+      <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+    </button>
+    <button id="btn-close" class="danger" title="Desconectar">
+      <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </nav>
+  <div id="stage">
+    <canvas id="screen"></canvas>
+    <textarea id="ime" aria-label="Teclado del equipo remoto" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+    <div id="wait" class="muted">Esperando imagen del equipo…</div>
+  </div>
+</section>
+<div id="toast" class="toast" role="status"></div>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "AgentDesk Web",
+  "short_name": "AgentDesk",
+  "description": "Control remoto de AgentDesk desde el navegador",
+  "id": "/app/cliente/",
+  "start_url": "/app/cliente/",
+  "scope": "/app/cliente/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#0e1729",
+  "theme_color": "#0e1729",
+  "lang": "es",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

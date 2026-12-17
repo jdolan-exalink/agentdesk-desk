@@ -1,0 +1,35 @@
+[package]
+name = "agentdesk-web-core"
+version = "0.4.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Núcleo del cliente web de AgentDesk (WASM): Noise XX + identidad Ed25519 + protocolo"
+publish = false
+
+# Fuera del workspace principal: se compila para wasm32-unknown-unknown con wasm-bindgen.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+agentdesk-identity = { path = "../../../crates/identity" }
+agentdesk-protocol = { path = "../../../crates/protocol" }
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-decode", "safe-encode"] }
+wasm-bindgen = "=0.2.100"
+js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Aleatoriedad del navegador (crypto.getRandomValues) para Noise y uuid.
+getrandom = { version = "0.2", features = ["js"] }
+uuid = { version = "1", features = ["js"] }
+
+[dev-dependencies]
+# Solo para examples/fake_host.rs (equipo + relay de prueba para la PWA).
+tungstenite = "0.24"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
