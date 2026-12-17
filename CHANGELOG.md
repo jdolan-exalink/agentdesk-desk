@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.8 — 2026-12-17
+
+- Cada usuario ve solo sus equipos y sus conexiones, como en TeamViewer (también los administradores). Los equipos de otros técnicos ya no aparecen en tu lista.
+- Para conectarte a un equipo (por ID, SSH directo o RDP directo) tenés que iniciar sesión con tu cuenta. Si no la iniciaste, la app te la pide.
+- Al iniciar sesión en una PC, ese equipo queda a nombre de tu cuenta.
+- Cliente web: la ventana Compartir es igual a la del escritorio y hay un botón Sitio web.
+
 ## 0.4.7 — 2026-12-17
 
 - Cliente web: en Dispositivos, el menú de una carpeta tiene «Compartir grupo» con permiso de solo lectura, lectura y escritura o control total, y se puede cambiar o quitar.
