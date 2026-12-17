@@ -132,3 +132,29 @@ fn control_messages_map_to_events() {
     let big = host.send(&DataPacket::Control(ControlMessage::ClipboardText { text: "x".repeat(150_000) }));
     assert!(matches!(viewer.open(&big).unwrap(), Event::Clipboard { text } if text.len() == 150_000));
 }
+
+#[test]
+fn archivos_en_json_ida_y_vuelta() {
+    use agentdesk_protocol::{DataPacket, FsConflict, FsDest};
+    let p = crate::fs_packet(r#"{"FsRequest":{"req_id":3,"op":{"List":{"path":"C:\\Users"}}}}"#).unwrap();
+    assert!(matches!(p, DataPacket::Control(ControlMessage::FsRequest { req_id: 3, .. })));
+    let job = "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a16";
+    let start = format!(
+        r#"{{"FsJobStart":{{"job":"{job}","dest":{{"Dir":"/tmp"}},"conflict":"KeepBoth","total_bytes":5,"total_files":1}}}}"#
+    );
+    match crate::fs_packet(&start).unwrap() {
+        DataPacket::Control(ControlMessage::FsJobStart { job: j, dest, conflict, .. }) => {
+            assert_eq!(j.to_string(), job);
+            assert_eq!(dest, FsDest::Dir("/tmp".into()));
+            assert_eq!(conflict, FsConflict::KeepBoth);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Un visor no puede mandar otros controles por esta vía.
+    assert!(crate::fs_packet(r#"{"SpecialKey":{"combo":"x"}}"#).is_err());
+    assert!(crate::fs_packet(r#"{"FsHello":{"version":2}}"#).is_err());
+    // Lo que llega del equipo sale como JSON que la PWA entiende.
+    let reply = ControlMessage::FsResponse { req_id: 1, result: Err("sin permiso".into()) };
+    assert!(crate::is_fs(&reply));
+    assert_eq!(serde_json::to_string(&reply).unwrap(), r#"{"FsResponse":{"req_id":1,"result":{"Err":"sin permiso"}}}"#);
+}

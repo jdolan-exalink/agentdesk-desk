@@ -62,6 +62,10 @@ pub enum Event {
     Clipboard { text: String },
     Cursor { x: f32, y: f32, visible: bool, shape: &'static str },
     Codec { name: String, hardware: bool },
+    /// Mensaje del explorador de archivos (todo salvo los datos), en JSON de serde.
+    Fs { json: String },
+    /// Bloque de datos de una copia que manda el equipo.
+    FsData { job: String, data: Vec<u8> },
     Ignored,
 }
 
@@ -155,10 +159,44 @@ fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
                 shape: cursor_css(shape),
             },
             ControlMessage::VideoCodecActive { codec_name, hardware } => Event::Codec { name: codec_name, hardware },
+            ControlMessage::FsData { job, data } => Event::FsData { job: job.to_string(), data },
+            msg if is_fs(&msg) => Event::Fs { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? },
             _ => Event::Ignored,
         },
         _ => Event::Ignored,
     })
+}
+
+/// Mensajes del explorador de archivos (v1: el visor web no contesta `FsHello`, así el
+/// equipo no le pide acks ni SHA-256 por archivo).
+pub fn is_fs(msg: &ControlMessage) -> bool {
+    matches!(
+        msg,
+        ControlMessage::FsHello { .. }
+            | ControlMessage::FsRequest { .. }
+            | ControlMessage::FsResponse { .. }
+            | ControlMessage::FsJobStart { .. }
+            | ControlMessage::FsJobStartV2 { .. }
+            | ControlMessage::FsItem { .. }
+            | ControlMessage::FsJobEnd { .. }
+            | ControlMessage::FsJobResult { .. }
+            | ControlMessage::FsItemAck { .. }
+            | ControlMessage::FsItemEnd { .. }
+    )
+}
+
+/// Paquete de archivos que arma la PWA en JSON (solo se aceptan mensajes del explorador
+/// que manda un visor, nunca otros controles).
+pub fn fs_packet(json: &str) -> Result<DataPacket, CoreError> {
+    let msg: ControlMessage = serde_json::from_str(json).map_err(|e| bad(&e.to_string()))?;
+    match msg {
+        ControlMessage::FsRequest { .. }
+        | ControlMessage::FsJobStart { .. }
+        | ControlMessage::FsItem { .. }
+        | ControlMessage::FsJobEnd { .. }
+        | ControlMessage::FsJobResult { .. } => Ok(DataPacket::Control(msg)),
+        _ => Err(bad("mensaje de archivos no permitido")),
+    }
 }
 
 fn cursor_css(shape: CursorShape) -> &'static str {

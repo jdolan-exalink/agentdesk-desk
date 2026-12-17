@@ -6,6 +6,7 @@
 //! una línea por cada entrada que recibe (`INPUT ...`), para las pruebas automáticas.
 
 use agentdesk_identity::{DeviceIdentity, NoiseHandshake};
+use agentdesk_transport::fs::{FsEngine, FsRole};
 use agentdesk_protocol::{ControlMessage, DataPacket, FrameEncoding, MonitorInfo, VideoFrame};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -356,6 +357,10 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
         }),
     );
     ws.get_mut().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    // Explorador de archivos con el motor real de los hosts (con control: atiende todo).
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _rt = rt.enter();
+    let (mut fs, mut fs_out, _fs_ev) = FsEngine::new(FsRole::Host { allow: true });
     let mut seq = 0u64;
     let mut acked = 0u64;
     loop {
@@ -371,6 +376,16 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                     println!("TERMINATE {reason}");
                     return;
                 }
+                DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == "fs2" => {
+                    println!("FS hello");
+                    fs.accept_hello();
+                }
+                DataPacket::Control(c) if FsEngine::is_fs_message(&c) => {
+                    if !matches!(c, ControlMessage::FsData { .. }) {
+                        println!("FS {c:?}");
+                    }
+                    fs.handle(c);
+                }
                 DataPacket::Control(c) => println!("CONTROL {c:?}"),
                 _ => {}
             },
@@ -384,6 +399,9 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 println!("ERROR {e}");
                 return;
             }
+        }
+        while let Ok(Some(p)) = rt.block_on(async { tokio::time::timeout(Duration::from_millis(2), fs_out.recv()).await }) {
+            send(&mut ws, &mut ch, p);
         }
         if seq > 200 {
             std::thread::sleep(Duration::from_millis(30));

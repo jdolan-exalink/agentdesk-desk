@@ -11,6 +11,7 @@ import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
 import { Devices, rememberRecent, isAdminRole } from './devices.js';
 import { openSsh } from './ssh.js';
+import { Files, dropped } from './files.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -106,7 +107,8 @@ $('connect-form').addEventListener('submit', async (e) => {
       method: 'POST',
       body: {
         connection_id: id, password, caller_name: me ? `${me.display_name || me.email} (web)` : 'AgentDesk Web',
-        allow_control: $('allow-control').checked, allow_clipboard: false, require_consent: ask,
+        allow_control: $('allow-control').checked, allow_clipboard: $('allow-control').checked,
+        allow_files: $('allow-control').checked, require_consent: ask,
       },
     });
     if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
@@ -213,7 +215,7 @@ async function managedConnect(deviceId, name, password = null, save = false) {
   document.title = `${name || 'Equipo'} · AgentDesk`;
   status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
   try {
-    const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: false, allow_files: false };
+    const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: !WINDOW_VIEW, allow_files: !WINDOW_VIEW };
     if (WINDOW_ASK) body.require_consent = true;
     if (password) body.device_password = password;
     const answer = await api('sessions', { method: 'POST', body });
@@ -302,7 +304,9 @@ class Session {
       : 'El equipo no aceptó la conexión. Si es un servidor Linux, se entra por SSH desde la app de escritorio.');
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
+    this.files = new Files(this, { toast });
     this.bindInput();
+    this.bindClipboard();
     this.bindDock();
     this.resize = new ResizeObserver(() => this.fit());
     this.resize.observe($('stage'));
@@ -324,6 +328,8 @@ class Session {
         this.send(this.core.accept(data));
         const [w, q, fps] = QUALITY[$('quality').value] || QUALITY.auto;
         for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps)) this.send(m);
+        // Explorador de archivos: el equipo contesta solo si la sesión tiene control.
+        if (this.control) this.send(this.core.fs_hello());
         return;
       }
       const ev = this.core.open(data);
@@ -333,6 +339,9 @@ class Session {
         case 'ping': this.send(this.core.pong(BigInt(ev.ts))); break;
         case 'end': this.finish(ev.reason || 'El equipo finalizó la conexión.'); break;
         case 'monitors': this.monitors(ev.names, ev.active); break;
+        case 'fs': this.files.onMessage(ev.msg); break;
+        case 'fsdata': this.files.onData(ev.job, ev.data); break;
+        case 'clipboard': this.remoteClipboard(ev.text); break;
         case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
       }
     } catch (e) {
@@ -437,9 +446,40 @@ class Session {
     ime.focus();
   }
 
+  /** Portapapeles de texto en los dos sentidos, como el escritorio (si el navegador lo permite). */
+  bindClipboard() {
+    if (!this.control) return;
+    this.clip = '';
+    const push = async () => {
+      if (!this.core.ready || !navigator.clipboard || !navigator.clipboard.readText) return;
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text && text !== this.clip && text.length <= 1 << 20) { this.clip = text; this.send(this.core.clipboard(text)); }
+      } catch { /* sin permiso o sin foco */ }
+    };
+    this.on(window, 'focus', push);
+    this.on(this.ime, 'focus', push);
+    // Archivos del PC soltados sobre la pantalla: al portapapeles del equipo (Ctrl+V allá).
+    const stage = $('stage'), hint = $('drop-hint');
+    this.on(stage, 'dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); hint.hidden = false; } });
+    this.on(stage, 'dragleave', (e) => { if (!stage.contains(e.relatedTarget)) hint.hidden = true; });
+    this.on(stage, 'drop', async (e) => {
+      e.preventDefault();
+      hint.hidden = true;
+      const items = await dropped(e.dataTransfer);
+      if (items.length) this.files.upload(items, null);
+    });
+  }
+
+  remoteClipboard(text) {
+    this.clip = text;
+    if (navigator.clipboard && navigator.clipboard.writeText && document.hasFocus()) navigator.clipboard.writeText(text).catch(() => {});
+  }
+
   finish(reason) {
     if (this.closed) return;
     this.closed = true;
+    this.files.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }

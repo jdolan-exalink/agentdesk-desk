@@ -109,6 +109,31 @@ impl WebSession {
         self.seal(DataPacket::Control(ControlMessage::Pong { ts_ms }))
     }
 
+    /// Saludo del explorador de archivos: el equipo contesta `FsHello` si la sesión tiene control.
+    pub fn fs_hello(&mut self) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::SessionAction {
+            action: "fs2".into(),
+            target_user: None,
+            delay_secs: None,
+        }))
+    }
+
+    /// Mensaje del explorador en JSON de serde, p. ej. `{"FsRequest":{"req_id":1,"op":"Drives"}}`.
+    pub fn fs(&mut self, json: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::fs_packet(json)?)
+    }
+
+    /// Bloque de un archivo que se sube (`job` = UUID del trabajo).
+    pub fn fs_data(&mut self, job: &str, data: &[u8]) -> Result<Uint8Array, JsValue> {
+        let job = job.parse().map_err(|_| JsError::new("trabajo inválido"))?;
+        self.seal(DataPacket::Control(ControlMessage::FsData { job, data: data.to_vec() }))
+    }
+
+    /// Texto del portapapeles local para el equipo.
+    pub fn clipboard(&mut self, text: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::ClipboardText { text: text.to_string() }))
+    }
+
     pub fn terminate(&mut self) -> Result<Uint8Array, JsValue> {
         self.seal(DataPacket::Control(ControlMessage::Terminate { reason: "El técnico cerró la sesión web.".into() }))
     }
@@ -172,6 +197,15 @@ impl WebSession {
                 set(&o, "type", "codec");
                 set(&o, "name", name);
                 set(&o, "hardware", hardware);
+            }
+            Event::Fs { json } => {
+                set(&o, "type", "fs");
+                set(&o, "msg", js_sys::JSON::parse(&json)?);
+            }
+            Event::FsData { job, data } => {
+                set(&o, "type", "fsdata");
+                set(&o, "job", job);
+                set(&o, "data", bytes(&data));
             }
             Event::Ignored => set(&o, "type", "ignored"),
         }
