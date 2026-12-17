@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.6 — 2026-12-17
+
+- Cliente web: la sección Dispositivos se ve y se maneja como en la app de escritorio, con el riel lateral de la app.
+- Todas las apps siguen con el mismo número de versión.
+
 ## 0.4.5 — 2026-12-17
 
 - Todas las apps quedan con el mismo número de versión (PC, Mac, Linux, Android y el cliente web).
