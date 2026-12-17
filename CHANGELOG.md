@@ -4,6 +4,14 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.9 — 2026-12-17
+
+- Cliente web: terminal SSH en el navegador para los servidores Linux. En la consola, «Conectar» en un servidor Linux abre directamente la terminal.
+- Cliente web: archivos del equipo (explorar, bajar, subir y bajar carpetas en zip), portapapeles, chat, información del equipo y acciones (bloquear, cerrar sesión, reiniciar).
+- Cliente web: sonido del equipo con botón para silenciar, pizarra sobre la pantalla y video H.264 cuando el navegador lo soporta (si no, vuelve a la imagen de siempre).
+- Cliente web: si el equipo rechaza la conexión ahora lo dice, en vez de mostrar un corte de red.
+- Escritorio: las pestañas de conexión muestran el nombre que le pusiste al equipo en la agenda.
+
 ## 0.4.8 — 2026-12-17
 
 - Cada usuario ve solo sus equipos y sus conexiones, como en TeamViewer (también los administradores). Los equipos de otros técnicos ya no aparecen en tu lista.
