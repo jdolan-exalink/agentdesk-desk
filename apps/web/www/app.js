@@ -15,6 +15,7 @@ import { Files, dropped } from './files.js';
 import { Extras } from './extras.js';
 import { RemoteAudio, opusSupported } from './audio.js';
 import { Board } from './board.js';
+import { H264, h264Supported } from './h264.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -29,6 +30,9 @@ const WINDOW_SSH = params.get('ssh') === '1';
 let session = null;
 let me = null;
 let coreReady = null;
+// H.264 por WebCodecs si el navegador lo decodifica (se puede apagar con agentdesk.h264=off).
+let h264ok = false;
+if (localStorage.getItem('agentdesk.h264') !== 'off') h264Supported().then((v) => { h264ok = v; });
 
 // ---------------------------------------------------------------- utilidades de interfaz
 
@@ -332,6 +336,7 @@ class Session {
     window.agentdeskSession = this; // para las pruebas automáticas
     this.audioIcon();
     this.board = new Board(this);
+    this.h264 = new H264(this);
     this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     this.bindInput();
     this.bindClipboard();
@@ -355,7 +360,7 @@ class Session {
       if (!this.core.ready) {
         this.send(this.core.accept(data));
         const [w, q, fps] = QUALITY[$('quality').value] || QUALITY.auto;
-        for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps)) this.send(m);
+        for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps, h264ok)) this.send(m);
         // Audio: Opus si el navegador lo decodifica (si no, el equipo sigue en IMA-ADPCM).
         opusSupported().then((ok) => {
           if (ok) this.send(this.core.control(JSON.stringify({ SessionAction: { action: 'audio-opus', target_user: null, delay_secs: null } })));
@@ -368,6 +373,7 @@ class Session {
       const ev = this.core.open(data);
       switch (ev.type) {
         case 'frame': this.queue = this.queue.then(() => this.draw(ev)).catch((e) => this.finish('No se pudo dibujar la pantalla: ' + e.message)); break;
+        case 'h264': this.h264.push(ev); break;
         case 'skipped': this.send(this.core.frame_ack(BigInt(ev.seq), 0)); break;
         case 'ping': this.send(this.core.pong(BigInt(ev.ts))); break;
         case 'end': this.finish(ev.reason || 'El equipo finalizó la conexión.'); break;
@@ -398,8 +404,12 @@ class Session {
       if (images[i]) { this.ctx.drawImage(images[i], t.x, t.y, t.w, t.h); images[i].close(); }
       else this.ctx.putImageData(new ImageData(new Uint8ClampedArray(t.data.buffer, t.data.byteOffset, t.w * t.h * 4), t.w, t.h), t.x, t.y);
     });
-    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
+    this.firstImage();
     this.send(this.core.frame_ack(BigInt(ev.seq), Math.min(65535, Math.round(performance.now() - start))));
+  }
+
+  firstImage() {
+    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
   }
 
   fit() {
@@ -531,6 +541,7 @@ class Session {
     this.extras.close();
     this.audio.close();
     this.board.close();
+    this.h264.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }

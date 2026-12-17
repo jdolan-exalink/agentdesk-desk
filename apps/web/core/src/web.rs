@@ -53,12 +53,22 @@ impl WebSession {
     }
 
     /// Mensajes iniciales (tiles híbridas, política y cuadro completo).
-    pub fn start(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8) -> Result<Array, JsValue> {
+    /// `h264`: el navegador decodifica H.264 (WebCodecs) y se le ofrece al equipo.
+    pub fn start(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8, h264: bool) -> Result<Array, JsValue> {
         let out = Array::new();
-        for p in start_packets(max_width, jpeg_quality, max_fps) {
+        for p in start_packets(max_width, jpeg_quality, max_fps, h264) {
             out.push(&self.seal(p)?.into());
         }
         Ok(out)
+    }
+
+    /// Cambia de códec (p. ej. vuelve a tiles si el decodificador H.264 falló).
+    pub fn codec_policy(&mut self, h264: bool) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::codec_policy(h264))
+    }
+
+    pub fn keyframe(&mut self) -> Result<Uint8Array, JsValue> {
+        self.seal(DataPacket::Control(ControlMessage::RequestKeyframe))
     }
 
     pub fn stream_policy(&mut self, max_width: u16, jpeg_quality: u8, max_fps: u8) -> Result<Uint8Array, JsValue> {
@@ -165,6 +175,17 @@ impl WebSession {
                     list.push(&to);
                 }
                 set(&o, "tiles", list);
+            }
+            Event::H264 { seq, width, height, key, codec, data } => {
+                set(&o, "type", "h264");
+                set(&o, "seq", seq as f64);
+                set(&o, "width", width);
+                set(&o, "height", height);
+                set(&o, "key", key);
+                if let Some(c) = codec {
+                    set(&o, "codec", c);
+                }
+                set(&o, "data", bytes(&data));
             }
             Event::Skipped { seq } => {
                 set(&o, "type", "skipped");

@@ -56,6 +56,8 @@ pub enum Event {
     Frame { seq: u64, width: u32, height: u32, tiles: Vec<Tile> },
     /// Cuadro de un códec que este cliente todavía no pidió (p. ej. H.264 en vuelo).
     Skipped { seq: u64 },
+    /// Cuadro H.264 (Annex B) para el `VideoDecoder` del navegador.
+    H264 { seq: u64, width: u32, height: u32, key: bool, codec: Option<String>, data: Vec<u8> },
     Ping { ts_ms: u64 },
     End { reason: String },
     Monitors { names: Vec<String>, active: usize },
@@ -138,12 +140,58 @@ impl Channel {
 
 /// Mensajes con los que arranca el visor: tiles híbridas (el navegador decodifica JPEG
 /// nativo), política de transmisión y un cuadro completo.
-pub fn start_packets(max_width: u16, jpeg_quality: u8, max_fps: u8) -> Vec<DataPacket> {
+pub fn start_packets(max_width: u16, jpeg_quality: u8, max_fps: u8, h264: bool) -> Vec<DataPacket> {
     vec![
-        DataPacket::Control(ControlMessage::VideoCodecPolicy { preference: VideoCodecPreference::HybridTiles }),
+        codec_policy(h264),
         DataPacket::Control(ControlMessage::StreamPolicy { max_width, jpeg_quality, max_fps, auto_adapt: true }),
         DataPacket::Control(ControlMessage::RequestKeyframe),
     ]
+}
+
+/// H.264 si el navegador lo decodifica (WebCodecs); `Auto` deja que el equipo use su
+/// codificador por hardware y caiga a tiles si no tiene. Sin H.264, tiles híbridas.
+pub fn codec_policy(h264: bool) -> DataPacket {
+    let preference = if h264 { VideoCodecPreference::Auto } else { VideoCodecPreference::HybridTiles };
+    DataPacket::Control(ControlMessage::VideoCodecPolicy { preference })
+}
+
+/// Unidades NAL de un flujo Annex B (sin el código de inicio).
+pub fn nal_units(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(starts.len());
+    for (k, &st) in starts.iter().enumerate() {
+        let mut end = starts.get(k + 1).map(|&n| n - 3).unwrap_or(data.len());
+        while end > st && data[end - 1] == 0 {
+            end -= 1;
+        }
+        if end > st {
+            out.push(&data[st..end]);
+        }
+    }
+    out
+}
+
+/// ¿Trae un cuadro IDR? y, si trae SPS, el códec para WebCodecs (`avc1.PPCCLL`).
+pub fn h264_info(data: &[u8]) -> (bool, Option<String>) {
+    let mut key = false;
+    let mut codec = None;
+    for nal in nal_units(data) {
+        match nal[0] & 0x1f {
+            5 => key = true,
+            7 if nal.len() >= 4 => codec = Some(format!("avc1.{:02x}{:02x}{:02x}", nal[1], nal[2], nal[3])),
+            _ => {}
+        }
+    }
+    (key, codec)
 }
 
 fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
@@ -331,7 +379,10 @@ pub fn decode_frame(frame: VideoFrame) -> Result<Event, CoreError> {
         return Err(bad("dimensiones de cuadro inválidas"));
     }
     let tiles = match encoding {
-        FrameEncoding::H264AnnexB => return Ok(Event::Skipped { seq }),
+        FrameEncoding::H264AnnexB => {
+            let (key, codec) = h264_info(&payload);
+            return Ok(Event::H264 { seq, width, height, key, codec, data: payload });
+        }
         FrameEncoding::Jpeg => vec![Tile { jpeg: true, x: 0, y: 0, w: width, h: height, data: payload }],
         FrameEncoding::Lz4Rgba => {
             let mut px = lz4_pixels(&payload, width, height)?;

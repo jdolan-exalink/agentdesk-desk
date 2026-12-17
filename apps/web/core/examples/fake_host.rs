@@ -365,12 +365,23 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
     let mut acked = 0u64;
     // Audio: un La (440 Hz) en IMA-ADPCM, o en Opus si el visor lo anuncia.
     let mut opus: Option<agentdesk_opus::Encoder> = None;
+    // H.264 de prueba (FAKE_H264 = archivo Annex B con AUD): se usa si el visor pide Auto.
+    let h264_aus = std::env::var("FAKE_H264").ok().and_then(|p| std::fs::read(p).ok()).map(split_aus).unwrap_or_default();
+    let mut h264 = false;
+    let mut h264_at = 0usize;
     let mut audio_on = true;
     let (mut audio_seq, mut audio_n, mut audio_last) = (0u64, 0u64, std::time::Instant::now());
     loop {
         if seq < 3 || acked + 2 > seq {
             seq += 1;
-            send(&mut ws, &mut ch, DataPacket::VideoFrame(frame(seq)));
+            if h264 && !h264_aus.is_empty() {
+                let payload = h264_aus[h264_at % h264_aus.len()].clone();
+                h264_at += 1;
+                let f = VideoFrame { seq, timestamp_ms: 0, width: 320, height: 200, encoding: FrameEncoding::H264AnnexB, payload };
+                send(&mut ws, &mut ch, DataPacket::VideoFrame(f));
+            } else {
+                send(&mut ws, &mut ch, DataPacket::VideoFrame(frame(seq)));
+            }
         }
         match ws.read() {
             Ok(Message::Binary(data)) => match DataPacket::decode(&ch.decrypt(&data).unwrap()).unwrap() {
@@ -389,6 +400,15 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                         println!("FS {c:?}");
                     }
                     fs.handle(c);
+                }
+                DataPacket::Control(ControlMessage::VideoCodecPolicy { preference }) => {
+                    h264 = preference != agentdesk_protocol::VideoCodecPreference::HybridTiles && !h264_aus.is_empty();
+                    h264_at = 0;
+                    println!("VIDEO {preference:?} h264={h264}");
+                }
+                DataPacket::Control(ControlMessage::RequestKeyframe) => {
+                    h264_at = 0;
+                    println!("CONTROL RequestKeyframe");
                 }
                 DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == "audio-opus" => {
                     println!("AUDIO opus");
@@ -529,4 +549,16 @@ fn ima_adpcm(pcm: &[i16]) -> Vec<u8> {
         out.push(a | (b << 4));
     }
     out
+}
+
+/// Corta un flujo Annex B en unidades de acceso (cada una empieza con un AUD, NAL 9).
+fn split_aus(data: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut cuts = vec![];
+    for i in 0..data.len().saturating_sub(4) {
+        if data[i..i + 4] == [0, 0, 0, 1] && data[i + 4] & 0x1f == 9 {
+            cuts.push(i);
+        }
+    }
+    cuts.push(data.len());
+    cuts.windows(2).map(|w| data[w[0]..w[1]].to_vec()).collect()
 }

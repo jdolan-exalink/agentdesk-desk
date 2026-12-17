@@ -48,7 +48,7 @@ fn connect() -> (Channel, FakeHost) {
 #[test]
 fn handshake_and_input_reach_the_host() {
     let (mut viewer, mut host) = connect();
-    for p in start_packets(1920, 75, 30) {
+    for p in start_packets(1920, 75, 30, false) {
         let sealed = viewer.seal(&p).unwrap();
         assert!(matches!(host.recv(&sealed), DataPacket::Control(_)));
     }
@@ -254,4 +254,16 @@ fn pizarra_desde_la_pwa() {
     }
     assert!(crate::control_packet(r#""WhiteboardUndo""#).is_ok());
     assert!(crate::control_packet(r#"{"WhiteboardToggle":{"active":true}}"#).is_ok());
+}
+
+#[test]
+fn h264_annexb_cuadro_clave_y_codec() {
+    // AUD, SPS (Baseline 3.1), PPS, IDR con códigos de inicio de 4 y 3 bytes.
+    let au = [
+        0, 0, 0, 1, 0x09, 0xf0, 0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xda, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 1, 0x65, 0x88,
+        0x84,
+    ];
+    assert_eq!(crate::nal_units(&au).len(), 4);
+    assert_eq!(crate::h264_info(&au), (true, Some("avc1.42c01f".into())));
+    assert_eq!(crate::h264_info(&[0, 0, 1, 0x41, 0x9a]), (false, None));
 }

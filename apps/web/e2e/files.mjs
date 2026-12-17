@@ -11,7 +11,15 @@ import { chromium } from 'playwright';
 const dist = path.resolve(process.argv[2] || 'dist/web');
 const core = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'core');
 const port = 8000 + Math.floor(Math.random() * 900);
-const host = spawn('cargo', ['run', '-q', '--example', 'fake_host', '--', dist, String(port)], { cwd: core });
+// Video H.264 de prueba (si hay ffmpeg con libx264): el equipo lo manda si el visor lo pide.
+const h264File = path.join(os.tmpdir(), 'agentdesk-prueba.h264');
+let h264Env = {};
+try {
+  (await import('node:child_process')).execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x200:rate=15', '-t', '4',
+    '-c:v', 'libx264', '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-x264-params', 'aud=1:repeat-headers=1:keyint=15', '-bsf:v', 'h264_mp4toannexb', '-f', 'h264', h264File]);
+  h264Env = { FAKE_H264: h264File };
+} catch { console.log('(sin ffmpeg/libx264: se salta la prueba de H.264)'); }
+const host = spawn('cargo', ['run', '-q', '--example', 'fake_host', '--', dist, String(port)], { cwd: core, env: { ...process.env, ...h264Env } });
 let log = '';
 host.stdout.on('data', (d) => { log += d; if (process.env.DBG) process.stdout.write(d); });
 host.stderr.on('data', (d) => process.stderr.write(d));
@@ -40,6 +48,7 @@ try {
   await ctx.addCookies([{ name: 'prueba_sesion', value: '1', url: `http://127.0.0.1:${port}` }]);
   await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
   if (process.env.NO_OPUS) await ctx.addInitScript(() => { delete window.AudioDecoder; });
+  if (process.env.NO_H264) await ctx.addInitScript(() => { delete window.VideoDecoder; });
   const win = await ctx.newPage();
   win.on('pageerror', (e) => console.error('pageerror', e));
   await win.goto(`http://127.0.0.1:${port}/app/cliente/?device=${SRV}&name=Servidor`);
@@ -49,6 +58,15 @@ try {
   await win.waitForSelector('#viewer:not([hidden])');
   await win.waitForFunction(() => !document.getElementById('btn-files').disabled, null, { timeout: 15000 });
   check(log.includes('FS hello'), 'el visor saluda al explorador y el equipo contesta');
+  if (h264Env.FAKE_H264 && !process.env.NO_H264) {
+    await win.waitForFunction(() => {
+      const c = document.getElementById('screen');
+      const [r, g, b] = c.getContext('2d').getImageData(c.width - 20, 20, 1, 1).data;
+      return c.width === 320 && !(Math.abs(r - 37) < 12 && Math.abs(g - 99) < 12 && Math.abs(b - 235) < 12);
+    }, null, { timeout: 15000 });
+    check(log.includes('VIDEO Auto h264=true'), 'video H.264 decodificado con WebCodecs');
+    await win.screenshot({ path: process.env.SHOT_H264 || '/tmp/h264.png' });
+  }
 
   // Sonido del equipo (Opus por WebCodecs si el navegador lo tiene; si no, IMA-ADPCM).
   await win.click('#screen');
