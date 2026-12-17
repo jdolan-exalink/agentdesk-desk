@@ -27,6 +27,7 @@ uuid = { version = "1", features = ["js"] }
 [dev-dependencies]
 # Solo para examples/fake_host.rs (equipo + relay de prueba para la PWA).
 tungstenite = "0.24"
+serde_json = "1"
 
 [profile.release]
 opt-level = "s"

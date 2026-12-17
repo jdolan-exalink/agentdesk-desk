@@ -2,7 +2,7 @@
 // conexión. Nunca guarda respuestas de la API ni del relay (solo los archivos de la app).
 const VERSION = '__VERSION__';
 const CACHE = 'agentdesk-web-' + VERSION;
-const FILES = ['./', 'index.html', 'app.js', 'keys.js', 'theme.js', 'style.css', 'manifest.webmanifest',
+const FILES = ['./', 'index.html', 'app.js', 'keys.js', 'theme.js', 'menu.js', 'devices.js', 'style.css', 'manifest.webmanifest',
   'pkg/agentdesk_web_core.js', 'pkg/agentdesk_web_core_bg.wasm',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 

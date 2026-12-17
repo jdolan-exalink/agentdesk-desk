@@ -1,12 +1,15 @@
 // AgentDesk Web: visor remoto en el navegador.
 //
-// - Inicio: conectar por ID + contraseña y, con sesión iniciada, "Mis equipos" (libreta).
+// - Inicio: conectar por ID + contraseña y, con sesión iniciada, Dispositivos (el mismo árbol
+//   de carpetas del cliente de escritorio, en devices.js).
 // - Ventana de sesión: `?device=<uuid>&name=<alias>` conecta directo con la cuenta (lo usa el
-//   botón Conectar de la consola /app, que la abre como ventana emergente).
+//   botón Conectar de la consola /app, que la abre como ventana emergente). `&view=1` abre
+//   solo para ver y `&ask=1` pide aceptación en el equipo.
 // El cifrado y el protocolo viven en el núcleo Rust compilado a WebAssembly (pkg/).
 
 import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
+import { Devices, rememberRecent } from './devices.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -14,6 +17,8 @@ const QUALITY = { auto: [1920, 70, 30], alta: [2560, 85, 30], baja: [1280, 55, 1
 const params = new URLSearchParams(location.search);
 const WINDOW_DEVICE = /^[0-9a-f-]{36}$/i.test(params.get('device') || '') ? params.get('device') : null;
 const WINDOW_NAME = (params.get('name') || '').slice(0, 120);
+const WINDOW_VIEW = params.get('view') === '1';
+const WINDOW_ASK = params.get('ask') === '1';
 
 let session = null;
 let me = null;
@@ -96,6 +101,7 @@ $('connect-form').addEventListener('submit', async (e) => {
     });
     if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
     $('device-pw').value = '';
+    if ($('connect-dialog').open) $('connect-dialog').close();
     await coreReady;
     session = new Session(answer, answer.target_hostname || id, $('allow-control').checked);
   } catch (err) {
@@ -107,8 +113,6 @@ $('connect-form').addEventListener('submit', async (e) => {
 
 // ---------------------------------------------------------------- equipos de la cuenta
 
-let devices = [];
-
 async function loadAccount() {
   try {
     me = await api('auth/me');
@@ -118,46 +122,26 @@ async function loadAccount() {
   chip.querySelector('span').textContent = me.display_name || me.email;
   chip.href = '/app';
   chip.title = me.email;
-  try {
-    const book = await api('address-book');
-    devices = book.filter((a) => a.device_id);
-    devices.sort((a, b) => (b.is_favorite - a.is_favorite) || ((b.device_status === 'online') - (a.device_status === 'online')) || a.alias.localeCompare(b.alias));
-    $('devices').hidden = false;
-    renderDevices();
-  } catch { /* sin libreta */ }
+  // Con sesión, la pantalla es Dispositivos y "Conectar por ID" pasa a un diálogo.
+  $('connect-dialog').appendChild($('connect-form'));
+  $('connect-form').querySelector('h2').insertAdjacentHTML('beforeend', '<span class="grow"></span><button type="button" class="icon" data-close title="Cerrar"><svg><use href="#i-x"/></svg></button>');
+  $('connect-form').querySelector('[data-close]').onclick = () => $('connect-dialog').close();
+  document.querySelector('.home-grid').classList.add('logged');
+  $('devices').hidden = false;
+  const devices = new Devices({
+    api, me, appVersion: APP_VERSION, toast,
+    connect: openSessionWindow,
+    connectById: () => { $('connect-dialog').showModal(); $('device-id').focus(); },
+  });
+  try { await devices.load(); } catch (e) { toast(e.message || String(e), true); }
 }
-
-function renderDevices() {
-  const q = $('device-filter').value.trim().toLowerCase();
-  const list = devices.filter((d) => !q || [d.alias, d.client_company, d.device_hostname, d.device_public_code, d.group_name]
-    .some((v) => (v || '').toLowerCase().includes(q)));
-  $('device-empty').hidden = list.length > 0;
-  $('device-list').innerHTML = list.map((d) => {
-    const online = d.device_status === 'online';
-    return `<li class="${online ? '' : 'off'}" data-id="${esc(d.device_id)}" data-name="${esc(d.alias)}">
-      <span class="os"><svg><use href="#i-monitor"/></svg></span>
-      <span class="who"><strong>${d.is_favorite ? '★ ' : ''}${esc(d.alias)}</strong><span>${esc(d.client_company || d.group_name || d.device_hostname || '')}</span></span>
-      <span class="code">${esc(d.device_public_code || '')}</span>
-      <span class="dot ${online ? 'ok' : ''}" title="${online ? 'En línea' : 'Desconectado'}"></span>
-      <button class="btn primary" title="Conectar"><svg><use href="#i-arrow"/></svg></button>
-    </li>`;
-  }).join('');
-}
-
-$('device-filter').addEventListener('input', renderDevices);
-$('device-list').addEventListener('click', (e) => {
-  const li = e.target.closest('li');
-  if (!li || !e.target.closest('button')) return;
-  openSessionWindow(li.dataset.id, li.dataset.name);
-});
-$('device-list').addEventListener('dblclick', (e) => {
-  const li = e.target.closest('li:not(.off)');
-  if (li) openSessionWindow(li.dataset.id, li.dataset.name);
-});
 
 /** Una ventana por equipo (como las pestañas del cliente de escritorio). */
-function openSessionWindow(id, name) {
-  const url = `/app/cliente/?device=${encodeURIComponent(id)}&name=${encodeURIComponent(name || '')}`;
+function openSessionWindow(id, name, { view = false, ask = false } = {}) {
+  rememberRecent(id);
+  let url = `/app/cliente/?device=${encodeURIComponent(id)}&name=${encodeURIComponent(name || '')}`;
+  if (view) url += '&view=1';
+  if (ask) url += '&ask=1';
   const w = Math.min(screen.availWidth, 1440), h = Math.min(screen.availHeight, 900);
   const win = window.open(url, 'agentdesk-' + id, `popup=yes,width=${w},height=${h},left=${(screen.availWidth - w) / 2},top=${(screen.availHeight - h) / 2}`);
   if (!win) location.href = url; // ventanas emergentes bloqueadas: se abre acá mismo
@@ -167,15 +151,16 @@ function openSessionWindow(id, name) {
 
 async function managedConnect(deviceId, name, password = null, save = false) {
   document.title = `${name || 'Equipo'} · AgentDesk`;
-  status(`Conectando con ${name || 'el equipo'}`, 'Abriendo un canal cifrado…', { busy: true });
+  status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
   try {
-    const body = { device_id: deviceId, ticket_id: null, allow_control: true, allow_clipboard: false, allow_files: false };
+    const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: false, allow_files: false };
+    if (WINDOW_ASK) body.require_consent = true;
     if (password) body.device_password = password;
     const answer = await api('sessions', { method: 'POST', body });
     if (!validAnswer(answer)) throw new Error('Respuesta inesperada del servidor.');
     if (password && save) api(`devices/${deviceId}/saved-password`, { method: 'PUT', body: { password } }).catch(() => {});
     await coreReady;
-    session = new Session(answer, name || 'Equipo remoto', true);
+    session = new Session(answer, name || 'Equipo remoto', !WINDOW_VIEW);
   } catch (err) {
     if (err.code === 'device_password_required') {
       const pw = await askPassword(name, Boolean(password));
