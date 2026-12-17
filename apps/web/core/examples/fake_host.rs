@@ -45,13 +45,18 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     let mut first = String::new();
     reader.read_line(&mut first).unwrap();
     let mut len = 0usize;
+    let mut logged_in = false;
     loop {
         let mut l = String::new();
         if reader.read_line(&mut l).unwrap() == 0 || l == "\r\n" {
             break;
         }
-        if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+        let lower = l.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
+        }
+        if lower.starts_with("cookie:") && lower.contains("prueba_sesion=1") {
+            logged_in = true;
         }
     }
     let mut body = vec![0u8; len];
@@ -59,17 +64,42 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     let mut parts = first.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
     let path = path.split('?').next().unwrap();
-    let (status, ctype, data) = if method == "POST" && path == "/api/v1/sessions/connect-by-id" {
+    let session_json = || {
+        format!(
+            r#"{{"relay_ws_path":"{SESSION}","viewer_relay_token":"tok","device_pubkey":"{}","target_hostname":"Equipo de prueba"}}"#,
+            id.public_key_hex()
+        )
+        .into_bytes()
+    };
+    let json = |code: &'static str, body: &[u8]| (code, "application/json", body.to_vec());
+    let (status, ctype, data) = if path == "/api/v1/auth/me" {
+        if logged_in {
+            json("200 OK", br#"{"email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"admin"}"#)
+        } else {
+            json("401 Unauthorized", br#"{"error":"unauthorized"}"#)
+        }
+    } else if path == "/api/v1/address-book" && logged_in {
+        json("200 OK", br#"[{"id":"1","device_id":"0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a12","alias":"Servidor de prueba","client_company":"Cliente SA","group_name":"General","is_favorite":true,"device_status":"online","device_public_code":"123 456 789","device_hostname":"srv"},{"id":"2","device_id":"0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a13","alias":"Apagado","client_company":"","group_name":"General","is_favorite":false,"device_status":"offline","device_public_code":"987 654 321","device_hostname":"off"}]"#)
+    } else if method == "POST" && path == "/api/v1/sessions" {
+        let req = String::from_utf8_lossy(&body);
+        println!("SESSIONS {req}");
+        if !logged_in {
+            json("401 Unauthorized", br#"{"error":"unauthorized"}"#)
+        } else if !req.contains("\"device_password\":\"buena\"") {
+            json("401 Unauthorized", br#"{"error":"device_password_required"}"#)
+        } else {
+            ("200 OK", "application/json", session_json())
+        }
+    } else if method == "PUT" && path.ends_with("/saved-password") {
+        println!("SAVED {}", String::from_utf8_lossy(&body));
+        json("200 OK", br#"{"ok":true}"#)
+    } else if method == "POST" && path == "/api/v1/sessions/connect-by-id" {
         let req = String::from_utf8_lossy(&body);
         println!("API {req}");
         if req.contains("\"password\":\"mala\"") {
             ("401 Unauthorized", "application/json", br#"{"error":"contrasena incorrecta"}"#.to_vec())
         } else {
-            let json = format!(
-                r#"{{"relay_ws_path":"{SESSION}","viewer_relay_token":"tok","device_pubkey":"{}","target_hostname":"Equipo de prueba"}}"#,
-                id.public_key_hex()
-            );
-            ("200 OK", "application/json", json.into_bytes())
+            ("200 OK", "application/json", session_json())
         }
     } else if let Some(rel) = path.strip_prefix("/app/cliente/") {
         let rel = if rel.is_empty() { "index.html" } else { rel };
@@ -110,7 +140,7 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
     let mut ch = hs.into_transport().unwrap();
     println!("HANDSHAKE ok");
     let send = |ws: &mut tungstenite::WebSocket<TcpStream>, ch: &mut agentdesk_identity::NoiseChannel, p: DataPacket| {
-        ws.send(Message::binary(ch.encrypt(&p.encode().unwrap()).unwrap())).unwrap();
+        let _ = ws.send(Message::binary(ch.encrypt(&p.encode().unwrap()).unwrap()));
     };
     send(
         &mut ws,
