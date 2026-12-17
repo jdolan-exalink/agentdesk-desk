@@ -12,6 +12,7 @@ import { Keyboard } from './keys.js';
 import { Devices, rememberRecent, isAdminRole } from './devices.js';
 import { openSsh } from './ssh.js';
 import { Files, dropped } from './files.js';
+import { Extras } from './extras.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -211,9 +212,9 @@ function openSessionWindow(id, name, { view = false, ask = false, ssh = false } 
 
 // ---------------------------------------------------------------- sesión desde la cuenta
 
-async function managedConnect(deviceId, name, password = null, save = false) {
+async function managedConnect(deviceId, name, password = null, save = false, { quiet = false } = {}) {
   document.title = `${name || 'Equipo'} · AgentDesk`;
-  status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
+  if (!quiet) status(`Conectando con ${name || 'el equipo'}`, WINDOW_ASK ? 'Esperando que acepten en el equipo…' : 'Abriendo un canal cifrado…', { busy: true });
   try {
     const body = { device_id: deviceId, ticket_id: null, allow_control: !WINDOW_VIEW, allow_clipboard: !WINDOW_VIEW, allow_files: !WINDOW_VIEW };
     if (WINDOW_ASK) body.require_consent = true;
@@ -232,6 +233,7 @@ async function managedConnect(deviceId, name, password = null, save = false) {
     await coreReady;
     session = new Session(answer, name || 'Equipo remoto', !WINDOW_VIEW);
   } catch (err) {
+    if (quiet) throw err;
     if (err.code === 'device_password_required') {
       const pw = await askPassword(name, Boolean(password));
       if (pw) return managedConnect(deviceId, name, pw.password, pw.save);
@@ -245,6 +247,22 @@ async function managedConnect(deviceId, name, password = null, save = false) {
     }
     status('No se pudo conectar', err.message || String(err), { actions: true });
   }
+}
+
+/** Después de "Reiniciar y volver a conectar": reintenta cada 10 s hasta 5 minutos. */
+function rebootReconnect(deviceId, name) {
+  const until = Date.now() + 5 * 60000;
+  status(`Reiniciando ${name}`, 'La ventana se conecta sola cuando el equipo vuelva.', { busy: true });
+  const tick = async () => {
+    if (session) return;
+    try {
+      await managedConnect(deviceId, name, null, false, { quiet: true });
+    } catch {
+      if (Date.now() < until) setTimeout(tick, 10000);
+      else status(`${name} no volvió`, 'Pasaron 5 minutos y el equipo sigue sin conectarse.', { actions: true });
+    }
+  };
+  setTimeout(tick, 20000);
 }
 
 function askPassword(name, wrong) {
@@ -305,6 +323,7 @@ class Session {
     this.noImage = setTimeout(() => { if (!this.hasImage) this.finish('Sin imagen después de 25 segundos.'); }, 25000);
     this.handlers = [];
     this.files = new Files(this, { toast });
+    this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     this.bindInput();
     this.bindClipboard();
     this.bindDock();
@@ -340,6 +359,7 @@ class Session {
         case 'end': this.finish(ev.reason || 'El equipo finalizó la conexión.'); break;
         case 'monitors': this.monitors(ev.names, ev.active); break;
         case 'fs': this.files.onMessage(ev.msg); break;
+        case 'ctrl': this.extras.onMessage(ev.msg); break;
         case 'fsdata': this.files.onData(ev.job, ev.data); break;
         case 'clipboard': this.remoteClipboard(ev.text); break;
         case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
@@ -480,6 +500,7 @@ class Session {
     if (this.closed) return;
     this.closed = true;
     this.files.close();
+    this.extras.close();
     clearTimeout(this.noImage);
     clearTimeout(this.dockTimer);
     try { this.ws.close(1000); } catch { /* ya cerrado */ }
@@ -488,7 +509,9 @@ class Session {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     try { this.core.free(); } catch { /* ya liberado */ }
     if (session === this) session = null;
-    if (WINDOW_DEVICE) {
+    if (this.rebooting && WINDOW_DEVICE) {
+      rebootReconnect(WINDOW_DEVICE, this.name);
+    } else if (WINDOW_DEVICE) {
       status(`Sesión con ${this.name} terminada`, reason, { actions: true });
     } else {
       show('home');

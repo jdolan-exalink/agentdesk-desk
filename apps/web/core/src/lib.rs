@@ -64,6 +64,8 @@ pub enum Event {
     Codec { name: String, hardware: bool },
     /// Mensaje del explorador de archivos (todo salvo los datos), en JSON de serde.
     Fs { json: String },
+    /// Chat, recursos del equipo o aviso de reinicio, en JSON de serde.
+    Control { json: String },
     /// Bloque de datos de una copia que manda el equipo.
     FsData { job: String, data: Vec<u8> },
     Ignored,
@@ -161,6 +163,11 @@ fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
             ControlMessage::VideoCodecActive { codec_name, hardware } => Event::Codec { name: codec_name, hardware },
             ControlMessage::FsData { job, data } => Event::FsData { job: job.to_string(), data },
             msg if is_fs(&msg) => Event::Fs { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? },
+            msg @ (ControlMessage::Chat { .. }
+            | ControlMessage::HardwareResourcesSnapshot { .. }
+            | ControlMessage::RebootPending { .. }) => {
+                Event::Control { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? }
+            }
             _ => Event::Ignored,
         },
         _ => Event::Ignored,
@@ -197,6 +204,20 @@ pub fn fs_packet(json: &str) -> Result<DataPacket, CoreError> {
         | ControlMessage::FsJobResult { .. } => Ok(DataPacket::Control(msg)),
         _ => Err(bad("mensaje de archivos no permitido")),
     }
+}
+
+/// Acciones del menú del visor que el equipo atiende (las mismas que manda el escritorio).
+pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot", "rdp_cleanup"];
+
+/// Otros controles que la PWA manda en JSON: chat, pedir recursos y acciones de sesión.
+pub fn control_packet(json: &str) -> Result<DataPacket, CoreError> {
+    let msg: ControlMessage = serde_json::from_str(json).map_err(|e| bad(&e.to_string()))?;
+    match &msg {
+        ControlMessage::Chat { .. } | ControlMessage::RequestHardwareResources => {}
+        ControlMessage::SessionAction { action, .. } if SESSION_ACTIONS.contains(&action.as_str()) => {}
+        _ => return Err(bad("control no permitido")),
+    }
+    Ok(DataPacket::Control(msg))
 }
 
 fn cursor_css(shape: CursorShape) -> &'static str {

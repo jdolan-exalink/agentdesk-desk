@@ -158,3 +158,14 @@ fn archivos_en_json_ida_y_vuelta() {
     assert!(crate::is_fs(&reply));
     assert_eq!(serde_json::to_string(&reply).unwrap(), r#"{"FsResponse":{"req_id":1,"result":{"Err":"sin permiso"}}}"#);
 }
+
+#[test]
+fn controles_permitidos_desde_la_pwa() {
+    use agentdesk_protocol::DataPacket;
+    assert!(crate::control_packet(r#"{"Chat":{"sender":"Juan","text":"hola"}}"#).is_ok());
+    assert!(crate::control_packet(r#""RequestHardwareResources""#).is_ok());
+    let p = crate::control_packet(r#"{"SessionAction":{"action":"reboot","target_user":null,"delay_secs":5}}"#).unwrap();
+    assert!(matches!(p, DataPacket::Control(ControlMessage::SessionAction { delay_secs: Some(5), .. })));
+    assert!(crate::control_packet(r#"{"SessionAction":{"action":"run_script","target_user":null,"delay_secs":null}}"#).is_err());
+    assert!(crate::control_packet(r#"{"Terminate":{"reason":"x"}}"#).is_err());
+}

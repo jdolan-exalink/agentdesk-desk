@@ -386,6 +386,24 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                     }
                     fs.handle(c);
                 }
+                DataPacket::Control(ControlMessage::Chat { sender, text }) => {
+                    println!("CHAT {sender}: {text}");
+                    send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::Chat { sender: "Vero".into(), text: format!("recibido: {text}") }));
+                }
+                DataPacket::Control(ControlMessage::RequestHardwareResources) => {
+                    println!("CONTROL RequestHardwareResources");
+                    let hw = json!({
+                        "hostname": "PC-PRUEBA", "os_caption": "Microsoft Windows 11 Pro", "uptime_hours": 50.5,
+                        "collected_at": "2026-12-17T21:00:00Z",
+                        "cpu": {"name": "Intel Core i5", "cores": 6, "load_pct": 23.0},
+                        "ram": {"total_gb": 16.0, "used_gb": 13.5, "free_gb": 2.5, "load_pct": 84.4},
+                        "disks": [{"drive": "C:", "label": "Sistema", "total_gb": 476.0, "free_gb": 20.0, "used_pct": 95.8, "status": "critical"}],
+                        "gpus": [{"name": "Intel UHD 630", "vram_gb": 1.0}],
+                        "windows_sessions": [{"username": "vero", "session_name": "console", "id": "1", "state": "Active"}],
+                        "rdp_disconnect_limit_min": null
+                    });
+                    send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json: hw.to_string() }));
+                }
                 DataPacket::Control(c) => println!("CONTROL {c:?}"),
                 _ => {}
             },

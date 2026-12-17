@@ -63,6 +63,7 @@
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
     <symbol id="i-disk" viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M5 13 7.5 4h9l2.5 9M6 17h.01M10 17h.01"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-wand" viewBox="0 0 24 24"><path d="m21.6 2.4-1.2-1.2a1.2 1.2 0 0 0-1.7 0L1.2 18.7a1.2 1.2 0 0 0 0 1.7l1.2 1.2a1.2 1.2 0 0 0 1.7 0L21.6 4.1a1.2 1.2 0 0 0 0-1.7zM14 7l3 3M5 6v4m14 4v4M10 2v2M7 8H3m18 8h-4M11 3H9"/></symbol>
     <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/></symbol>
@@ -232,13 +233,22 @@
         <option value="baja">Enlace lento</option>
       </select>
     </label>
+    <button id="btn-chat" class="icon badge-host" title="Chat con el equipo"><svg><use href="#i-message"/></svg><span id="chat-badge" class="badge" hidden></span></button>
     <button id="btn-files" class="icon" title="Archivos del equipo"><svg><use href="#i-folder"/></svg></button>
     <button id="btn-type" class="icon" title="Escribir el portapapeles en el remoto"><svg><use href="#i-clip"/></svg></button>
     <button id="btn-cad" class="icon" title="Ctrl+Alt+Supr"><svg><use href="#i-keys"/></svg></button>
+    <button id="btn-more" class="icon" title="Acciones del equipo"><svg><use href="#i-more"/></svg></button>
     <button id="btn-full" class="icon" title="Pantalla completa"><svg><use href="#i-full"/></svg></button>
     <button id="btn-close" class="icon danger" title="Desconectar"><svg><use href="#i-x"/></svg></button>
   </nav>
   <div id="drop-hint" hidden><svg><use href="#i-clip"/></svg><span>Soltá para copiar al portapapeles del equipo</span></div>
+  <aside id="chat" class="files chat" hidden>
+    <header class="fs-head"><svg><use href="#i-message"/></svg><strong>Chat</strong><span class="grow"></span>
+      <button id="chat-close" class="icon" title="Cerrar"><svg><use href="#i-x"/></svg></button></header>
+    <div id="chat-log" class="chat-log"></div>
+    <form id="chat-form" class="chat-form"><input id="chat-input" autocomplete="off" placeholder="Escribí un mensaje…" maxlength="4000">
+      <button class="icon" title="Enviar"><svg><use href="#i-arrow"/></svg></button></form>
+  </aside>
   <aside id="files" class="files" hidden>
     <header class="fs-head"><svg><use href="#i-folder"/></svg><strong>Archivos del equipo</strong><span class="grow"></span>
       <button id="fs-close" class="icon" title="Cerrar"><svg><use href="#i-x"/></svg></button></header>
@@ -328,6 +338,15 @@
   </form>
 </dialog>
 <dialog id="connect-dialog"></dialog>
+<dialog id="info-dialog" class="wide">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-info"/></svg><span>Información del equipo</span></h2>
+    <div id="info-body"></div>
+    <div class="row end"><span id="info-state" class="faint grow"></span>
+      <button id="info-refresh" type="button" class="btn"><svg><use href="#i-refresh"/></svg>Actualizar</button>
+      <button value="cancel" class="btn primary">Cerrar</button></div>
+  </form>
+</dialog>
 <dialog id="share-dialog" class="wide">
   <form method="dialog" class="card">
     <h2><svg><use href="#i-users"/></svg><span id="share-title">Compartir grupo</span><span class="grow"></span><button value="close" class="icon" title="Cerrar" formnovalidate><svg><use href="#i-x"/></svg></button></h2>

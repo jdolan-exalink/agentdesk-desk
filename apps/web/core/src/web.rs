@@ -123,6 +123,11 @@ impl WebSession {
         self.seal(crate::fs_packet(json)?)
     }
 
+    /// Chat, `RequestHardwareResources` o una acción de sesión (bloquear, reiniciar...) en JSON.
+    pub fn control(&mut self, json: &str) -> Result<Uint8Array, JsValue> {
+        self.seal(crate::control_packet(json)?)
+    }
+
     /// Bloque de un archivo que se sube (`job` = UUID del trabajo).
     pub fn fs_data(&mut self, job: &str, data: &[u8]) -> Result<Uint8Array, JsValue> {
         let job = job.parse().map_err(|_| JsError::new("trabajo inválido"))?;
@@ -200,6 +205,10 @@ impl WebSession {
             }
             Event::Fs { json } => {
                 set(&o, "type", "fs");
+                set(&o, "msg", js_sys::JSON::parse(&json)?);
+            }
+            Event::Control { json } => {
+                set(&o, "type", "ctrl");
                 set(&o, "msg", js_sys::JSON::parse(&json)?);
             }
             Event::FsData { job, data } => {

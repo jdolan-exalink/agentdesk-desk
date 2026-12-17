@@ -246,6 +246,7 @@ export class Files {
 
   toggle(open = $('files').hidden) {
     if (open && !this.ready) { this.ui.toast('Este equipo no ofrece sus archivos (sesión sin control o AgentDesk viejo).', true); return; }
+    if (open && !$('chat').hidden) $('chat-close').click();
     $('files').hidden = !open;
     $('viewer').classList.toggle('with-files', open);
     $('btn-files').classList.toggle('on', open);

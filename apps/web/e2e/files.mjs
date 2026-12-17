@@ -131,6 +131,35 @@ try {
   await win.evaluate(() => window.dispatchEvent(new Event('focus')));
   await new Promise((r) => setTimeout(r, 600));
   check(log.includes('ClipboardText { text: "copiado en el PC" }'), 'manda el portapapeles de texto al equipo');
+
+  // Chat con la persona del equipo.
+  await win.click('#btn-chat');
+  await win.fill('#chat-input', 'hola Vero');
+  await win.press('#chat-input', 'Enter');
+  await win.waitForSelector('.chat-msg:not(.mine) >> text=recibido: hola Vero');
+  check(log.includes('CHAT '), 'chat: manda el mensaje y muestra la respuesta del equipo');
+  await win.click('#chat-close');
+
+  // Información del equipo y acciones.
+  await win.click('#btn-more');
+  await win.locator('.menu-item', { hasText: 'Información del equipo' }).click();
+  await win.waitForSelector('#info-body .info-grid');
+  const info = await win.textContent('#info-body');
+  check(info.includes('PC-PRUEBA') && info.includes('Disco C:') && info.includes('vero'), 'información del equipo: CPU, RAM, discos y sesiones');
+  await win.screenshot({ path: process.env.SHOT_INFO || '/tmp/info.png' });
+  await win.click('[data-signout="1"]');
+  await win.waitForTimeout(400);
+  check(/SessionAction \{ action: "signout", target_user: Some\("1"\)/.test(log), 'cierra una sesión de Windows elegida');
+  await win.click('#info-dialog button[value=cancel]');
+  await win.click('#btn-more');
+  await win.locator('.menu-item', { hasText: 'Bloquear' }).click();
+  await win.waitForTimeout(400);
+  check(log.includes('SessionAction { action: "lock"'), 'bloquea el equipo');
+  await win.click('#btn-more');
+  await win.locator('.menu-item', { hasText: 'Reiniciar' }).click();
+  await win.click('#confirm-ok');
+  await win.waitForTimeout(400);
+  check(log.includes('SessionAction { action: "reboot", target_user: None, delay_secs: Some(5) }'), 'reinicia con aviso de 5 s');
   console.log('Todo OK');
 } catch (e) {
   console.error('FALLÓ:', e.message);
