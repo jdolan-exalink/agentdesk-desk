@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.7 — 2026-12-17
+
+- Cliente web: en Dispositivos, el menú de una carpeta tiene «Compartir grupo» con permiso de solo lectura, lectura y escritura o control total, y se puede cambiar o quitar.
+- Guardar la contraseña de un equipo en tu cuenta ahora también funciona cuando el equipo solo tenía la contraseña aleatoria: el servidor le pone una fija y guarda esa (escritorio y web).
+- Compartir un grupo ya no te saca tu propio permiso.
+
 ## 0.4.6 — 2026-12-17
 
 - Cliente web: la sección Dispositivos se ve y se maneja como en la app de escritorio, con el riel lateral de la app.
