@@ -1515,15 +1515,7 @@ impl Client {
                     self.local_device_token = Some(device_token);
                     self.local_password = password;
                     self.local_access_status = format!("En línea (ID: {connection_id})");
-                    if let Some(auth) = &self.auth {
-                        owner_claim::maybe_claim(
-                            self.base_url(cx),
-                            auth.token.clone(),
-                            &auth.user.email,
-                            &self.cfg.owner_email,
-                            &connection_id,
-                        );
-                    }
+                    self.claim_own_device(cx);
                 }
                 HostEvent::PasswordRotated(pw) => {
                     self.local_password = pw;
@@ -2030,6 +2022,18 @@ impl Client {
     /// Conectar por ID: siempre con contraseña (la guardada en Propiedades o la que se
     /// escribe en el popup). Los tokens de reconexión quedan solo para la reconexión
     /// automática de una pestaña que se cortó.
+    /// Como TeamViewer: sin sesión iniciada con una cuenta (mail) no hay conexiones
+    /// salientes. Abre el ingreso y devuelve false. Recibir conexiones sigue igual.
+    pub fn ensure_logged_in_for_outgoing(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.auth.is_some() {
+            return true;
+        }
+        self.connect_status = "Iniciá sesión con tu cuenta de AgentDesk para conectarte a otros equipos.".into();
+        self.login_open = true;
+        cx.notify();
+        false
+    }
+
     pub fn initiate_connect_by_id_opts(
         &mut self,
         raw_id: String,
@@ -2042,6 +2046,9 @@ impl Client {
         if norm.is_empty() {
             self.connect_status = "Ingresá un ID válido.".into();
             cx.notify();
+            return;
+        }
+        if !self.ensure_logged_in_for_outgoing(cx) {
             return;
         }
         let dev_id = self.devices.iter().find(|d| normalize_conn_code(&d.public_code) == norm).map(|d| d.id);
@@ -2089,6 +2096,7 @@ impl Client {
 
         let base = self.base_url(cx);
         let q_id = raw_id.clone();
+        let user_token = self.auth.as_ref().map(|a| a.token.clone()).unwrap_or_default();
         self.connect_status = format!("Verificando disponibilidad de {raw_id}…");
         cx.notify();
 
@@ -2101,6 +2109,7 @@ impl Client {
                         .build()
                         .map_err(|e| e.to_string())?
                         .get(format!("{base}/api/v1/clients/lookup"))
+                        .bearer_auth(user_token)
                         .query(&[("connection_id", q_id.as_str())])
                         .send()
                         .map_err(|e| e.to_string())?;
@@ -2279,6 +2288,10 @@ impl Client {
         consent: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.ensure_logged_in_for_outgoing(cx) {
+            return;
+        }
+        let user_token = self.auth.as_ref().map(|a| a.token.clone()).unwrap_or_default();
         let norm = normalize_conn_code(&connection_id);
         if let Some(d) = self
             .devices
@@ -2314,6 +2327,8 @@ impl Client {
                         .build()
                         .map_err(|e| e.to_string())?
                         .post(format!("{base}/api/v1/sessions/connect-by-id"))
+                        // El servidor exige la sesión (conexiones salientes solo con cuenta).
+                        .bearer_auth(user_token)
                         .json(&DirectConnectRequest {
                             connection_id,
                             password,
@@ -2333,7 +2348,11 @@ impl Client {
                             .ok()
                             .and_then(|v| v.get("error")?.as_str().map(str::to_owned))
                             .unwrap_or(body);
-                        Err(msg)
+                        Err(if msg.starts_with("login_required") {
+                            "Iniciá sesión con tu cuenta de AgentDesk para conectarte a otros equipos.".to_string()
+                        } else {
+                            msg
+                        })
                     }
                 })
                 .await;
@@ -3133,7 +3152,21 @@ impl Client {
         }
     }
 
+    /// Con sesión iniciada, este equipo queda a nombre de la cuenta (si no tiene otro dueño).
+    pub fn claim_own_device(&mut self, cx: &mut Context<Self>) {
+        let Some(auth) = &self.auth else { return };
+        let local = self.local_device_id.zip(self.local_device_token.clone());
+        owner_claim::maybe_claim(
+            self.base_url(cx),
+            auth.token.clone(),
+            &auth.user.email,
+            local,
+            winsvc::ui_should_use_service(),
+        );
+    }
+
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.claim_own_device(cx);
         self.load_devices(cx);
         self.load_agenda_groups(cx);
         self.load_tickets(cx);

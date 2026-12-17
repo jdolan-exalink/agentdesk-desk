@@ -1786,3 +1786,22 @@ fn session_clipboard_paths() -> Option<Vec<std::path::PathBuf>> {
         agentdesk_capture::win::try_read_clipboard_paths()
     }
 }
+
+/// Deja este equipo a nombre del usuario con sesión iniciada (`/clients/claim`, prueba con
+/// el token del equipo). Así aparece en «Mis Dispositivos» de esa cuenta y de nadie más.
+/// Devuelve si quedó a su nombre (false: ya tiene otro dueño).
+pub async fn claim_own_device(server: &str, device_id: Uuid, device_token: &str, user_token: &str) -> Result<bool, String> {
+    let r = reqwest::Client::new()
+        .post(format!("{server}/api/v1/clients/claim"))
+        .bearer_auth(user_token)
+        .header("x-device-token", device_token)
+        .json(&serde_json::json!({ "device_id": device_id }))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
+    Ok(v.get("owned").and_then(|x| x.as_bool()).unwrap_or(false))
+}
