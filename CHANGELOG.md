@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.5 — 2026-12-17
+
+- Todas las apps quedan con el mismo número de versión (PC, Mac, Linux, Android y el cliente web).
+- Cliente web: desde la consola, «Conectar» en un equipo abre la sesión directo en su propia ventana. Si instalás el cliente web como app, la ventana sale sin barra de direcciones.
+- Cliente web: nuevo diseño con la estética de AgentDesk, lista de tus equipos y barra de herramientas que se esconde sola.
+
 ## 0.4.4 — 2026-12-16
 
 - Android: nuevo «📱 Compartir esta pantalla». El teléfono muestra un ID y una contraseña, como QuickSupport, y aparece en el servidor como equipo. Desde AgentDesk en la PC te conectás con esos datos y ves la pantalla del celular.
