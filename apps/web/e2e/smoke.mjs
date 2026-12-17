@@ -170,7 +170,7 @@ try {
   await page.click('.trow.folder:has-text("Sucursal Norte")', { button: 'right' });
   await menuItem('Compartir grupo').click();
   await page.fill('#share-email', 'ana@prueba');
-  await page.selectOption('#share-perm', 'full_control');
+  await page.click('#share-perm [data-perm=full_control]');
   await page.click('#share-add');
   await waitLog('"user_email":"ana@prueba","permission":"full_control"');
   await page.waitForSelector('#share-list li >> text=ana@prueba');
@@ -214,6 +214,7 @@ try {
   check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('nas') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
   const [cf, ini] = [await page.locator('#connect-form').boundingBox(), await page.locator('#inicio').boundingBox()];
   check(Math.abs(cf.y - ini.y) < 4 && cf.x < ini.x, 'Inicio: conectar a la izquierda y resumen a la derecha, alineados arriba');
+  check(await page.isVisible('#btn-web') && (await page.getAttribute('#btn-web', 'href')) === '/' && (await page.getAttribute('.rail-logo', 'href')) === '/', 'barra superior y logo del riel vuelven al sitio web');
   await page.click('.rail-btn[data-page="dispositivos"]');
   await page.waitForSelector('#inicio', { state: 'hidden' });
   check(await page.isVisible('#devices') && !(await page.isVisible('#connect-form')), 'volver a Dispositivos desde el riel');
