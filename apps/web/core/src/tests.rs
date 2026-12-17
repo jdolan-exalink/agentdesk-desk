@@ -1,0 +1,134 @@
+//! Interoperabilidad: el visor web contra un "equipo" hecho con las mismas piezas que usa
+//! agent-host (responder Noise + prueba de identidad Ed25519 + DataPacket).
+
+use super::*;
+use agentdesk_identity::DeviceIdentity;
+
+struct FakeHost {
+    hs: Option<NoiseHandshake>,
+    ch: Option<NoiseChannel>,
+    id: DeviceIdentity,
+}
+
+impl FakeHost {
+    fn new(id: DeviceIdentity) -> Self {
+        Self { hs: Some(NoiseHandshake::new_responder().unwrap()), ch: None, id }
+    }
+    fn answer(&mut self, m1: &[u8], proof: bool) -> Vec<u8> {
+        let hs = self.hs.as_mut().unwrap();
+        hs.read_message(m1).unwrap();
+        let p = if proof { self.id.noise_peer_proof(hs.local_static_public()) } else { vec![] };
+        hs.write_message(&p).unwrap()
+    }
+    fn finish(&mut self, m3: &[u8]) {
+        let mut hs = self.hs.take().unwrap();
+        hs.read_message(m3).unwrap();
+        self.ch = Some(hs.into_transport().unwrap());
+    }
+    fn send(&mut self, p: &DataPacket) -> Vec<u8> {
+        self.ch.as_mut().unwrap().encrypt(&p.encode().unwrap()).unwrap()
+    }
+    fn recv(&mut self, data: &[u8]) -> DataPacket {
+        DataPacket::decode(&self.ch.as_mut().unwrap().decrypt(data).unwrap()).unwrap()
+    }
+}
+
+fn connect() -> (Channel, FakeHost) {
+    let id = DeviceIdentity::generate();
+    let mut viewer = Channel::new(&id.public_key_hex().to_uppercase()).unwrap();
+    let mut host = FakeHost::new(id);
+    let m1 = viewer.hello().unwrap();
+    let m2 = host.answer(&m1, true);
+    let m3 = viewer.accept(&m2).unwrap();
+    host.finish(&m3);
+    assert!(viewer.is_ready());
+    (viewer, host)
+}
+
+#[test]
+fn handshake_and_input_reach_the_host() {
+    let (mut viewer, mut host) = connect();
+    for p in start_packets(1920, 75, 30) {
+        let sealed = viewer.seal(&p).unwrap();
+        assert!(matches!(host.recv(&sealed), DataPacket::Control(_)));
+    }
+    let sealed = viewer.seal(&input_packet(InputEvent::UnicodeChar { ch: 'ñ' })).unwrap();
+    match host.recv(&sealed) {
+        DataPacket::Input(InputEvent::UnicodeChar { ch }) => assert_eq!(ch, 'ñ'),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn rejects_wrong_or_missing_identity() {
+    let other = DeviceIdentity::generate();
+    let mut viewer = Channel::new(&other.public_key_hex()).unwrap();
+    let mut host = FakeHost::new(DeviceIdentity::generate());
+    let m2 = host.answer(&viewer.hello().unwrap(), true);
+    assert!(matches!(viewer.accept(&m2), Err(CoreError::Identity(_))));
+
+    let id = DeviceIdentity::generate();
+    let mut viewer = Channel::new(&id.public_key_hex()).unwrap();
+    let mut host = FakeHost::new(id);
+    let m2 = host.answer(&viewer.hello().unwrap(), false);
+    assert!(matches!(viewer.accept(&m2), Err(CoreError::Identity(_))));
+    assert!(!viewer.is_ready());
+}
+
+#[test]
+fn hybrid_tiles_are_decoded() {
+    let (mut viewer, mut host) = connect();
+    // Tile LZ4 2x1 en BGRA + tile "JPEG" (los bytes pasan tal cual al navegador).
+    let bgra = [1u8, 2, 3, 0, 4, 5, 6, 0];
+    let lz = lz4_flex::compress_prepend_size(&bgra);
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xD9];
+    let mut payload = vec![HYBRID_MAGIC, 0, 2, 0];
+    for (codec, x, y, w, h, data) in [(TILE_LZ4_BGRA, 0u16, 0u16, 2u16, 1u16, &lz), (TILE_JPEG, 2, 0, 2, 2, &jpeg)] {
+        payload.push(codec);
+        for v in [x, y, w, h] {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        payload.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        payload.extend_from_slice(data);
+    }
+    let frame = DataPacket::VideoFrame(VideoFrame {
+        seq: 7,
+        timestamp_ms: 0,
+        width: 4,
+        height: 2,
+        encoding: FrameEncoding::HybridTiles,
+        payload,
+    });
+    match viewer.open(&host.send(&frame)).unwrap() {
+        Event::Frame { seq, width, height, tiles } => {
+            assert_eq!((seq, width, height, tiles.len()), (7, 4, 2, 2));
+            assert_eq!(tiles[0].data, vec![3, 2, 1, 255, 6, 5, 4, 255]);
+            assert!(!tiles[0].jpeg && tiles[1].jpeg);
+            assert_eq!(tiles[1].data, jpeg);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn out_of_bounds_tile_is_rejected() {
+    let mut payload = vec![HYBRID_MAGIC, 0, 1, 0, TILE_JPEG];
+    for v in [3u16, 0, 2, 2] {
+        payload.extend_from_slice(&v.to_le_bytes());
+    }
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.push(0);
+    let f = VideoFrame { seq: 1, timestamp_ms: 0, width: 4, height: 2, encoding: FrameEncoding::HybridTiles, payload };
+    assert!(decode_frame(f).is_err());
+}
+
+#[test]
+fn control_messages_map_to_events() {
+    let (mut viewer, mut host) = connect();
+    let ping = host.send(&DataPacket::Control(ControlMessage::Ping { ts_ms: 42 }));
+    assert_eq!(viewer.open(&ping).unwrap(), Event::Ping { ts_ms: 42 });
+    let end = host.send(&DataPacket::Control(ControlMessage::Terminate { reason: "chau".into() }));
+    assert_eq!(viewer.open(&end).unwrap(), Event::End { reason: "chau".into() });
+    let big = host.send(&DataPacket::Control(ControlMessage::ClipboardText { text: "x".repeat(150_000) }));
+    assert!(matches!(viewer.open(&big).unwrap(), Event::Clipboard { text } if text.len() == 150_000));
+}
