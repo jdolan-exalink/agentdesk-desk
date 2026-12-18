@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.12 — 2026-12-18
+
+- Pestañas de conexión: muestran el nombre con el que agendaste el equipo; si no está agendado, su ID en vez del nombre de host.
+- Pestañas SSH de equipos sin agendar: nombre de host e IP de la red local (por ejemplo «cctv · 10.1.1.20 (SSH)»). SSH directo sin nombre guardado: el host o IP al que se conecta.
+
 ## 0.4.11 — 2026-12-18
 
 - Android: la app AgentDesk se vuelve a instalar sin el bloqueo de Play Protect («puede solicitar acceso a datos sensibles»). Compartir la pantalla del teléfono pasa a una app aparte, AgentDesk QuickSupport para Android, que es solo para ver.
