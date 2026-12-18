@@ -2412,7 +2412,8 @@ impl Client {
         for d in devs {
             let did = d.id;
             let online = d.status.to_lowercase().contains("online");
-            let is_sel = self.selected_device_id == Some(did);
+            let is_sel = self.selected_device_id == Some(did)
+                || self.dev_ctx_menu.as_ref().is_some_and(|m| m.device_id == Some(did));
             let ag = self.agenda.iter().find(|a| a.device_id == Some(did)).cloned();
             let aid = ag.as_ref().map(|a| a.id);
             let label = ag.as_ref().map(|a| a.alias.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| d.hostname.clone());
@@ -2457,7 +2458,6 @@ impl Client {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.selected_device_id = Some(did);
                             this.grp_ctx_menu = None;
                             this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                 pos: ev.position,
@@ -4316,7 +4316,8 @@ impl Client {
             for d in devs {
                 let did = d.id;
                 let online = d.status.to_lowercase().contains("online");
-                let is_sel = self.selected_device_id == Some(did);
+                let is_sel = self.selected_device_id == Some(did)
+                || self.dev_ctx_menu.as_ref().is_some_and(|m| m.device_id == Some(did));
                 let label = label_of(&d);
                 let aid = self.agenda.iter().find(|a| a.device_id == Some(did)).map(|a| a.id);
                 let (l1, l2, l3, l4) = (label.clone(), label.clone(), label.clone(), label.clone());
@@ -4457,7 +4458,6 @@ impl Client {
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                this.selected_device_id = Some(did);
                                 this.grp_ctx_menu = None;
                                 this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                     pos: ev.position,
@@ -4901,7 +4901,6 @@ impl Client {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.selected_device_id = None;
                     this.open_direct_menu(kind, id, ev.position, cx);
                 }),
             )
@@ -5151,7 +5150,6 @@ impl Client {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.selected_device_id = None;
                     this.open_direct_menu(kind, id, ev.position, cx);
                 }),
             )

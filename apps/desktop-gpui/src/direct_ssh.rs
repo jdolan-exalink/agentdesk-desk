@@ -49,8 +49,36 @@ impl Client {
         self.dssh_svc_host_in = mk(window, cx, "127.0.0.1 o LAN", "127.0.0.1".into(), false);
         self.dssh_svc_port_in = mk(window, cx, "Puerto", String::new(), false);
         self.dssh_svc_path_in = mk(window, cx, "/", "/".into(), false);
+        self.dssh_svc_editing = None;
         self.direct_ssh_edit = Some(id);
         self.dssh_host_in.update(cx, |st, cx| st.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Vacía el formulario de servicios del SSH directo y vuelve al modo "Agregar".
+    pub fn reset_direct_ssh_service_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dssh_svc_editing = None;
+        self.dssh_svc_scheme = "http".into();
+        self.dssh_svc_name_in.update(cx, |st, cx| st.set_value("", window, cx));
+        self.dssh_svc_host_in.update(cx, |st, cx| st.set_value("127.0.0.1", window, cx));
+        self.dssh_svc_port_in.update(cx, |st, cx| st.set_value("", window, cx));
+        self.dssh_svc_path_in.update(cx, |st, cx| st.set_value("/", window, cx));
+    }
+
+    /// Carga un servicio local del SSH directo en el formulario para editarlo.
+    pub fn begin_edit_direct_ssh_service(
+        &mut self,
+        svc: &crate::config::LocalServiceEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dssh_svc_editing = Some(svc.id);
+        self.dssh_svc_scheme = svc.scheme.clone();
+        let path = if svc.path.is_empty() { "/".to_string() } else { svc.path.clone() };
+        self.dssh_svc_name_in.update(cx, |st, cx| st.set_value(svc.name.clone(), window, cx));
+        self.dssh_svc_host_in.update(cx, |st, cx| st.set_value(svc.remote_host.clone(), window, cx));
+        self.dssh_svc_port_in.update(cx, |st, cx| st.set_value(svc.remote_port.to_string(), window, cx));
+        self.dssh_svc_path_in.update(cx, |st, cx| st.set_value(path, window, cx));
         cx.notify();
     }
 
@@ -270,6 +298,8 @@ impl Client {
         let mut svc_list = div().flex().flex_col().gap(px(4.));
         for svc in self.dssh_services.clone() {
             let sid = svc.id;
+            let editing_this = self.dssh_svc_editing == Some(sid);
+            let edit_src = svc.clone();
             let addr = if svc.scheme == "tcp" {
                 format!("tcp://{}:{}", svc.remote_host, svc.remote_port)
             } else {
@@ -284,15 +314,24 @@ impl Client {
                     .py(px(4.))
                     .rounded(px(7.))
                     .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.canvas))
+                    .border_color(rgb(if editing_this { p.accent } else { p.border }))
+                    .bg(rgb(if editing_this { p.active } else { p.canvas }))
                     .child(Icon::new(IconName::Globe).size(px(13.)).text_color(rgb(p.accent)))
                     .child(div().text_xs().font_semibold().child(svc.name))
                     .child(div().flex_1().truncate().text_size(px(10.5)).font_family(MONO).text_color(rgb(p.faint)).child(addr))
                     .child(
+                        icon_btn_sm(SharedString::from(format!("dssh-svc-ed-{sid}")), IconName::Pencil, "Editar", editing_this, p)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.begin_edit_direct_ssh_service(&edit_src, window, cx);
+                            })),
+                    )
+                    .child(
                         icon_btn_sm(SharedString::from(format!("dssh-svc-del-{sid}")), IconName::Trash, "Quitar", false, p)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.dssh_services.retain(|s| s.id != sid);
+                                if this.dssh_svc_editing == Some(sid) {
+                                    this.reset_direct_ssh_service_form(window, cx);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -361,30 +400,49 @@ impl Client {
                     .child(div().w(px(72.)).child(Input::new(&self.dssh_svc_port_in)))
                     .when(self.dssh_svc_scheme != "tcp", |d| d.child(div().w(px(78.)).child(Input::new(&self.dssh_svc_path_in))))
                     .child(
-                        ghost_btn("dssh-svc-add", Some(IconName::Plus), "Agregar", p).on_click(cx.listener(|this, _, window, cx| {
+                        ghost_btn(
+                            "dssh-svc-add",
+                            Some(if self.dssh_svc_editing.is_some() { IconName::Check } else { IconName::Plus }),
+                            if self.dssh_svc_editing.is_some() { "Listo" } else { "Agregar" },
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
                             let name = this.dssh_svc_name_in.read(cx).value();
                             let host = this.dssh_svc_host_in.read(cx).value();
                             let port = this.dssh_svc_port_in.read(cx).value();
                             let path = this.dssh_svc_path_in.read(cx).value();
                             match crate::service_proxy::normalize_service_inputs(&name, &this.dssh_svc_scheme, &host, &port, &path) {
                                 Ok((name, scheme, remote_host, remote_port, path)) => {
-                                    this.dssh_services.push(crate::config::LocalServiceEntry {
-                                        id: Uuid::new_v4(),
+                                    let entry = crate::config::LocalServiceEntry {
+                                        id: this.dssh_svc_editing.unwrap_or_else(Uuid::new_v4),
                                         name,
                                         scheme,
                                         remote_host,
                                         remote_port,
                                         path,
-                                    });
-                                    this.dssh_svc_name_in.update(cx, |st, cx| st.set_value("", window, cx));
-                                    this.dssh_svc_port_in.update(cx, |st, cx| st.set_value("", window, cx));
-                                    this.dssh_status.clear();
+                                    };
+                                    if let Some(slot) = this.dssh_services.iter_mut().find(|s| s.id == entry.id) {
+                                        *slot = entry;
+                                        this.dssh_status = "Servicio actualizado. Tocá Guardar para conservar los cambios.".into();
+                                    } else {
+                                        this.dssh_services.push(entry);
+                                        this.dssh_status.clear();
+                                    }
+                                    this.reset_direct_ssh_service_form(window, cx);
                                 }
                                 Err(e) => this.dssh_status = e,
                             }
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .when(self.dssh_svc_editing.is_some(), |d| {
+                        d.child(icon_btn_sm("dssh-svc-cancel", IconName::X, "Cancelar edición", false, p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.reset_direct_ssh_service_form(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
             );
 
         Some(

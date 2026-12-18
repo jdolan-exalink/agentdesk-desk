@@ -1133,7 +1133,6 @@ impl Client {
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                this.selected_device_id = Some(did);
                                 this.grp_ctx_menu = None;
                                 this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                     pos: ev.position,
@@ -1269,7 +1268,6 @@ impl Client {
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    this.selected_device_id = Some(did);
                                     this.grp_ctx_menu = None;
                                     this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                         pos: ev.position,
@@ -2179,7 +2177,6 @@ impl Client {
                                 MouseButton::Right,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     this.oc_selection = Some(crate::OcSelection::Device(did));
-                                    this.selected_device_id = Some(did);
                                     this.grp_ctx_menu = None;
                                     this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                         pos: ev.position,
@@ -2573,7 +2570,6 @@ impl Client {
                                         MouseButton::Right,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             this.oc_selection = Some(crate::OcSelection::Device(did));
-                                            this.selected_device_id = Some(did);
                                             this.grp_ctx_menu = None;
                                             this.dev_ctx_menu = Some(crate::DeviceContextMenu {
                                                 pos: ev.position,
