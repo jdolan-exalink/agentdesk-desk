@@ -1,0 +1,33 @@
+<!-- AgentDesk QuickSupport para Android: misma base de código que la app AgentDesk
+     (las clases van en ar.com.dolan.agentdesk.preview); build.ps1 la renombra a
+     ar.com.dolan.agentdesk.quicksupport. Mantené versionCode/versionName iguales a
+     ../AndroidManifest.xml. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ar.com.dolan.agentdesk.preview" android:versionCode="41200" android:versionName="0.4.11">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- Compartir esta pantalla (el teléfono como equipo remoto) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <application android:label="AgentDesk QS α" android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:icon="@drawable/agentdesk" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".QuickSupport" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".HostService" android:exported="false"
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Soporte remoto: mantiene el teléfono disponible para la conexión que la persona inició y acepta."/>
+        </service>
+        <!-- Sin el servicio de Accesibilidad HostInput (control remoto): con él, Play Protect
+             bloquea la app instalada desde la web. Este QuickSupport es solo para ver. -->
+    </application>
+</manifest>

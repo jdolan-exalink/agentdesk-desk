@@ -68,28 +68,43 @@ $classes="$out/classes-$([guid]::NewGuid().ToString('N'))"
 New-Item -Type Directory $classes | Out-Null
 $src=(Get-ChildItem "$PSScriptRoot/src" -Recurse -Filter '*.java').FullName
 Invoke-Checked "$bt/aapt2.exe" compile --dir "$PSScriptRoot/res" -o "$out/res.zip"
-# Release: paquete ar.com.dolan.agentdesk y etiqueta «AgentDesk». Las clases Java siguen en
-# ar.com.dolan.agentdesk.preview; --rename-manifest-package solo cambia el id de la app.
-$manifest="$PSScriptRoot/AndroidManifest.xml"
-$rename=@()
-if ($release) {
-    $manifest="$out/AndroidManifest.release.xml"
-    (Get-Content -Raw "$PSScriptRoot/AndroidManifest.xml").Replace('android:label="AgentDesk α"','android:label="AgentDesk"') | Set-Content -NoNewline -Encoding utf8NoBOM $manifest
-    $rename=@('--rename-manifest-package','ar.com.dolan.agentdesk')
-}
-Invoke-Checked "$bt/aapt2.exe" link --manifest $manifest @rename -I $jar -A $web -o "$out/unsigned.apk" "$out/res.zip"
 Invoke-Checked "$Jdk/bin/javac.exe" --release 8 -encoding UTF-8 -cp "$jar;$($jars -join ';')" -d $classes $src
 Invoke-Checked "$Jdk/bin/jar.exe" cf "$out/classes.jar" -C $classes .
 Invoke-Checked "$Jdk/bin/java.exe" -cp "$bt/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output $out "$out/classes.jar" $jars
-Invoke-Checked "$Jdk/bin/jar.exe" uf "$out/unsigned.apk" -C $out classes.dex
-Invoke-Checked "$bt/zipalign.exe" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 if(!$release -and !(Test-Path $Keystore)){
     Invoke-Checked "$Jdk/bin/keytool.exe" -genkeypair -keystore $Keystore -alias preview -storepass android -keypass android -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=AgentDesk Local Preview'
 }
 # El nombre sale de android:versionName del manifiesto.
 $ver=([xml](Get-Content -Raw "$PSScriptRoot/AndroidManifest.xml")).manifest.versionName
-$apk=if($release){New-Item -Force -Type Directory "$dist/release" | Out-Null; "$dist/release/AgentDesk-v$ver-android.apk"}else{"$dist/AgentDesk-$ver-preview.apk"}
-Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass $ksPass --out $apk "$out/aligned.apk"
-Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" verify --verbose $apk
-Invoke-Checked "$bt/zipalign.exe" -c 4 $apk
-Get-FileHash $apk | Format-List
+$qsVer=([xml](Get-Content -Raw "$PSScriptRoot/quicksupport/AndroidManifest.xml")).manifest.versionName
+if($qsVer -ne $ver){ throw "quicksupport/AndroidManifest.xml tiene ${qsVer} y AndroidManifest.xml ${ver}; tienen que ir iguales" }
+if($release){ New-Item -Force -Type Directory "$dist/release" | Out-Null }
+# Dos apps con el mismo código: AgentDesk (conectarse a equipos; sin accesibilidad ni captura,
+# para que Play Protect no la bloquee) y AgentDesk QuickSupport (compartir la pantalla del
+# teléfono). Las clases Java siguen en ar.com.dolan.agentdesk.preview; --rename-manifest-package
+# solo cambia el id de la app.
+$apps=@(
+    @{ manifest="$PSScriptRoot/AndroidManifest.xml"; dev='AgentDesk α'; label='AgentDesk'; id='ar.com.dolan.agentdesk'; devId=$null;
+       apk=if($release){"$dist/release/AgentDesk-v$ver-android.apk"}else{"$dist/AgentDesk-$ver-preview.apk"} },
+    @{ manifest="$PSScriptRoot/quicksupport/AndroidManifest.xml"; dev='AgentDesk QS α'; label='AgentDesk QuickSupport'; id='ar.com.dolan.agentdesk.quicksupport'; devId='ar.com.dolan.agentdesk.quicksupport.preview';
+       apk=if($release){"$dist/release/AgentDesk-QuickSupport-v$ver-android.apk"}else{"$dist/AgentDesk-QuickSupport-$ver-preview.apk"} }
+)
+foreach($a in $apps){
+    $manifest=$a.manifest
+    $rename=@()
+    if ($release) {
+        $manifest="$out/AndroidManifest.$($a.id).xml"
+        (Get-Content -Raw $a.manifest).Replace("android:label=`"$($a.dev)`"","android:label=`"$($a.label)`"") | Set-Content -NoNewline -Encoding utf8NoBOM $manifest
+        $rename=@('--rename-manifest-package',$a.id)
+    } elseif ($a.devId) {
+        $rename=@('--rename-manifest-package',$a.devId)
+    }
+    Invoke-Checked "$bt/aapt2.exe" link --manifest $manifest @rename -I $jar -A $web -o "$out/unsigned.apk" "$out/res.zip"
+    Invoke-Checked "$Jdk/bin/jar.exe" uf "$out/unsigned.apk" -C $out classes.dex
+    Invoke-Checked "$bt/zipalign.exe" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
+    $apk=$a.apk
+    Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass $ksPass --out $apk "$out/aligned.apk"
+    Invoke-Checked "$Jdk/bin/java.exe" -jar "$bt/lib/apksigner.jar" verify --verbose $apk
+    Invoke-Checked "$bt/zipalign.exe" -c 4 $apk
+    Get-FileHash $apk | Format-List
+}

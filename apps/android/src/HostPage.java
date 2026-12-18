@@ -14,17 +14,21 @@ final class HostPage implements HostService.Listener {
     final Main m;
     private HostService.Pending asked;
     private AlertDialog dialog;
-    private final long openedAt=android.os.SystemClock.elapsedRealtime();
+    private final long openedAt;
 
-    private HostPage(Main main){m=main;}
+    private HostPage(Main main,boolean starting){m=main;openedAt=starting?android.os.SystemClock.elapsedRealtime():0;}
 
     /** Abre la pantalla y, si no estaba, arranca el servicio. */
-    static void open(Main m){
-        if(Build.VERSION.SDK_INT>=33&&m.checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-            m.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},53);
-        HostService s=HostService.running;
-        if(s==null||!m.base.equals(s.base))HostService.start(m,m.base);
-        HostPage p=new HostPage(m);
+    static void open(Main m){open(m,true);}
+    /** `start` false: solo muestra el estado (QuickSupport después de «Dejar de compartir»). */
+    static void open(Main m,boolean start){
+        if(start){
+            if(Build.VERSION.SDK_INT>=33&&m.checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                m.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},53);
+            HostService s=HostService.running;
+            if(s==null||!m.base.equals(s.base))HostService.start(m,m.base);
+        }
+        HostPage p=new HostPage(m,start&&HostService.running==null);
         m.initPage();
         m.hostPage=p;
         HostService.listener=p;
@@ -46,7 +50,8 @@ final class HostPage implements HostService.Listener {
         body.removeAllViews();
         LinearLayout top=m.add(body,m.box(true),0);
         m.add(top,m.text("Compartir esta pantalla",22,Main.INK,true),1);
-        m.add(top,m.button("Volver",false,this::back),0);
+        if(!m.quickSupport())m.add(top,m.button("Volver",false,this::back),0);
+        m.add(body,m.text(m.appName()+" · v"+Updater.installed(m),12,Main.MUTED,false),0);
         m.gap(body,12);
         if(s==null&&android.os.SystemClock.elapsedRealtime()-openedAt<4000){
             m.add(body,m.text("Iniciando…",16,Main.MUTED,false),0);
@@ -87,7 +92,9 @@ final class HostPage implements HostService.Listener {
         }
         m.gap(body,22);
         m.add(body,m.text("CONTROL REMOTO",12,Main.MUTED,true),0);m.gap(body,6);
-        if(HostInput.enabled()){
+        if(!HostInput.declared(m)){
+            m.add(body,m.text("Solo ver: el técnico ve tu pantalla y te guía, pero no puede tocar ni escribir.",15,Main.MUTED,false),0);
+        }else if(HostInput.enabled()){
             m.add(body,m.text("✓ Activado: el técnico puede tocar, deslizar, volver atrás y escribir.",15,Main.GREEN,false),0);
         }else{
             m.add(body,m.text("Sin esto el técnico solo ve la pantalla. Android pide activarlo a mano una vez: "+
@@ -116,7 +123,7 @@ final class HostPage implements HostService.Listener {
     private void askConsent(HostService s,HostService.Pending p){
         asked=p;
         if(dialog!=null)dialog.dismiss();
-        TextView msg=m.text(p.technician+" quiere "+(p.control?"ver y controlar":"ver")+" este teléfono.\n\n"+
+        TextView msg=m.text(p.technician+" quiere "+(p.control&&HostInput.declared(m)?"ver y controlar":"ver")+" este teléfono.\n\n"+
             "Aceptá solo si esperabas esta ayuda. Después Android te pide confirmar que compartís la pantalla"+
             (Build.VERSION.SDK_INT>=34?" (elegí «Pantalla completa»).":"."),15,Main.INK,false);
         msg.setPadding(m.dp(22),m.dp(14),m.dp(22),0);

@@ -67,7 +67,7 @@ final class Updater {
     }
 
     Info fetch(String host) throws Exception {
-        Request rq = new Request.Builder().url(host + "/api/v1/updates/android").build();
+        Request rq = new Request.Builder().url(host + "/api/v1/updates/" + app.updateProduct()).build();
         String body;
         try (Response r = app.http.newCall(rq).execute()) {
             if (r.code() == 404) return null;
@@ -78,7 +78,7 @@ final class Updater {
         String payload = signed.getString("payload");
         if (!Release.verify(payload.getBytes(StandardCharsets.UTF_8), Release.hex(signed.getString("signature")), Release.PUBKEY_HEX)) throw new SecurityException();
         JSONObject p = new JSONObject(payload);
-        if (!"android".equals(p.optString("product"))) throw new SecurityException();
+        if (!app.updateProduct().equals(p.optString("product"))) throw new SecurityException();
         Info i = new Info();
         i.version = p.getString("version");
         i.filename = p.getString("filename");
@@ -108,12 +108,12 @@ final class Updater {
     void start(String host, Info i) {
         if (Build.VERSION.SDK_INT >= 26 && !app.getPackageManager().canRequestPackageInstalls()) {
             new AlertDialog.Builder(app).setTitle("Permitir actualizaciones")
-                .setMessage("Para instalar la versión nueva, Android pide permitir que AgentDesk instale apps. Activalo y volvé.")
+                .setMessage("Para instalar la versión nueva, Android pide permitir que " + app.appName() + " instale apps. Activalo y volvé.")
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Abrir ajustes", (d, w) -> {
                     try {
                         app.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.getPackageName())));
-                    } catch (Exception e) { app.notifyUser("Abrí Ajustes › Apps › AgentDesk › Instalar apps desconocidas."); }
+                    } catch (Exception e) { app.notifyUser("Abrí Ajustes › Apps › " + app.appName() + " › Instalar apps desconocidas."); }
                 }).show();
             return;
         }

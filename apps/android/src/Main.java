@@ -66,7 +66,7 @@ public class Main extends Activity {
     }
     void notifyUser(String s){
         if(!isFinishing()&&!isDestroyed()&&foreground)
-            new AlertDialog.Builder(this).setTitle("AgentDesk · beta 1").setMessage(s).setPositiveButton("Aceptar",null).show();
+            new AlertDialog.Builder(this).setTitle(appName()+" "+Updater.installed(this)).setMessage(s).setPositiveButton("Aceptar",null).show();
     }
     void initPage(){
         hostPage=null;
@@ -91,14 +91,20 @@ public class Main extends Activity {
             v.setPadding(l,t,r,b);return i;
         });
         setContentView(root);home();
-        if(getIntent().getBooleanExtra("host",false))HostPage.open(this);
+        if(!quickSupport()&&getIntent().getBooleanExtra("host",false))HostPage.open(this);
         updater=new Updater(this);updater.check(false);
     }
+    /** Las sobrescribe QuickSupport (la otra app: solo compartir la pantalla del teléfono). */
+    boolean quickSupport(){return false;}
+    String appName(){return "AgentDesk";}
+    /** Producto del manifiesto de actualización (`/api/v1/updates/<producto>`). */
+    String updateProduct(){return "android";}
     void home(){
         initPage();
         LinearLayout brand=add(body,box(true),0);
         ImageView logo=new ImageView(this);logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
-        brand.addView(logo,dp(32),dp(32));add(brand,text("  AgentDesk",20,INK,true),1);
+        brand.addView(logo,dp(32),dp(32));add(brand,text("  AgentDesk",20,INK,true),0);
+        TextView version=add(brand,text("  v"+Updater.installed(this),13,MUTED,false),1);version.setSingleLine();
         add(brand,button(token.isEmpty()?"Ingresar":"Cuenta",false,()->{if(token.isEmpty())login();else account();}),0);
         gap(body,21);add(body,text("Dispositivos",27,INK,true),0);
         gap(body,10);
@@ -110,7 +116,6 @@ public class Main extends Activity {
             }
             add(body,button("Conectar por ID",true,()->connectDialog(null)),0);
             gap(body,10);add(body,button("Abrir mi libreta",false,this::login),0);
-            gap(body,10);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
             add(body,button("Cambiar servidor",false,this::changeServer),0);
@@ -130,7 +135,6 @@ public class Main extends Activity {
         String[] names={"Todos","Favoritos","Recientes"};
         for(int i=0;i<3;i++){final int f=i;add(tabs,button(names[i],filter==i,()->{filter=f;home();}),1);}
         rows=add(body,box(false),0);renderRows();
-        gap(body,16);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
         LinearLayout actions=add(root,box(true),0);actions.setPadding(dp(12),dp(8),dp(12),dp(8));
         add(actions,button("Actualizar",false,()->sync(false)),1);
         add(actions,button("Conectar por ID",true,()->connectDialog(null)),2);
@@ -164,7 +168,8 @@ public class Main extends Activity {
                 TextView dot=text("●  ",17,online(d)?GREEN:MUTED,false);add(item,dot,0);
                 LinearLayout name=add(item,box(false),1);
                 add(name,text(d.optString("title"),16,INK,true),0);
-                add(name,text(d.optString("os_name")+"  ·  "+(online(d)?"En línea":"Sin conexión"),12,MUTED,false),0);
+                add(name,text(d.optString("os_name")+"  ·  "+(online(d)?"En línea":"Sin conexión")+
+                    (d.isNull("agent_version")||d.optString("agent_version").isEmpty()?"":"  ·  v"+d.optString("agent_version")),12,MUTED,false),0);
                 item.setOnClickListener(v->detail(d));
                 TextView star=add(item,button(fav(d)?"★":"☆",false,()->{
                     prefs.edit().putBoolean(pref(d,"fav"),!fav(d)).apply();renderRows();
@@ -176,7 +181,7 @@ public class Main extends Activity {
     }
     void detail(JSONObject d){
         String details=d.optString("hostname")+"  ·  "+d.optString("os_name")+
-            "\nID  "+d.optString("public_code")+"\n"+d.optString("folder")+"\nAgente  "+d.optString("agent_version");
+            "\nID  "+d.optString("public_code")+"\n"+d.optString("folder")+"\nVersión  "+d.optString("agent_version");
         JSONArray ips=d.optJSONArray("lan_ips");
         if(ips!=null&&ips.length()>0)details+="\nIP  "+ips.optString(0);
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(d.optString("title")).setNegativeButton("Volver",null);
@@ -289,7 +294,7 @@ public class Main extends Activity {
         }));
     }
     void account(){
-        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\n"+Updater.installed(this)+" · Favoritos locales")
+        new AlertDialog.Builder(this).setTitle(user).setMessage(base+"\nVersión "+Updater.installed(this)+" · Favoritos locales")
             .setNegativeButton("Volver",null).setNeutralButton("Actualizar app",(a,i)->updater.check(true)).setPositiveButton("Cerrar sesión",(a,i)->{
                 String old=token,host=base;
                 jobs.execute(()->{try{api(host,"auth/logout",old,new JSONObject());}catch(Exception ignored){}});
