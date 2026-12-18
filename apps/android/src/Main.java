@@ -66,7 +66,7 @@ public class Main extends Activity {
     }
     void notifyUser(String s){
         if(!isFinishing()&&!isDestroyed()&&foreground)
-            new AlertDialog.Builder(this).setTitle("AgentDesk "+Updater.installed(this)).setMessage(s).setPositiveButton("Aceptar",null).show();
+            new AlertDialog.Builder(this).setTitle(appName()+" "+Updater.installed(this)).setMessage(s).setPositiveButton("Aceptar",null).show();
     }
     void initPage(){
         hostPage=null;
@@ -91,9 +91,14 @@ public class Main extends Activity {
             v.setPadding(l,t,r,b);return i;
         });
         setContentView(root);home();
-        if(getIntent().getBooleanExtra("host",false))HostPage.open(this);
+        if(!quickSupport()&&getIntent().getBooleanExtra("host",false))HostPage.open(this);
         updater=new Updater(this);updater.check(false);
     }
+    /** Las sobrescribe QuickSupport (la otra app: solo compartir la pantalla del teléfono). */
+    boolean quickSupport(){return false;}
+    String appName(){return "AgentDesk";}
+    /** Producto del manifiesto de actualización (`/api/v1/updates/<producto>`). */
+    String updateProduct(){return "android";}
     void home(){
         initPage();
         LinearLayout brand=add(body,box(true),0);
@@ -111,7 +116,6 @@ public class Main extends Activity {
             }
             add(body,button("Conectar por ID",true,()->connectDialog(null)),0);
             gap(body,10);add(body,button("Abrir mi libreta",false,this::login),0);
-            gap(body,10);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
             gap(body,24);add(body,text("SERVIDOR",12,MUTED,true),0);
             gap(body,6);add(body,text(base,15,INK,false),0);gap(body,8);
             add(body,button("Cambiar servidor",false,this::changeServer),0);
@@ -131,7 +135,6 @@ public class Main extends Activity {
         String[] names={"Todos","Favoritos","Recientes"};
         for(int i=0;i<3;i++){final int f=i;add(tabs,button(names[i],filter==i,()->{filter=f;home();}),1);}
         rows=add(body,box(false),0);renderRows();
-        gap(body,16);add(body,button("📱 Compartir esta pantalla",false,()->HostPage.open(this)),0);
         LinearLayout actions=add(root,box(true),0);actions.setPadding(dp(12),dp(8),dp(12),dp(8));
         add(actions,button("Actualizar",false,()->sync(false)),1);
         add(actions,button("Conectar por ID",true,()->connectDialog(null)),2);

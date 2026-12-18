@@ -99,8 +99,10 @@ public class HostService extends Service implements HostSession.Owner {
 
     // ------------------------------------------------------------ notificaciones
     private PendingIntent openApp(boolean ask){
-        Intent i=new Intent(this,Main.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("host",true);
+        // La actividad de esta app (QuickSupport; Main en compilaciones viejas).
+        Intent i=getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if(i==null)i=new Intent(this,Main.class);
+        i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("host",true);
         return PendingIntent.getActivity(this,ask?2:1,i,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
     }
     private Notification note(){
