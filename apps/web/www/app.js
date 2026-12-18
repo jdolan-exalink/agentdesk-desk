@@ -604,7 +604,7 @@ $('btn-install').onclick = async () => { if (!deferredInstall) return; deferredI
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
-$('version').textContent = 'v' + APP_VERSION;
+for (const el of document.querySelectorAll('[data-app-version]')) el.textContent = 'v' + APP_VERSION;
 coreReady = init();
 coreReady.then(() => { $('connect-btn').disabled = false; })
   .catch(() => toast('Este navegador no puede ejecutar WebAssembly.', true));
