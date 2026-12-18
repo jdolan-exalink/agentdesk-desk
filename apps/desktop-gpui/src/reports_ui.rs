@@ -428,6 +428,34 @@ impl Client {
             .filter(|s| !s.is_empty())
     }
 
+    /// Nombre de la pestaña de una conexión de pantalla: alias de la agenda; si no está
+    /// agendado, el ID del equipo («322 263 248»); `fallback` si tampoco se conoce.
+    pub(crate) fn screen_tab_name(&self, did: Uuid, fallback: &str) -> String {
+        self.agenda_alias(did)
+            .or_else(|| Some(self.device_code(did, "")).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Nombre de la pestaña SSH por el agente: alias de la agenda; si no está agendado, el
+    /// hostname y la IP de la red local («cctv · 10.1.1.20»).
+    pub(crate) fn ssh_tab_name(&self, did: Uuid, hostname: &str) -> String {
+        if let Some(a) = self.agenda_alias(did) {
+            return a;
+        }
+        let d = self.devices.iter().find(|d| d.id == did);
+        let host = d.map(|d| d.hostname.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| hostname.trim().to_string());
+        let ip = d.and_then(|d| {
+            let ips: Vec<&str> = d.lan_ips.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            ips.iter().find(|s| s.parse::<std::net::Ipv4Addr>().is_ok()).or(ips.first()).map(|s| s.to_string())
+        });
+        match ip {
+            Some(ip) if !host.is_empty() => format!("{host} · {ip}"),
+            Some(ip) => ip,
+            None if !host.is_empty() => host,
+            None => self.device_code(did, ""),
+        }
+    }
+
     /// ID del equipo agrupado («322 263 248»), o vacío si no se conoce.
     pub(crate) fn device_code(&self, did: Uuid, fallback: &str) -> String {
         let raw = self

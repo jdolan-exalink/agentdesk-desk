@@ -38,6 +38,9 @@ const LINE_H: f32 = 19.;
 pub struct SshLaunch {
     pub device_id: Uuid,
     pub hostname: String,
+    /// Nombre de la pestaña (sin « (SSH)»): alias de la agenda, o hostname + IP si no está
+    /// agendado. Vacío = `hostname`.
+    pub tab_label: String,
     pub public_code: String,
     pub user: String,
     pub device_password: Option<String>,
@@ -1033,7 +1036,8 @@ impl SshTerm {
     }
 
     pub fn label(&self) -> String {
-        format!("{} (SSH)", self.launch.hostname)
+        let name = if self.launch.tab_label.trim().is_empty() { &self.launch.hostname } else { &self.launch.tab_label };
+        format!("{name} (SSH)")
     }
     pub fn is_live(&self) -> bool {
         self.phase == Phase::Live
@@ -3129,6 +3133,7 @@ mod tests {
             let l = SshLaunch {
                 device_id: Uuid::nil(),
                 hostname: "demo".into(),
+                tab_label: String::new(),
                 public_code: "DEMO".into(),
                 user: "juan".into(),
                 device_password: None,
@@ -3194,6 +3199,7 @@ mod tests {
         let l = SshLaunch {
             device_id: Uuid::nil(),
             hostname: "demo".into(),
+                tab_label: String::new(),
             public_code: "DEMO".into(),
             user: "juan".into(),
             device_password: None,
@@ -3280,6 +3286,7 @@ mod tests {
             let l = SshLaunch {
                 device_id: Uuid::nil(),
                 hostname: "demo".into(),
+                tab_label: String::new(),
                 public_code: "DEMO".into(),
                 user: "juan".into(),
                 device_password: None,
