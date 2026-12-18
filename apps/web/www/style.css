@@ -160,9 +160,9 @@ dialog .card { box-shadow: var(--shadow-lg); }
 .badge.ok { color: var(--ok); } .badge.warn { color: var(--warn); }
 .ver { font: 12px var(--mono); color: var(--muted); } .ver.old { color: #F97316; }
 .trow .acts { display: flex; justify-content: flex-end; }
-@media (max-width: 1100px) { .trow { grid-template-columns: minmax(200px, 1fr) 128px 140px 150px 40px; } .trow .vercol, .trow.dev > .ver, .trow.dev > span:nth-child(5) { display: none; } }
-@media (max-width: 880px) { .trow { grid-template-columns: minmax(180px, 1fr) 120px 140px 40px; } .trow .type { display: none; } }
-@media (max-width: 620px) { .trow { grid-template-columns: minmax(0, 1fr) 110px 40px; } .trow .id { display: none; } .trow.dev { padding-left: 22px; } }
+@media (max-width: 1100px) { .trow { grid-template-columns: minmax(180px, 1fr) 124px 136px 116px 60px 40px; } }
+@media (max-width: 880px) { .trow { grid-template-columns: minmax(150px, 1fr) 120px 116px 60px 40px; } .trow .type { display: none; } }
+@media (max-width: 620px) { .trow { grid-template-columns: minmax(0, 1fr) 110px 40px; } .trow .id, .trow .vercol, .trow.dev > span:nth-child(5) { display: none; } .trow.dev { padding-left: 22px; } }
 
 /* Panel de detalles (como el cajón del escritorio) */
 #drawer { width: 330px; flex: none; border-left: 1px solid var(--border); background: var(--win); display: flex; flex-direction: column; }
@@ -221,7 +221,8 @@ dialog p { margin: 0; }
 #home.logged .main { overflow: auto; }
 #home.logged .top .brand, #home.logged #me, #home.logged #btn-console, #home.logged #btn-theme { display: none; }
 .top .brand { display: inline-flex; align-items: center; gap: 8px; }
-.page-title { font-size: 15px; min-width: 140px; }
+.page-title { font-size: 15px; }
+.app-ver { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
 .rail { width: 60px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0 12px; background: var(--win); border-right: 1px solid var(--border); }
 .rail-logo { position: relative; display: block; margin-bottom: 14px; }
 .rail-logo img { display: block; border-radius: 8px; }

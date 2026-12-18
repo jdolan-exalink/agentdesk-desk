@@ -125,6 +125,7 @@
     <span class="brand"><img src="icons/icon.svg" alt="" width="28" height="28">
     <strong>AgentDesk</strong><span class="faint">Web</span></span>
     <strong id="page-title" class="page-title" hidden></strong>
+    <span class="app-ver" data-app-version title="Versión del cliente web"></span>
     <span class="grow"></span>
     <a id="btn-web" class="chip" href="/" title="Volver al sitio web"><svg><use href="#i-globe"/></svg><span>Sitio web</span></a>
     <a id="me" class="chip" href="/login?next=/app/cliente/" title="Iniciar sesión"><svg><use href="#i-user"/></svg><span>Iniciar sesión</span></a>
@@ -192,13 +193,13 @@
       </div>
     </section>
   </div>
-  <footer class="faint"><svg><use href="#i-lock"/></svg> Cifrado de punta a punta con el equipo · <span id="version"></span></footer>
+  <footer class="faint"><svg><use href="#i-lock"/></svg> Cifrado de punta a punta con el equipo · <span data-app-version></span></footer>
   </div>
 </main>
 
 <!-- Menú de la cuenta (avatar del riel) -->
 <div id="account-menu" class="menu account" hidden>
-  <div class="menu-header"><span class="rail-avatar big"><span id="acc-initials"></span></span><span><strong id="acc-name"></strong><small id="acc-email"></small></span></div>
+  <div class="menu-header"><span class="rail-avatar big"><span id="acc-initials"></span></span><span><strong id="acc-name"></strong><small id="acc-email"></small><small>Cliente web <span data-app-version></span></small></span></div>
   <button class="menu-item" id="acc-theme" type="button"><svg><use href="#i-sun"/></svg><span>Tema claro u oscuro</span></button>
   <a class="menu-item" href="/app#password"><svg><use href="#i-key"/></svg><span>Cambiar contraseña</span></a>
   <a class="menu-item" href="/app"><svg><use href="#i-grid"/></svg><span>Consola completa</span></a>
