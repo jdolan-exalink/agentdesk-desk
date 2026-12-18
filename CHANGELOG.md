@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.10 — 2026-12-18
+
+- Cliente web: desaparece el cartel rojo «Inactivo» / «Hace N h» que aparecía arriba a la derecha; el estado de cada equipo vuelve a su fila de la lista.
+
 ## 0.4.9 — 2026-12-17
 
 - Cliente web: terminal SSH en el navegador para los servidores Linux. En la consola, «Conectar» en un servidor Linux abre directamente la terminal.
