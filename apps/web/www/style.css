@@ -324,7 +324,7 @@ dialog p { margin: 0; }
 
 /* Chat, acciones e información del equipo (visor) */
 .badge-host { position: relative; }
-.badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--err); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.count-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--err); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
 @media (min-width: 900px) {
   #viewer.with-chat #stage { right: 440px; }
   #viewer.with-chat .dock { left: calc((100vw - 440px) / 2); }
