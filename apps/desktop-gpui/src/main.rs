@@ -2733,11 +2733,12 @@ impl Client {
                 .map(|d| d.id),
             None => None,
         };
-        // La pestaña lleva el nombre de la agenda (como la lista de Dispositivos), no el
-        // hostname que reporta el equipo.
-        let label = resolved_device_id
-            .and_then(|id| self.agenda_alias(id))
-            .unwrap_or(label);
+        // La pestaña lleva el nombre de la agenda (como la lista de Dispositivos); si el
+        // equipo no está agendado, su ID, no el hostname que reporta.
+        let label = match resolved_device_id {
+            Some(id) => self.screen_tab_name(id, &label),
+            None => label,
+        };
         let launch = ViewerLaunch {
             session_id,
             ws_url,
@@ -8359,6 +8360,7 @@ fn main() {
             let launch = crate::ssh_term::SshLaunch {
                 device_id: Uuid::nil(),
                 hostname: addr.clone(),
+                tab_label: String::new(),
                 public_code: "DEMO".into(),
                 user,
                 device_password: None,
