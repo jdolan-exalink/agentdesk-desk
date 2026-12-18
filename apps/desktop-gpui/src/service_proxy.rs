@@ -165,6 +165,8 @@ pub struct ServicePopupState {
     pub adhoc_port_in: Entity<InputState>,
     pub adhoc_path_in: Entity<InputState>,
     pub pending_launch: Option<PendingLaunch>,
+    /// Servicio con el "¿Eliminar?" a la vista (segundo clic confirma).
+    pub confirm_delete: Option<Uuid>,
 }
 
 fn ws_base(server: &str) -> String {
@@ -604,6 +606,7 @@ impl Client {
             adhoc_port_in: mk(window, cx, "Ej. 5000", "", false),
             adhoc_path_in: mk(window, cx, "/ (opcional)", "/", false),
             pending_launch: None,
+            confirm_delete: None,
         });
         cx.notify();
 
@@ -682,6 +685,7 @@ impl Client {
             adhoc_port_in: mk(window, cx, "Ej. 5000", "", false),
             adhoc_path_in: mk(window, cx, "/ (opcional)", "/", false),
             pending_launch: None,
+            confirm_delete: None,
         });
         cx.notify();
     }
@@ -1256,6 +1260,7 @@ impl Client {
             };
 
         let base = self.base_url(cx);
+        let editing = self.edit_svc_editing;
         self.edit_svc_status = "Guardando servicio…".into();
         cx.notify();
 
@@ -1270,11 +1275,15 @@ impl Client {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::builder()
+                    let c = reqwest::blocking::Client::builder()
                         .timeout(Duration::from_secs(15))
                         .build()
-                        .map_err(|e| e.to_string())?
-                        .post(format!("{base}/api/v1/devices/{did}/services"))
+                        .map_err(|e| e.to_string())?;
+                    let rb = match editing {
+                        Some(sid) => c.patch(format!("{base}/api/v1/devices/{did}/services/{sid}")),
+                        None => c.post(format!("{base}/api/v1/devices/{did}/services")),
+                    };
+                    let r = rb
                         .bearer_auth(tok)
                         .json(&req)
                         .send()
@@ -1293,10 +1302,14 @@ impl Client {
             this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(svc) => {
-                        this.edit_services.push(svc);
-                        this.edit_svc_status = "Servicio guardado en la agenda.".into();
-                        this.edit_svc_name_in.update(cx, |st, cx| st.set_value("", window, cx));
-                        this.edit_svc_port_in.update(cx, |st, cx| st.set_value("", window, cx));
+                        if let Some(slot) = this.edit_services.iter_mut().find(|s| s.id == svc.id) {
+                            *slot = svc;
+                            this.edit_svc_status = "Cambios guardados.".into();
+                        } else {
+                            this.edit_services.push(svc);
+                            this.edit_svc_status = "Servicio guardado en la agenda.".into();
+                        }
+                        this.reset_edit_service_form(window, cx);
                     }
                     Err(e) => {
                         this.edit_svc_status = format!("Error: {e}");
@@ -1309,9 +1322,35 @@ impl Client {
         .detach();
     }
 
+    /// Vacía el formulario de servicios de Propiedades y vuelve al modo "Agregar".
+    fn reset_edit_service_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_svc_editing = None;
+        self.edit_svc_scheme = "http".into();
+        self.edit_svc_name_in.update(cx, |st, cx| st.set_value("", window, cx));
+        self.edit_svc_host_in.update(cx, |st, cx| st.set_value("127.0.0.1", window, cx));
+        self.edit_svc_port_in.update(cx, |st, cx| st.set_value("", window, cx));
+        self.edit_svc_path_in.update(cx, |st, cx| st.set_value("/", window, cx));
+    }
+
+    /// Carga un servicio agendado en el formulario de Propiedades para editarlo.
+    pub fn begin_edit_device_service(&mut self, svc: &ServiceItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_svc_editing = svc.id;
+        self.edit_svc_scheme = svc.scheme.clone();
+        let path = if svc.path.is_empty() { "/".to_string() } else { svc.path.clone() };
+        self.edit_svc_name_in.update(cx, |st, cx| st.set_value(svc.name.clone(), window, cx));
+        self.edit_svc_host_in.update(cx, |st, cx| st.set_value(svc.remote_host.clone(), window, cx));
+        self.edit_svc_port_in.update(cx, |st, cx| st.set_value(svc.remote_port.to_string(), window, cx));
+        self.edit_svc_path_in.update(cx, |st, cx| st.set_value(path, window, cx));
+        self.edit_svc_status = format!("Editando «{}». Cambiá los datos y tocá Guardar.", svc.name);
+        cx.notify();
+    }
+
     fn delete_edit_device_service(&mut self, did: Uuid, sid: Uuid, cx: &mut Context<Self>) {
         let Some(tok) = self.auth.as_ref().map(|a| a.token.clone()) else { return };
         let base = self.base_url(cx);
+        if self.edit_svc_editing == Some(sid) {
+            self.edit_svc_editing = None;
+        }
         self.edit_services.retain(|s| s.id != sid);
         self.edit_svc_status.clear();
         cx.notify();
@@ -1344,6 +1383,96 @@ impl Client {
         .detach();
     }
 
+    /// Lápiz en el popup de servicios: abre el editor (Propiedades del equipo o
+    /// diálogo del SSH directo) con ese servicio cargado en el formulario.
+    fn edit_popup_service(&mut self, svc: &ServiceItem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pop) = self.service_popup.take() else { return };
+        match pop.target {
+            ServicePopupTarget::Device { device_id, hostname, .. } => {
+                self.start_edit_device(Some(device_id), None, hostname, window, cx);
+                self.begin_edit_device_service(svc, window, cx);
+            }
+            ServicePopupTarget::DirectSsh { id, .. } => {
+                let Some(sid) = svc.id else { return };
+                self.open_direct_ssh_dialog(Some(id), window, cx);
+                let entry = crate::config::LocalServiceEntry {
+                    id: sid,
+                    name: svc.name.clone(),
+                    scheme: svc.scheme.clone(),
+                    remote_host: svc.remote_host.clone(),
+                    remote_port: svc.remote_port,
+                    path: svc.path.clone(),
+                };
+                self.begin_edit_direct_ssh_service(&entry, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Papelera confirmada en el popup de servicios: borra en el servidor (equipo)
+    /// o en la config local (SSH directo) y lo saca de la lista.
+    fn delete_popup_service(&mut self, sid: Uuid, cx: &mut Context<Self>) {
+        let Some(pop) = self.service_popup.as_mut() else { return };
+        pop.confirm_delete = None;
+        let removed = pop.services.iter().position(|s| s.id == Some(sid)).map(|i| pop.services.remove(i));
+        let target = pop.target.clone();
+        match target {
+            ServicePopupTarget::DirectSsh { id, .. } => {
+                if let Some(e) = self.cfg.direct_ssh.iter_mut().find(|e| e.id == id) {
+                    e.services.retain(|s| s.id != sid);
+                }
+                let ok = self.cfg.save(&self.config_path).is_ok();
+                if let Some(pop) = &mut self.service_popup {
+                    pop.status = if ok { "Servicio eliminado.".into() } else { "No se pudo guardar la configuración.".into() };
+                }
+                cx.notify();
+            }
+            ServicePopupTarget::Device { device_id: did, .. } => {
+                let Some(tok) = self.auth.as_ref().map(|a| a.token.clone()) else { return };
+                let base = self.base_url(cx);
+                if let Some(pop) = &mut self.service_popup {
+                    pop.status = "Eliminando servicio…".into();
+                }
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let ok = cx
+                        .background_executor()
+                        .spawn(async move {
+                            reqwest::blocking::Client::builder()
+                                .timeout(Duration::from_secs(12))
+                                .build()
+                                .ok()
+                                .and_then(|c| {
+                                    c.delete(format!("{base}/api/v1/devices/{did}/services/{sid}"))
+                                        .bearer_auth(tok)
+                                        .send()
+                                        .ok()
+                                })
+                                .is_some_and(|r| r.status().is_success())
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if let Some(pop) = &mut this.service_popup {
+                            if pop.target.key() == format!("dev:{did}") {
+                                if ok {
+                                    pop.status = "Servicio eliminado.".into();
+                                } else {
+                                    pop.status = "No se pudo eliminar el servicio.".into();
+                                    if let Some(svc) = removed {
+                                        pop.services.push(svc);
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
     /// Sección "SERVICIOS WEB / PROXY" dentro de Propiedades de cualquier equipo gestionado.
     pub fn render_edit_services_section(&mut self, did: Uuid, p: Palette, cx: &mut Context<Self>) -> Div {
         let section_head_lbl = div()
@@ -1369,6 +1498,8 @@ impl Client {
         } else {
             for svc in self.edit_services.clone() {
                 let sid = svc.id;
+                let editing_this = self.edit_svc_editing == Some(sid);
+                let item = ServiceItem::from(svc.clone());
                 let addr = if svc.scheme == "tcp" {
                     format!("tcp://{}:{}", svc.remote_host, svc.remote_port)
                 } else {
@@ -1383,8 +1514,8 @@ impl Client {
                         .py(px(6.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.canvas))
+                        .border_color(rgb(if editing_this { p.accent } else { p.border }))
+                        .bg(rgb(if editing_this { p.active } else { p.canvas }))
                         .child(Icon::new(IconName::Globe).size(px(14.)).text_color(rgb(p.accent)))
                         .child(
                             div()
@@ -1401,6 +1532,18 @@ impl Client {
                                         .truncate()
                                         .child(addr),
                                 ),
+                        )
+                        .child(
+                            icon_btn_sm(
+                                SharedString::from(format!("ed-svc-edit-{sid}")),
+                                IconName::Pencil,
+                                "Editar servicio",
+                                editing_this,
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.begin_edit_device_service(&item, window, cx);
+                            })),
                         )
                         .child(
                             icon_btn_sm(
@@ -1511,12 +1654,25 @@ impl Client {
                         d.child(div().w(px(90.)).child(Input::new(&self.edit_svc_path_in)))
                     })
                     .child(
-                        ghost_btn("ed-svc-add", Some(IconName::Plus), "Agregar", p).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.add_edit_device_service(did, window, cx);
-                            },
-                        )),
-                    ),
+                        ghost_btn(
+                            "ed-svc-add",
+                            Some(if self.edit_svc_editing.is_some() { IconName::Check } else { IconName::Plus }),
+                            if self.edit_svc_editing.is_some() { "Guardar" } else { "Agregar" },
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_edit_device_service(did, window, cx);
+                        })),
+                    )
+                    .when(self.edit_svc_editing.is_some(), |d| {
+                        d.child(icon_btn_sm("ed-svc-cancel", IconName::X, "Cancelar edición", false, p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.reset_edit_service_form(window, cx);
+                                this.edit_svc_status.clear();
+                                cx.notify();
+                            }),
+                        ))
+                    }),
             )
             .when(!self.edit_svc_status.is_empty(), |d| {
                 d.child(div().text_xs().text_color(rgb(p.muted)).child(self.edit_svc_status.clone()))
@@ -1549,6 +1705,7 @@ impl Client {
         let adhoc_port_in = pop.adhoc_port_in.clone();
         let adhoc_path_in = pop.adhoc_path_in.clone();
         let has_pending = pop.pending_launch.is_some();
+        let confirm_delete = pop.confirm_delete;
 
         let active_here: Vec<ActiveServiceTunnel> = self
             .active_tunnels
@@ -1618,6 +1775,59 @@ impl Client {
                                     }),
                             ),
                     );
+                if let Some(sid) = svc.id {
+                    if confirm_delete == Some(sid) {
+                        row = row
+                            .child(
+                                div()
+                                    .id(("svc-del-yes", idx))
+                                    .px(px(10.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(p.danger))
+                                    .text_color(rgb(0xffffff))
+                                    .text_xs()
+                                    .font_semibold()
+                                    .cursor_pointer()
+                                    .child(Icon::new(IconName::Trash).size(px(13.)))
+                                    .child("Eliminar")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_popup_service(sid, cx);
+                                    })),
+                            )
+                            .child(
+                                icon_btn_sm(SharedString::from(format!("svc-del-no-{idx}")), IconName::X, "No eliminar", false, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(pop) = &mut this.service_popup {
+                                            pop.confirm_delete = None;
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        list = list.child(row);
+                        continue;
+                    }
+                    let edit_item = svc.clone();
+                    row = row
+                        .child(
+                            icon_btn_sm(SharedString::from(format!("svc-edit-{idx}")), IconName::Pencil, "Editar servicio", false, p)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_popup_service(&edit_item, window, cx);
+                                })),
+                        )
+                        .child(
+                            icon_btn_sm(SharedString::from(format!("svc-del-{idx}")), IconName::Trash, "Eliminar servicio", false, p)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(pop) = &mut this.service_popup {
+                                        pop.confirm_delete = Some(sid);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                }
                 if let Some(act) = active {
                     let act_id = act.id;
                     let act_url = act.local_url();

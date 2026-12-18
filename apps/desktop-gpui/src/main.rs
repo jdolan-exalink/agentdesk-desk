@@ -751,6 +751,8 @@ pub struct Client {
     pub dssh_svc_host_in: Entity<InputState>,
     pub dssh_svc_port_in: Entity<InputState>,
     pub dssh_svc_path_in: Entity<InputState>,
+    /// Servicio local del SSH directo que se está editando (None = agregar).
+    pub dssh_svc_editing: Option<Uuid>,
     /// Diálogo de conexión RDP directa: `Some(None)` nueva, `Some(Some(id))` editar.
     pub direct_rdp_edit: Option<Option<Uuid>>,
     pub drdp_name_in: Entity<InputState>,
@@ -777,6 +779,8 @@ pub struct Client {
     pub edit_svc_port_in: Entity<InputState>,
     pub edit_svc_path_in: Entity<InputState>,
     pub edit_svc_status: String,
+    /// Servicio agendado que se está editando en Propiedades (None = agregar uno nuevo).
+    pub edit_svc_editing: Option<Uuid>,
     /// Propiedades de un servidor Linux: usuario/contraseña SSH y cómo abrir la terminal.
     pub edit_ssh_user_in: Entity<InputState>,
     pub edit_ssh_pw_in: Entity<InputState>,
@@ -1131,6 +1135,7 @@ impl Client {
             dssh_svc_host_in: mk(window, cx, "127.0.0.1 o LAN", "127.0.0.1", false),
             dssh_svc_port_in: mk(window, cx, "Puerto", "", false),
             dssh_svc_path_in: mk(window, cx, "/", "/", false),
+            dssh_svc_editing: None,
             direct_rdp_edit: None,
             drdp_name_in: mk(window, cx, "Nombre (ej. Servidor de archivos)", "", false),
             drdp_host_in: mk(window, cx, "Host o IP", "", false),
@@ -1154,6 +1159,7 @@ impl Client {
             edit_svc_port_in: mk(window, cx, "Puerto", "", false),
             edit_svc_path_in: mk(window, cx, "/", "/", false),
             edit_svc_status: String::new(),
+            edit_svc_editing: None,
             edit_ssh_user_in: mk(window, cx, "Usuario SSH (ej. root)", "", false),
             edit_ssh_pw_in: mk(window, cx, "Contraseña SSH (opcional)", "", true),
             edit_ssh_mode: None,
@@ -3685,6 +3691,7 @@ impl Client {
         self.edit_svc_port_in = cx.new(|cx| InputState::new(window, cx).placeholder("Puerto"));
         self.edit_svc_path_in = cx.new(|cx| InputState::new(window, cx).placeholder("/").default_value("/"));
         self.edit_svc_status.clear();
+        self.edit_svc_editing = None;
         self.editing_device = Some((device_id, existing.map(|a| a.id).or(agenda_id), label));
         if let Some(did) = device_id {
             self.load_edit_device_services(did, cx);
