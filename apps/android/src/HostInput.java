@@ -18,6 +18,12 @@ public class HostInput extends AccessibilityService {
     static volatile HostInput active;
 
     static boolean enabled(){return active!=null;}
+    /** ¿La app declara este servicio? QuickSupport «solo ver» no lo trae (Play Protect bloquea
+     *  las apps instaladas a mano que piden Accesibilidad). */
+    static boolean declared(android.content.Context c){
+        try{c.getPackageManager().getServiceInfo(new android.content.ComponentName(c,HostInput.class),0);return true;}
+        catch(Exception e){return false;}
+    }
 
     @Override protected void onServiceConnected(){active=this;}
     @Override public void onAccessibilityEvent(AccessibilityEvent e){}

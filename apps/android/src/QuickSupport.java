@@ -3,8 +3,8 @@ package ar.com.dolan.agentdesk.preview;
 /**
  * AgentDesk QuickSupport para Android: la otra app, solo para compartir la pantalla del
  * teléfono con un técnico (como QuickSupport en Windows y macOS). Lleva el servicio de
- * captura y el de accesibilidad que la app AgentDesk ya no declara, porque Play Protect
- * bloquea las apps instaladas a mano que piden accesibilidad.
+ * captura que la app AgentDesk ya no declara. Es solo para ver: no declara el servicio de
+ * Accesibilidad (HostInput), porque Play Protect bloquea las apps instaladas a mano que lo piden.
  */
 public final class QuickSupport extends Main {
     private boolean started;

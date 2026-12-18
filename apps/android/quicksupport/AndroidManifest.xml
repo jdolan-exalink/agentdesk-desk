@@ -27,12 +27,7 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Soporte remoto: mantiene el teléfono disponible para la conexión que la persona inició y acepta."/>
         </service>
-        <service android:name=".HostInput" android:exported="true" android:label="@string/host_input_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService"/>
-            </intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/host_input"/>
-        </service>
+        <!-- Sin el servicio de Accesibilidad HostInput (control remoto): con él, Play Protect
+             bloquea la app instalada desde la web. Este QuickSupport es solo para ver. -->
     </application>
 </manifest>

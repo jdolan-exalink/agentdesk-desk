@@ -79,7 +79,7 @@ final class HostSession extends WebSocketListener implements HostWire.Peer {
         wire.finish(m);ready=true;
         owner.sessionStarted(this);
         startCapture();
-        say(control?(HostInput.enabled()?CONTROLS:"El control está apagado en el teléfono: activá «AgentDesk · control» en Accesibilidad. Por ahora es solo vista.")
+        say(control?(HostInput.enabled()?CONTROLS:!HostInput.declared(service)?"Este teléfono comparte la pantalla solo para ver: podés guiar a la persona, pero no tocar.":"El control está apagado en el teléfono: activá «AgentDesk · control» en Accesibilidad. Por ahora es solo vista.")
             :"Sesión solo de vista.");
     }
     static final String CONTROLS="Teléfono Android. Clic = tocar · arrastrar = deslizar · mantener = toque largo · "+
@@ -222,7 +222,7 @@ final class HostSession extends WebSocketListener implements HostWire.Peer {
     private HostInput input(){
         if(!control)return null;
         HostInput in=HostInput.active;
-        if(in==null&&!warnedControl){warnedControl=true;say("No se puede controlar: en el teléfono falta activar «AgentDesk · control» en Ajustes › Accesibilidad.");}
+        if(in==null&&!warnedControl){warnedControl=true;say(HostInput.declared(service)?"No se puede controlar: en el teléfono falta activar «AgentDesk · control» en Ajustes › Accesibilidad.":"Este teléfono comparte la pantalla solo para ver.");}
         return in;
     }
     private boolean global(int action){HostInput in=input();return in!=null&&in.global(action);}

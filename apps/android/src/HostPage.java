@@ -92,7 +92,9 @@ final class HostPage implements HostService.Listener {
         }
         m.gap(body,22);
         m.add(body,m.text("CONTROL REMOTO",12,Main.MUTED,true),0);m.gap(body,6);
-        if(HostInput.enabled()){
+        if(!HostInput.declared(m)){
+            m.add(body,m.text("Solo ver: el técnico ve tu pantalla y te guía, pero no puede tocar ni escribir.",15,Main.MUTED,false),0);
+        }else if(HostInput.enabled()){
             m.add(body,m.text("✓ Activado: el técnico puede tocar, deslizar, volver atrás y escribir.",15,Main.GREEN,false),0);
         }else{
             m.add(body,m.text("Sin esto el técnico solo ve la pantalla. Android pide activarlo a mano una vez: "+
@@ -121,7 +123,7 @@ final class HostPage implements HostService.Listener {
     private void askConsent(HostService s,HostService.Pending p){
         asked=p;
         if(dialog!=null)dialog.dismiss();
-        TextView msg=m.text(p.technician+" quiere "+(p.control?"ver y controlar":"ver")+" este teléfono.\n\n"+
+        TextView msg=m.text(p.technician+" quiere "+(p.control&&HostInput.declared(m)?"ver y controlar":"ver")+" este teléfono.\n\n"+
             "Aceptá solo si esperabas esta ayuda. Después Android te pide confirmar que compartís la pantalla"+
             (Build.VERSION.SDK_INT>=34?" (elegí «Pantalla completa»).":"."),15,Main.INK,false);
         msg.setPadding(m.dp(22),m.dp(14),m.dp(22),0);
