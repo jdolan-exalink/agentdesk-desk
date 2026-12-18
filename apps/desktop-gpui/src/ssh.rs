@@ -329,6 +329,7 @@ impl Client {
         self.ssh_pw_in.update(cx, |st, cx| st.set_value("", window, cx));
         let mut launch = crate::ssh_term::SshLaunch {
             device_id,
+            tab_label: self.ssh_tab_name(device_id, &hostname),
             hostname: self.agenda_alias(device_id).unwrap_or(hostname),
             public_code: code.clone(),
             user: user.clone(),
@@ -436,6 +437,7 @@ impl Client {
         let mut launch = crate::ssh_term::SshLaunch {
             device_id,
             hostname: self.agenda_alias(device_id).unwrap_or_else(|| d.hostname.clone()),
+            tab_label: self.ssh_tab_name(device_id, &d.hostname),
             public_code: d.public_code.clone(),
             user: user.clone(),
             device_password: self.cfg.device_password(device_id),
@@ -530,6 +532,8 @@ impl Client {
         let launch = crate::ssh_term::SshLaunch {
             device_id: e.id,
             hostname: if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() },
+            // Guardada con nombre = agendada; si no, el host (IP) al que se conecta.
+            tab_label: if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() },
             public_code: label.clone(),
             user: e.user.clone(),
             device_password: None,
