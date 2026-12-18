@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.13 — 2026-12-18
+
+- Servicios web / proxy: cada servicio guardado se puede editar (lápiz) o eliminar (papelera, con confirmación) desde el popup de servicios, desde Propiedades del equipo y desde el diálogo de SSH directo.
+- Clic derecho en la lista de dispositivos: solo abre el menú desplegable; ya no selecciona el equipo ni abre la ficha de la derecha. Para verla, usá «Mostrar detalles».
+
 ## 0.4.12 — 2026-12-18
 
 - Pestañas de conexión: muestran el nombre con el que agendaste el equipo; si no está agendado, su ID en vez del nombre de host.
