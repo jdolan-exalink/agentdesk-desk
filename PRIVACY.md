@@ -13,6 +13,10 @@ requested by the user or the person installing or operating it.
   reached, and, only while a session is open, the screen, input and files that
   the people in that session choose to share. Sessions are end-to-end encrypted
   between the two devices.
+- **Connection diagnostics.** The same devices send that server technical records
+  of each session: frame rates, delay, frozen-image time, connection type,
+  errors and disconnection reasons. They never include the screen, input, chat
+  or files, and the server deletes them after 14 days.
 - **Updates.** The client asks that same server whether a newer version exists.
   Updates are verified with a signature before they are installed.
 - **AI assistant (optional).** It is off until an operator enters an API key

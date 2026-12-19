@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -172,6 +172,7 @@ async fn handle_request(
     let reg = REG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match req {
         PipeRequest::Status => snapshot(),
+        PipeRequest::Telemetry { groups } => super::take_telemetry(groups),
         PipeRequest::Consent { session_id, accept } => {
             let ok = crate::host::answer_consent(session_id, accept);
             PipeStatus {
@@ -274,9 +275,9 @@ async fn ipc_server(sock_path: PathBuf, server: String, tx: std::sync::mpsc::Sen
         tokio::spawn(async move {
             let (rd, mut wr) = stream.into_split();
             let mut line = String::new();
-            let mut reader = AsyncBufReader::new(rd);
+            let mut reader = AsyncBufReader::new(rd.take(super::PIPE_MAX_REQUEST));
             let read = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await;
-            if !matches!(read, Ok(Ok(n)) if n > 0 && n < 4096) {
+            if !matches!(read, Ok(Ok(n)) if n > 0 && n as u64 <= super::PIPE_MAX_REQUEST && line.ends_with('\n')) {
                 return;
             }
             let resp = match serde_json::from_str::<PipeRequest>(line.trim()) {

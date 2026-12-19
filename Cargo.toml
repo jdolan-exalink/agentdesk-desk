@@ -18,7 +18,7 @@ members = [
 exclude = ["apps/web/core"]
 
 [workspace.package]
-version = "0.4.13"
+version = "0.4.14"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

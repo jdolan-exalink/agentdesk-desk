@@ -148,6 +148,35 @@ pub enum PipeRequest {
     /// Dejar este equipo a nombre de la cuenta que inició sesión en la app (el servicio
     /// tiene el token del equipo; la app le pasa la sesión del usuario).
     ClaimOwner { user_token: String },
+    /// Registros de conexión y rendimiento de la app o del ayudante de sesión: solo el servicio
+    /// está conectado al servidor y los puede mandar.
+    Telemetry { groups: Vec<(String, Vec<String>)> },
+}
+
+/// Tope de un pedido por el pipe (los registros juntan hasta unos 600 renglones).
+pub const PIPE_MAX_REQUEST: u64 = 1024 * 1024;
+
+/// Le pasa al servicio los registros juntados en este proceso; si no los toma, quedan para el
+/// próximo intento.
+pub fn forward_telemetry() {
+    use agentdesk_protocol::telemetry::{drain_for_server, enqueue};
+    let groups = drain_for_server();
+    if groups.is_empty() {
+        return;
+    }
+    let delivered = pipe_call(&PipeRequest::Telemetry { groups: groups.clone() })
+        .is_ok_and(|st| st.message.as_deref() == Some(TELEMETRY_OK));
+    if !delivered {
+        enqueue(groups);
+    }
+}
+
+const TELEMETRY_OK: &str = "telemetry";
+
+pub fn take_telemetry(groups: Vec<(String, Vec<String>)>) -> PipeStatus {
+    use agentdesk_protocol::telemetry::{enqueue, sanitize};
+    enqueue(sanitize(groups));
+    PipeStatus { message: Some(TELEMETRY_OK.into()), ..Default::default() }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -296,7 +325,13 @@ pub fn start_service_poller(
     std::thread::spawn(move || {
         let mut last: Option<PipeStatus> = None;
         let mut failures = 0u32;
+        agentdesk_protocol::telemetry::enable_forwarding();
+        let mut telemetry_at = std::time::Instant::now();
         while !*stop_rx.borrow() {
+            if telemetry_at.elapsed() >= std::time::Duration::from_secs(15) {
+                telemetry_at = std::time::Instant::now();
+                forward_telemetry();
+            }
             match pipe_call(&PipeRequest::Status) {
                 Ok(st) => {
                     failures = 0;
@@ -365,4 +400,23 @@ pub fn service_installed_cached() -> bool {
 /// AGENTDESK_INSTALLER=0.
 pub fn installer_enabled() -> bool {
     cfg!(any(windows, target_os = "linux")) && !std::env::var("AGENTDESK_INSTALLER").is_ok_and(|v| v == "0")
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    /// Lo que arma la app llega a la cola del servicio tal cual pasa por el pipe (una línea).
+    #[test]
+    fn records_reach_the_service_queue() {
+        let req = PipeRequest::Telemetry { groups: vec![("perf".into(), vec!["{\"rx\":1}\nx".into()]), ("otro".into(), vec!["no".into()])] };
+        let line = serde_json::to_string(&req).unwrap();
+        assert!(!line.contains('\n'));
+        agentdesk_protocol::telemetry::enable_forwarding();
+        let Ok(PipeRequest::Telemetry { groups }) = serde_json::from_str(&line) else { panic!("pedido") };
+        assert_eq!(take_telemetry(groups).message.as_deref(), Some(TELEMETRY_OK));
+        let got = agentdesk_protocol::telemetry::drain_for_server();
+        assert!(got.iter().any(|(r, l)| r == "perf" && l.iter().any(|x| x.contains("rx"))));
+        assert!(got.iter().all(|(r, _)| r != "otro"));
+    }
 }

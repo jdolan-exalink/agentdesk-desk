@@ -358,6 +358,53 @@ const LAG_NOTICE_SECS: u64 = 5;
 /// Segundos sin ningún contacto desde que se abrió para considerarla reemplazable.
 const NO_CONTACT_SECS: u64 = 25;
 
+/// Fin de la última suspensión de esta PC (segundos Unix; 0 = ninguna).
+static LOCAL_PAUSE_END: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const PAUSE_TICK_SECS: i64 = 2;
+const PAUSE_MIN_SECS: i64 = 15;
+
+/// Segundos que faltan entre dos vueltas del vigía: si pasó mucho más que un tick, la PC
+/// estuvo suspendida (nada corrió en el medio).
+fn pause_between(prev: i64, now: i64) -> Option<i64> {
+    let gap = now - prev - PAUSE_TICK_SECS;
+    (gap >= PAUSE_MIN_SECS).then_some(gap)
+}
+
+/// Anota cuándo esta PC se suspende, para no echarle la culpa al equipo remoto.
+fn watch_local_pauses() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            let mut prev = chrono::Utc::now().timestamp();
+            loop {
+                std::thread::sleep(Duration::from_secs(PAUSE_TICK_SECS as u64));
+                let now = chrono::Utc::now().timestamp();
+                if let Some(gap) = pause_between(prev, now) {
+                    LOCAL_PAUSE_END.store(now, std::sync::atomic::Ordering::Relaxed);
+                    agentdesk_protocol::telemetry::tlog("viewer", format!("this PC was suspended for about {gap} s"));
+                }
+                prev = now;
+            }
+        });
+    });
+}
+
+fn local_pause_recent() -> bool {
+    let end = LOCAL_PAUSE_END.load(std::sync::atomic::Ordering::Relaxed);
+    end > 0 && chrono::Utc::now().timestamp() - end < 60
+}
+
+#[cfg(test)]
+mod pause_tests {
+    #[test]
+    fn only_long_gaps_count_as_suspension() {
+        assert_eq!(super::pause_between(100, 102), None);
+        assert_eq!(super::pause_between(100, 110), None);
+        assert_eq!(super::pause_between(100, 702), Some(600));
+        assert_eq!(super::pause_between(100, 40), None);
+    }
+}
+
 impl RemoteSession {
     pub fn new(launch: ViewerLaunch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<DataPacket>();
@@ -388,9 +435,12 @@ impl RemoteSession {
         let ack_tx_dec = out_tx.clone();
         let rec_tap: Arc<std::sync::Mutex<Option<std::sync::mpsc::SyncSender<VideoFrame>>>> = Default::default();
         let rec_tap_dec = rec_tap.clone();
+        let session_id = launch.session_id;
+        watch_local_pauses();
         std::thread::spawn(move || {
             let mut canvas = ViewerFrameCanvas::new();
-            use agentdesk_protocol::telemetry::{tlog, Stat};
+            use agentdesk_protocol::telemetry::{tlog, tlog_local, Stat};
+            let mut perf = agentdesk_protocol::perf::ViewerPerf::new(session_id.to_string());
             let mut st_report = Instant::now();
             let (mut st_rx, mut st_dec_n, mut st_skip, mut st_kf, mut st_err) = (0u32, 0u32, 0u32, 0u32, 0u32);
             let mut st_bytes = 0u64;
@@ -416,6 +466,11 @@ impl RemoteSession {
                     let _ = tx.try_send(vf.clone());
                 }
                 st_rx += 1;
+                perf.received(
+                    vf.payload.len(),
+                    tel_transport_dec.load(std::sync::atomic::Ordering::Relaxed),
+                    tel_rtt_dec.load(std::sync::atomic::Ordering::Relaxed),
+                );
                 st_bytes += vf.payload.len() as u64;
                 st_codec = format!("{:?} {}x{}", vf.encoding, vf.width, vf.height);
                 // Host wall clock vs ours: only meaningful if both clocks are NTP-synced.
@@ -432,7 +487,7 @@ impl RemoteSession {
                     let secs = st_report.elapsed().as_secs_f32();
                     let dec = st_dec.take();
                     let age = st_age.take();
-                    tlog("viewer", format!(
+                    tlog_local("viewer", format!(
                         "video: recv {:.1} fps {:.0} kB/s decoded {:.1} fps (avg {:.1} ms max {:.1} ms) | skipped after loss {} kf_req {} decode_err {} dropped_in_queue {} | rtt {} ms via {} | host->viewer age avg {:.0} ms max {:.0} ms (clock-skew sensitive) | {}",
                         st_rx as f32 / secs,
                         st_bytes as f32 / secs / 1024.0,
@@ -456,6 +511,7 @@ impl RemoteSession {
                 }
                 if !admission.decode {
                     st_skip += 1;
+                    perf.skipped();
                     // Lost frame: keep the last good image instead of decoding grey smears.
                     // Still ACK so the host's send window keeps moving.
                     let _ = ack_tx_dec.send(DataPacket::Control(ControlMessage::FrameAck {
@@ -469,6 +525,7 @@ impl RemoteSession {
                     Ok((w, h, bgra)) => {
                         let decode_ms = t_dec.elapsed().as_millis().min(u16::MAX as u128) as u16;
                         st_dec_n += 1;
+                        perf.shown(t_dec.elapsed().as_secs_f64() * 1000.0);
                         st_dec.add(t_dec.elapsed().as_secs_f64() * 1000.0);
                         let _ = ack_tx_dec.send(DataPacket::Control(ControlMessage::FrameAck {
                             seq: vf.seq,
@@ -483,6 +540,7 @@ impl RemoteSession {
                     }
                     Err(e) => {
                         st_err += 1;
+                        perf.skipped();
                         tlog("viewer", format!("decode error ({:?}): {e}", vf.encoding));
                         let _ = ack_tx_dec.send(DataPacket::Control(ControlMessage::RequestKeyframe));
                     }
@@ -1450,7 +1508,7 @@ impl RemoteSession {
         *self.rec_tap.lock().unwrap() = Some(tx);
         // El archivo arranca en un cuadro clave.
         self.send_control(ControlMessage::RequestKeyframe);
-        agentdesk_protocol::telemetry::tlog("viewer", format!("recording started: {}", path.display()));
+        agentdesk_protocol::telemetry::tlog_local("viewer", format!("recording started: {}", path.display()));
         self.status_line = format!("● Grabando con permiso del usuario · {}", path.display());
         self.rec = RecState::On(Instant::now(), path);
     }
@@ -1649,6 +1707,7 @@ impl RemoteSession {
                     self.status_line = format!("Sesión finalizada: {reason}");
                     if !self.manual_disconnect && !self.notified_end {
                         self.notified_end = true;
+                        self.log_cut(&reason);
                         let _ = self.on_ended.send(ViewerEndedNotice {
                             reason,
                             reboot_pending: false,
@@ -1699,6 +1758,7 @@ impl RemoteSession {
         if !self.notified_end && !self.manual_disconnect && self.stalled() {
             self.notified_end = true;
             self.status_line = "El equipo dejó de responder: reconectando…".into();
+            self.log_cut("sin respuesta");
             let _ = self.on_ended.send(ViewerEndedNotice {
                 reason: "el equipo dejó de responder".into(),
                 reboot_pending: false,
@@ -1740,9 +1800,13 @@ impl RemoteSession {
         }
         let (title, detail) = if ended || lag >= STALL_SECS {
             (
-                "El equipo remoto se desconectó".to_string(),
-                "Puede estar suspendido, con la tapa cerrada, sin red o reiniciándose (por ejemplo, al actualizarse). Se reconecta solo apenas vuelva."
-                    .to_string(),
+                "Se cortó la conexión".to_string(),
+                if local_pause_recent() {
+                    "Esta PC estuvo suspendida y la conexión se perdió. Se reconecta sola en unos segundos.".to_string()
+                } else {
+                    "Puede ser internet de esta PC, o que el equipo remoto esté suspendido, sin red o reiniciándose (por ejemplo, al actualizarse). Se reconecta sola apenas se pueda."
+                        .to_string()
+                },
             )
         } else {
             (
@@ -1794,6 +1858,21 @@ impl RemoteSession {
                         ),
                 ),
         )
+    }
+
+    /// Deja registrado por qué se cortó: sin esto no se sabe si falló esta PC o la remota.
+    fn log_cut(&self, reason: &str) {
+        agentdesk_protocol::telemetry::tlog(
+            "viewer",
+            format!(
+                "session {} cut after {} s: {reason}; last contact {} s ago via {}{}",
+                self.session_id,
+                self.opened_at.elapsed().as_secs(),
+                self.last_rx_at.map_or(0, |t| t.elapsed().as_secs()),
+                if self.transport_p2p { "P2P" } else { "relay" },
+                if local_pause_recent() { "; this PC was suspended" } else { "" },
+            ),
+        );
     }
 
     /// Hubo contacto con el equipo y después nada por `STALL_SECS`.

@@ -59,6 +59,13 @@ pub fn run() {
         });
     }
 
+    // Este proceso no habla con el servidor: el servicio manda sus registros.
+    agentdesk_protocol::telemetry::enable_forwarding();
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(15));
+        super::forward_telemetry();
+    });
+
     let (host_tx, host_rx) = std::sync::mpsc::channel::<HostEvent>();
     let (chat_tx, chat_rx) = tokio::sync::mpsc::unbounded_channel::<PanelCommand>();
     let (ptx, prx) = std::sync::mpsc::channel::<PanelEvent>();
@@ -91,6 +98,8 @@ pub fn run() {
                 helper_log(&format!("session error: {e}"));
             }
             let _ = ptx.send(PanelEvent::Close);
+            let flush = tokio::task::spawn_blocking(super::forward_telemetry);
+            let _ = tokio::time::timeout(Duration::from_secs(2), flush).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
             helper_log("session finished");
             std::process::exit(0);

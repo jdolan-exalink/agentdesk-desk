@@ -1016,6 +1016,7 @@ async fn run_host_session(
     let mut net_send = agentdesk_protocol::telemetry::Stat::default();
     let mut net_report = std::time::Instant::now();
     let mut net_udp_frames = 0u32;
+    let mut perf = agentdesk_protocol::perf::HostPerf::new(&relay_url);
     let _wallpaper_guard = WallpaperBlackoutGuard::activate_in_background();
     tracing::info!("Noise_XX E2EE session established with viewer");
 
@@ -1250,12 +1251,13 @@ async fn run_host_session(
                     break;
                 }
                 net_send.add(t_send.elapsed().as_secs_f64() * 1000.0);
+                perf.sent(t_send.elapsed().as_secs_f64() * 1000.0, via_udp);
                 if via_udp {
                     net_udp_frames += 1;
                 }
                 if net_report.elapsed() >= Duration::from_secs(2) {
                     let st = net_send.take();
-                    agentdesk_protocol::telemetry::tlog("host", format!(
+                    agentdesk_protocol::telemetry::tlog_local("host", format!(
                         "net: {} video frames, {} via P2P UDP, socket send avg {:.1} ms max {:.1} ms (slow sends here also delay mouse/keyboard)",
                         st.n, net_udp_frames, st.avg(), st.max
                     ));
