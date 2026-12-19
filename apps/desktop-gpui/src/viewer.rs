@@ -377,6 +377,10 @@ impl RemoteSession {
         let tel_queue_drops = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let tel_rtt_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let tel_transport = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Cortes de imagen por cuadros perdidos: los cuenta el decodificador y los mira la red
+        // para dejar el P2P cuando pierde video.
+        let video_breaks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let video_breaks_dec = video_breaks.clone();
         let (tel_queue_drops_dec, tel_rtt_dec, tel_transport_dec) =
             (tel_queue_drops.clone(), tel_rtt_ms.clone(), tel_transport.clone());
         let ev_tx_dec = ev_tx.clone();
@@ -447,6 +451,7 @@ impl RemoteSession {
                 let admission = canvas.admit(vf.seq, vf.encoding, &vf.payload);
                 if admission.request_keyframe {
                     st_kf += 1;
+                    video_breaks_dec.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = ack_tx_dec.send(DataPacket::Control(ControlMessage::RequestKeyframe));
                 }
                 if !admission.decode {
@@ -584,6 +589,10 @@ impl RemoteSession {
             let mut p2p_ep_rx: Option<tokio::sync::oneshot::Receiver<(std::sync::Arc<tokio::net::UdpSocket>, Vec<String>)>> = Some(ep_rx);
             let mut p2p_ch_rx: Option<tokio::sync::oneshot::Receiver<P2pUdpChannel>> = None;
             let mut udp_ch: Option<P2pUdpChannel> = None;
+            let mut p2p_loss = agentdesk_transport::P2pLossMonitor::default();
+            // Cuadros que tiró esta PC por no dar abasto: cortan la imagen igual que una pérdida,
+            // pero cambiar de camino no los arregla.
+            let mut local_drop = false;
             let mut udp_buf = vec![0u8; 2048];
             let mut ka_interval = tokio::time::interval(Duration::from_secs(1));
 
@@ -771,6 +780,7 @@ impl RemoteSession {
                         ch.set_traffic(traffic_bg.clone());
                         let peer_label = format!("⚡ P2P Directo ({})", ch.peer_addr().ip());
                         udp_ch = Some(ch);
+                        p2p_loss.reset(video_breaks.load(std::sync::atomic::Ordering::Relaxed));
                         tel_transport.store(true, std::sync::atomic::Ordering::Relaxed);
                         agentdesk_protocol::telemetry::tlog("viewer", format!("transport: P2P UDP {peer_label}"));
                         let _ = ev_tx.send(TunnelEvent::TransportMode(true, peer_label));
@@ -799,6 +809,7 @@ impl RemoteSession {
                                         }
                                         last_vf_seq = last_vf_seq.max(vf.seq);
                                         if dec_tx.try_send(vf).is_err() {
+                                    local_drop = true;
                                     tel_queue_drops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
                                     }
@@ -827,6 +838,24 @@ impl RemoteSession {
                         }
                     }
                     _ = ka_interval.tick() => {
+                        if let Some(ch) = udp_ch.as_mut().filter(|ch| !ch.is_retiring()) {
+                            let breaks = video_breaks.load(std::sync::atomic::Ordering::Relaxed);
+                            if std::mem::take(&mut local_drop) {
+                                p2p_loss.reset(breaks);
+                            } else if p2p_loss.tick(breaks) {
+                                ch.retire();
+                                tel_transport.store(false, std::sync::atomic::Ordering::Relaxed);
+                                agentdesk_protocol::telemetry::tlog("viewer", "P2P UDP keeps losing video; back to relay");
+                                let _ = ev_tx.send(TunnelEvent::TransportMode(false, "☁ Relay WSS".into()));
+                                let _ = tunnel
+                                    .send_packet(&DataPacket::Control(ControlMessage::SessionAction {
+                                        action: agentdesk_protocol::P2P_STOP_ACTION.into(),
+                                        target_user: None,
+                                        delay_secs: None,
+                                    }))
+                                    .await;
+                            }
+                        }
                         if let Some(ch) = udp_ch.as_mut() {
                             ch.maybe_send_keepalive().await;
                             if !ch.is_alive() {
@@ -850,6 +879,13 @@ impl RemoteSession {
                     incoming = tunnel.recv_packet() => {
                         match incoming {
                             Ok(DataPacket::VideoFrame(vf)) => {
+                                // El host ya manda por el relay: el canal retirado no hace falta.
+                                if udp_ch.as_ref().is_some_and(|ch| ch.is_retiring()) {
+                                    udp_ch = None;
+                                    let _ = tunnel
+                                        .send_packet(&DataPacket::Control(ControlMessage::RequestKeyframe))
+                                        .await;
+                                }
                                 last_vf_seq = last_vf_seq.max(vf.seq);
                                 if dec_tx.try_send(vf).is_err() {
                                     tel_queue_drops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

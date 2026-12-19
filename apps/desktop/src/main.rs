@@ -2760,6 +2760,11 @@ async fn run_incoming_host_session(
                             });
                         }
                     }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::P2P_STOP_ACTION => {
+                        agentdesk_protocol::telemetry::tlog("host", "the viewer reports video loss on P2P UDP; back to relay");
+                        udp_ch = None;
+                        keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, target_user, delay_secs })) => {
                         if allow_control {
                             match action.as_str() {

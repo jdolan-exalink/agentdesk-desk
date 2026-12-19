@@ -39,6 +39,10 @@ pub enum AudioCodec {
 /// ignora acciones desconocidas).
 pub const AUDIO_OPUS_ACTION: &str = "audio-opus";
 
+/// Visor → host: el camino directo (P2P) pierde video; seguir todo por el relay. Un host viejo
+/// la ignora y vuelve solo al relay cuando deja de recibir datagramas.
+pub const P2P_STOP_ACTION: &str = "p2p-stop";
+
 /// Visor → host: el técnico sacó del visor un arrastre empezado en el equipo remoto. El host
 /// cancela el arrastre allá y contesta `ControlMessage::DragSelection` con lo arrastrado.
 pub const DRAG_OUT_ACTION: &str = "drag-out";

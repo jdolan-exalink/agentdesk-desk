@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Sin publicar
+
+- Conexión remota: si la conexión directa (P2P) pierde video y la imagen se congela o avanza a saltos, la sesión vuelve sola al relay en unos segundos. Antes solo volvía si la conexión directa se cortaba del todo. Funciona aunque el equipo remoto todavía no esté actualizado.
+
 ## 0.4.13 — 2026-12-18
 
 - Servicios web / proxy: cada servicio guardado se puede editar (lápiz) o eliminar (papelera, con confirmación) desde el popup de servicios, desde Propiedades del equipo y desde el diálogo de SSH directo.

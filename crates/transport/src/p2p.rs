@@ -25,6 +25,8 @@ const PUNCH_ACK: u8 = 0x02;
 const HEADER_LEN: usize = 24;
 const MAX_FRAG_PLAIN: usize = 1160;
 const DATA_FLAG_DROPPABLE_VIDEO: u8 = 0x01;
+/// Cuánto se sigue escuchando un canal retirado (el host viejo vuelve al relay a los 3,5-4,5 s).
+const RETIRE_DRAIN: Duration = Duration::from_secs(6);
 
 pub fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
     let mut pkt = [0u8; 20];
@@ -346,7 +348,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     if should_route_over_udp(pkt) {
-        if let Some(ch) = udp.as_mut() {
+        if let Some(ch) = udp.as_mut().filter(|ch| !ch.is_retiring()) {
             if ch.is_alive() {
                 let droppable = matches!(pkt, DataPacket::VideoFrame(_));
                 if ch.send_packet(pkt, droppable).await.is_ok() {
@@ -372,7 +374,7 @@ where
     F: FnMut(DataPacket),
 {
     if should_route_over_udp(pkt) {
-        if let Some(ch) = udp.as_mut() {
+        if let Some(ch) = udp.as_mut().filter(|ch| !ch.is_retiring()) {
             if ch.is_alive() {
                 let droppable = matches!(pkt, DataPacket::VideoFrame(_));
                 if ch.send_packet(pkt, droppable).await.is_ok() {
@@ -586,6 +588,35 @@ impl UdpReassembler {
     }
 }
 
+/// Vigila si el camino directo sirve para video. `is_alive` solo nota el silencio: un camino que
+/// pierde parte de los datagramas sigue "vivo" y deja la imagen congelada aunque el relay ande bien.
+///
+/// Se consulta una vez por segundo con el total de cortes de imagen (pedidos de cuadro clave por
+/// pérdida). Con cortes en 4 de los últimos 8 segundos conviene volver al relay; un tropiezo
+/// aislado no alcanza.
+#[derive(Default)]
+pub struct P2pLossMonitor {
+    last_total: u32,
+    history: u8,
+}
+
+impl P2pLossMonitor {
+    const MAX_BAD_SECS: u32 = 4;
+
+    /// Empieza de nuevo, p. ej. al abrir el camino directo.
+    pub fn reset(&mut self, breaks_total: u32) {
+        *self = Self { last_total: breaks_total, history: 0 };
+    }
+
+    /// Registra un segundo; `true` = el camino directo no sirve, volver al relay.
+    pub fn tick(&mut self, breaks_total: u32) -> bool {
+        let bad = breaks_total != self.last_total;
+        self.last_total = breaks_total;
+        self.history = (self.history << 1) | bad as u8;
+        self.history.count_ones() >= Self::MAX_BAD_SECS
+    }
+}
+
 pub struct P2pUdpChannel {
     socket: Arc<UdpSocket>,
     cipher: ChaCha20Poly1305,
@@ -597,6 +628,7 @@ pub struct P2pUdpChannel {
     reassembler: UdpReassembler,
     last_rx: Instant,
     last_tx: Instant,
+    retiring_since: Option<Instant>,
     traffic: Option<Arc<crate::TrafficCounters>>,
 }
 
@@ -621,6 +653,7 @@ impl P2pUdpChannel {
             reassembler: UdpReassembler::new(),
             last_rx: now,
             last_tx: now,
+            retiring_since: None,
             traffic: None,
         }
     }
@@ -640,10 +673,21 @@ impl P2pUdpChannel {
 
     pub fn is_alive(&self) -> bool {
         self.last_rx.elapsed() < Duration::from_millis(3500)
+            && self.retiring_since.is_none_or(|t| t.elapsed() < RETIRE_DRAIN)
+    }
+
+    /// Deja de mandar por acá (también los keepalive) pero sigue recibiendo un rato: un host viejo
+    /// tarda unos segundos en notar el silencio y hasta entonces sigue mandando el video por UDP.
+    pub fn retire(&mut self) {
+        self.retiring_since.get_or_insert_with(Instant::now);
+    }
+
+    pub fn is_retiring(&self) -> bool {
+        self.retiring_since.is_some()
     }
 
     pub async fn maybe_send_keepalive(&mut self) {
-        if self.last_tx.elapsed() >= Duration::from_millis(900) {
+        if !self.is_retiring() && self.last_tx.elapsed() >= Duration::from_millis(900) {
             let mut ka = [0u8; 20];
             ka[0..4].copy_from_slice(MAGIC_KEEPALIVE);
             ka[4..20].copy_from_slice(&self.nonce);
@@ -767,6 +811,74 @@ mod tests {
         let resp = build_stun_binding_response(&req, peer).expect("valid STUN response");
         let parsed = parse_stun_binding_response(&resp, &tx_id).expect("parsed mapped addr");
         assert_eq!(parsed, peer);
+    }
+
+    #[test]
+    fn loss_monitor_leaves_a_lossy_path_but_not_a_hiccup() {
+        // Pérdida sostenida (AVIGILON-2, 19/12/2026): algún corte casi todos los segundos.
+        let mut m = P2pLossMonitor::default();
+        m.reset(10);
+        assert!(!m.tick(11));
+        assert!(!m.tick(13));
+        assert!(!m.tick(13));
+        assert!(!m.tick(14));
+        assert!(m.tick(16));
+
+        // Un tropiezo de 3 s y cortes sueltos cada 3 s no alcanzan.
+        m.reset(0);
+        for total in [4, 8, 12, 12, 12, 12, 12, 12, 12, 12, 12] {
+            assert!(!m.tick(total));
+        }
+        m.reset(0);
+        for s in 0..60u32 {
+            assert!(!m.tick(s / 3));
+        }
+    }
+
+    /// Dos canales por loopback con un camino que pierde la mitad de los datagramas: sigue "vivo"
+    /// (el defecto), y al retirarlo el host deja de usarlo por silencio aunque sea viejo.
+    #[tokio::test]
+    async fn lossy_path_stays_alive_until_the_viewer_retires_it() {
+        let (hs, vs) = (bind_p2p_udp_socket().unwrap(), bind_p2p_udp_socket().unwrap());
+        let at = |s: &UdpSocket| -> SocketAddr { format!("127.0.0.1:{}", s.local_addr().unwrap().port()).parse().unwrap() };
+        let (key, nonce) = ([9u8; 32], [7u8; 16]);
+        let mut host = P2pUdpChannel::new(hs.clone(), key, nonce, at(&vs), true);
+        let mut viewer = P2pUdpChannel::new(vs.clone(), key, nonce, at(&hs), false);
+
+        let mut buf = vec![0u8; 2048];
+        let (mut whole, mut dgrams) = (0, 0u32);
+        for seq in 1..=20u64 {
+            let frame = DataPacket::VideoFrame(VideoFrame {
+                seq,
+                timestamp_ms: 0,
+                width: 1280,
+                height: 1024,
+                encoding: FrameEncoding::H264AnnexB,
+                payload: vec![seq as u8; 10 * 1024],
+            });
+            host.send_packet(&frame, true).await.unwrap();
+            while let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_millis(20), vs.recv_from(&mut buf)).await {
+                dgrams += 1;
+                if dgrams % 2 == 0 && viewer.try_feed_datagram(&buf[..n]).is_some() {
+                    whole += 1;
+                }
+            }
+        }
+        assert_eq!(whole, 0, "ningún cuadro grande llega entero");
+        assert!(viewer.is_alive(), "y sin embargo el canal figura vivo");
+
+        viewer.retire();
+        assert!(viewer.is_alive(), "sigue recibiendo mientras el host no cambió de camino");
+        viewer.last_tx = Instant::now() - Duration::from_secs(5);
+        viewer.maybe_send_keepalive().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), hs.recv_from(&mut buf)).await.is_err(),
+            "un canal retirado no manda keepalive"
+        );
+        host.last_rx = Instant::now() - Duration::from_secs(4);
+        assert!(!host.is_alive(), "el host viejo vuelve al relay por silencio");
+        viewer.retiring_since = Some(Instant::now() - RETIRE_DRAIN);
+        assert!(!viewer.is_alive());
     }
 
     #[tokio::test]
