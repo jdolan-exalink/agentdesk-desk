@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.17 — 2026-12-19
+
+- Proxmox: desde ➕ registrás un nodo o un cluster, por el agente de AgentDesk instalado en el nodo o por SSH directo con usuario y contraseña.
+- Ves el árbol del cluster con sus nodos, máquinas virtuales y contenedores. Con doble clic abrís la consola de la VM o la terminal del contenedor, también en otros nodos del cluster.
+- Con clic derecho: encender, apagar, reiniciar, sacar un snapshot o copiar la IP del invitado.
+
 ## 0.4.16 — 2026-12-19
 
 - Sesiones activas: muestra solo las conexiones abiertas. Antes quedaban en la lista los intentos que el equipo había rechazado.
