@@ -6,7 +6,8 @@ pub mod wol;
 
 pub use p2p::{
     bind_p2p_udp_socket, discover_udp_candidates, extract_stun_addr_from_ws_url, punch_udp_peer,
-    send_adaptive_packet, send_adaptive_packet_reading, spawn_p2p_punch, start_host_p2p_handshake, P2pUdpChannel,
+    send_adaptive_packet, send_adaptive_packet_reading, spawn_p2p_punch, start_host_p2p_handshake, P2pLossMonitor,
+    P2pUdpChannel,
 };
 pub use wol::{
     build_wol_magic_packet, enumerate_local_mac_and_ips, format_mac, parse_mac,

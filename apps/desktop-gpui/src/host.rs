@@ -425,6 +425,7 @@ pub fn start_embedded_host(
                 }
             });
 
+            set_dropping(false);
             let mut active_incoming: HashMap<Option<u32>, (Uuid, watch::Sender<bool>)> = HashMap::new();
             let proxy_tunnels: Arc<Mutex<HashMap<Uuid, watch::Sender<bool>>>> =
                 Arc::new(Mutex::new(HashMap::new()));
@@ -667,6 +668,7 @@ pub fn start_embedded_host(
                 }
             }
 
+            set_dropping(true);
             for (_, (_, stop)) in active_incoming.drain() {
                 let _ = stop.send(true);
             }
@@ -812,6 +814,18 @@ fn run_local_diagnostic(
     }
 }
 
+/// El equipo se está reiniciando o perdió el servidor: nadie colgó, así que las sesiones se
+/// cortan sin `Terminate` y el técnico se reconecta solo.
+static DROPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_dropping(on: bool) {
+    DROPPING.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn is_dropping() -> bool {
+    DROPPING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn session_action(action: &str) -> DataPacket {
     DataPacket::Control(ControlMessage::SessionAction { action: action.into(), target_user: None, delay_secs: None })
 }
@@ -873,6 +887,7 @@ pub(crate) async fn run_incoming_host_session(
     let mut net_send = agentdesk_protocol::telemetry::Stat::default();
     let mut net_report = std::time::Instant::now();
     let mut net_udp_frames = 0u32;
+    let mut perf = agentdesk_protocol::perf::HostPerf::new(&relay_url);
     let _wallpaper_guard = WallpaperBlackoutGuard::activate_in_background();
 
     let monitors = enumerate_monitors();
@@ -994,9 +1009,11 @@ pub(crate) async fn run_incoming_host_session(
             biased;
             _ = stop_rx.changed() => {
                 if *stop_rx.borrow() {
-                    let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Terminate {
-                        reason: "closed locally".into(),
-                    })).await;
+                    if !is_dropping() {
+                        let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Terminate {
+                            reason: "closed locally".into(),
+                        })).await;
+                    }
                     break;
                 }
             }
@@ -1375,6 +1392,11 @@ pub(crate) async fn run_incoming_host_session(
                     Ok(DataPacket::Control(m)) if agentdesk_transport::fs::FsEngine::is_fs_message(&m) => {
                         fs.handle(m);
                     }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::P2P_STOP_ACTION => {
+                        agentdesk_protocol::telemetry::tlog("host", "the viewer reports video loss on P2P UDP; back to relay");
+                        udp_ch = None;
+                        keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, target_user, delay_secs })) => {
                         if allow_control {
                             match action.as_str() {
@@ -1502,12 +1524,13 @@ pub(crate) async fn run_incoming_host_session(
                     break;
                 }
                 net_send.add(t_send.elapsed().as_secs_f64() * 1000.0);
+                perf.sent(t_send.elapsed().as_secs_f64() * 1000.0, via_udp);
                 if via_udp {
                     net_udp_frames += 1;
                 }
                 if net_report.elapsed() >= Duration::from_secs(2) {
                     let st = net_send.take();
-                    agentdesk_protocol::telemetry::tlog("host", format!(
+                    agentdesk_protocol::telemetry::tlog_local("host", format!(
                         "net: {} video frames, {} via P2P UDP, socket send avg {:.1} ms max {:.1} ms (slow sends here also delay mouse/keyboard)",
                         st.n, net_udp_frames, st.avg(), st.max
                     ));

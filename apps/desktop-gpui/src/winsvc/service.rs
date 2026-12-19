@@ -9,7 +9,7 @@ use std::io::Write;
 use std::os::windows::io::AsRawHandle;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use uuid::Uuid;
 use windows::Win32::Foundation::HANDLE;
@@ -223,9 +223,9 @@ async fn pipe_server(server: String, tx: std::sync::mpsc::Sender<HostEvent>) {
                 .map(|_| session_id);
             let (rd, mut wr) = tokio::io::split(srv);
             let mut line = String::new();
-            let mut reader = BufReader::new(rd);
+            let mut reader = BufReader::new(rd.take(super::PIPE_MAX_REQUEST));
             let read = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await;
-            if !matches!(read, Ok(Ok(n)) if n > 0 && n < 4096) {
+            if !matches!(read, Ok(Ok(n)) if n > 0 && n as u64 <= super::PIPE_MAX_REQUEST && line.ends_with('\n')) {
                 return;
             }
             let resp = match serde_json::from_str::<PipeRequest>(line.trim()) {
@@ -284,6 +284,7 @@ async fn handle_request(
     let reg = REG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match req {
         PipeRequest::Status => snapshot(),
+        PipeRequest::Telemetry { groups } => super::take_telemetry(groups),
         PipeRequest::Consent { session_id, accept } => {
             let ok = pending_consent().is_some_and(|req| req.session_id == session_id)
                 && crate::host::answer_consent(session_id, accept);

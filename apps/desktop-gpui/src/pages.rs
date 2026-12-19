@@ -368,10 +368,10 @@ impl Client {
                                     .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
                                         "{} · inicio {}",
                                         s.status,
-                                        s.created_at.format("%Y-%m-%d %H:%M")
+                                        s.created_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
                                     ))),
                             )
-                            .when(s.status != "ended", |this| {
+                            .when(crate::shell::session_is_live(&s.status), |this| {
                                 this.child(
                                     subtle_button("Terminar", format!("hs-term-{sid}"), p)
                                         .id(SharedString::from(format!("hs-term-{sid}")))
@@ -1739,10 +1739,10 @@ impl Client {
                                     "Device {} · Control: {} · Creada {}",
                                     &s.device_id.to_string()[..8],
                                     s.allow_control,
-                                    s.created_at.format("%Y-%m-%d %H:%M")
+                                    s.created_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
                                 ))),
                         )
-                        .when(s.status != "ended", |this| {
+                        .when(crate::shell::session_is_live(&s.status), |this| {
                             this.child(
                                 subtle_button("Terminar", format!("term-{sid}"), p)
                                     .id(SharedString::from(format!("term-{sid}")))

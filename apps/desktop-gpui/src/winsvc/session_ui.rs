@@ -15,6 +15,29 @@ fn helper_log(msg: &str) {
     super::service::svc_log(&format!("[helper {}] {msg}", std::process::id()));
 }
 
+/// Espera el pedido de cierre: `true` si alguien colgó, `false` si el servicio se fue.
+fn stop_requested(lines: impl Iterator<Item = std::io::Result<String>>) -> bool {
+    for line in lines {
+        match line.as_deref().map(str::trim) {
+            Ok("stop") => return true,
+            Ok("drop") | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_stop_hangs_up() {
+        let ask = |l: &[&str]| super::stop_requested(l.iter().map(|s| Ok(s.to_string())));
+        assert!(ask(&["", "stop"]));
+        assert!(!ask(&["drop"]));
+        assert!(!ask(&[]), "el servicio murió: no es un cuelgue");
+    }
+}
+
 pub fn run() {
     super::drag_probe::IN_SESSION_HELPER.store(true, std::sync::atomic::Ordering::Relaxed);
     let stdin = std::io::stdin();
@@ -43,21 +66,23 @@ pub fn run() {
     }
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    // "stop" o EOF desde el servicio → cortar.
+    // "stop" → colgar. "drop" o EOF (el servicio se reinicia o murió) → cortar sin colgar,
+    // para que el técnico se reconecte solo.
     {
         let stop_tx = stop_tx.clone();
         std::thread::spawn(move || {
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) if l.trim() == "stop" => break,
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
+            let hung_up = stop_requested(std::io::stdin().lock().lines());
+            crate::host::set_dropping(!hung_up);
             let _ = stop_tx.send(true);
         });
     }
+
+    // Este proceso no habla con el servidor: el servicio manda sus registros.
+    agentdesk_protocol::telemetry::enable_forwarding();
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(15));
+        super::forward_telemetry();
+    });
 
     let (host_tx, host_rx) = std::sync::mpsc::channel::<HostEvent>();
     let (chat_tx, chat_rx) = tokio::sync::mpsc::unbounded_channel::<PanelCommand>();
@@ -91,6 +116,8 @@ pub fn run() {
                 helper_log(&format!("session error: {e}"));
             }
             let _ = ptx.send(PanelEvent::Close);
+            let flush = tokio::task::spawn_blocking(super::forward_telemetry);
+            let _ = tokio::time::timeout(Duration::from_secs(2), flush).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
             helper_log("session finished");
             std::process::exit(0);

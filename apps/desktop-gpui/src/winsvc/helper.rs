@@ -242,7 +242,7 @@ pub async fn run_helper_session(
             }
             r = stop_rx.changed() => {
                 if r.is_err() || *stop_rx.borrow() {
-                    proc.write_line("stop");
+                    proc.write_line(if crate::host::is_dropping() { "drop" } else { "stop" });
                     for _ in 0..20 {
                         if proc.has_exited() { break; }
                         tokio::time::sleep(Duration::from_millis(250)).await;

@@ -1546,7 +1546,7 @@ impl Client {
         let live_server: Vec<_> = self
             .sessions
             .iter()
-            .filter(|s| s.status != "ended" && s.status != "closed")
+            .filter(|s| session_is_live(&s.status))
             .take(4)
             .cloned()
             .collect();
@@ -1684,7 +1684,7 @@ impl Client {
                             .font_family(MONO)
                             .text_xs()
                             .text_color(rgb(p.muted))
-                            .child(s.created_at.format("%H:%M").to_string()),
+                            .child(session_start_label(s.created_at.with_timezone(&chrono::Local), chrono::Local::now())),
                     )
                     .child(
                         Icon::new(if s.allow_control { IconName::MousePointer2 } else { IconName::Eye })
@@ -3200,6 +3200,10 @@ impl Client {
                 this.dev_refresh_inflight = false;
                 if let Ok(list) = res {
                     this.apply_device_list(list, cx);
+                }
+                // Las sesiones que se muestran abiertas pueden haber terminado (se cerró la ventana).
+                if this.sessions.iter().any(|s| session_is_live(&s.status)) {
+                    this.load_sessions(cx);
                 }
             })
             .ok();
@@ -5233,6 +5237,46 @@ pub fn fmt_idle(secs: u64) -> String {
 }
 
 /// Lista de equipos del servidor (bloqueante; llamar desde el executor de fondo).
+/// Una sesión del servidor sigue abierta (o esperando que el equipo la acepte). Las
+/// rechazadas (`rejected`) nunca se abrieron: no cuentan.
+pub fn session_is_live(status: &str) -> bool {
+    matches!(status, "active" | "pending")
+}
+
+/// Hora local de inicio; con la fecha si no es de hoy.
+fn session_start_label<T: chrono::TimeZone>(start: chrono::DateTime<T>, now: chrono::DateTime<T>) -> String
+where
+    T::Offset: std::fmt::Display,
+{
+    let fmt = if start.date_naive() == now.date_naive() { "%H:%M" } else { "%d/%m %H:%M" };
+    start.format(fmt).to_string()
+}
+
+#[cfg(test)]
+mod session_list_tests {
+    // Sin `super::*`: gpui también exporta una macro `test`.
+    use super::{session_is_live, session_start_label};
+    use chrono::TimeZone;
+
+    #[test]
+    fn rejected_and_ended_sessions_are_not_live() {
+        for s in ["active", "pending"] {
+            assert!(session_is_live(s), "{s}");
+        }
+        for s in ["rejected", "ended", "closed"] {
+            assert!(!session_is_live(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn start_label_is_local_and_dated_when_not_today() {
+        let tz = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let start = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 22, 42, 18).unwrap().with_timezone(&tz);
+        assert_eq!(session_start_label(start, start + chrono::Duration::hours(1)), "19:42");
+        assert_eq!(session_start_label(start, start + chrono::Duration::days(2)), "17/12 19:42");
+    }
+}
+
 /// Escucha `/api/v1/events` (SSE) del servidor en un hilo aparte y marca `dirty` cuando un
 /// equipo se conecta, se desconecta o se da de alta. Antes el estado tardaba hasta 20 s en
 /// cambiar y la reconexión automática esperaba a ese refresco.

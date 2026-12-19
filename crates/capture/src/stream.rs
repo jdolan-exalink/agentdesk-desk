@@ -908,7 +908,7 @@ pub fn spawn_capture_worker(
                 let secs = st_report.elapsed().as_secs_f32();
                 let g = abr.lock().unwrap();
                 let enc = st_encode.take();
-                tlog(
+                agentdesk_protocol::telemetry::tlog_local(
                     "host",
                     format!(
                         "video: changed {:.1}/s sent {:.1} fps {:.0} kB/s (avg {:.1} kB, max {} kB) kf {} | encode avg {:.1} ms max {:.1} ms | codec {} src {}x{} | q {} fps_cap {} max_w {} | rtt {:.0} ms min {:.0} queue_delay {:.0} | in_flight {}/{} | blocked: window {} ms, net queue {} ms",

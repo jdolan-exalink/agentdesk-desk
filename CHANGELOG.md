@@ -4,6 +4,23 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.16 — 2026-12-19
+
+- Sesiones activas: muestra solo las conexiones abiertas. Antes quedaban en la lista los intentos que el equipo había rechazado.
+- La lista se actualiza sola al cerrar una ventana, y la hora de inicio es la de tu zona.
+
+## 0.4.15 — 2026-12-19
+
+- Actualización automática: un equipo con AgentDesk instalado ya no se actualiza mientras alguien está conectado a él; espera a que termine la sesión.
+- Si el equipo remoto se reinicia, se actualiza o pierde el servidor, la sesión se reconecta sola. Antes quedaba cortada como si alguien hubiera colgado.
+- Si del otro lado cierran la sesión, el aviso lo dice, en vez de prometer que se reconecta.
+
+## 0.4.14 — 2026-12-19
+
+- Conexión remota: si la conexión directa (P2P) pierde video y la imagen se congela o avanza a saltos, la sesión vuelve sola al relay en unos segundos. Antes solo volvía si la conexión directa se cortaba del todo. Funciona aunque el equipo remoto todavía no esté actualizado.
+- Rendimiento: cada sesión guarda en el servidor un resumen cada 30 segundos (cuadros por segundo, demora, tiempo con la imagen congelada, si va directa o por relay) y el motivo de cada corte, para poder revisar un reclamo después. No incluye imagen, teclado, chat ni archivos, y se borra a los 14 días.
+- Cuando se corta una sesión, el aviso ya no culpa siempre al equipo remoto: si fue esta PC la que se suspendió, lo dice.
+
 ## 0.4.13 — 2026-12-18
 
 - Servicios web / proxy: cada servicio guardado se puede editar (lápiz) o eliminar (papelera, con confirmación) desde el popup de servicios, desde Propiedades del equipo y desde el diálogo de SSH directo.

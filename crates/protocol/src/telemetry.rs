@@ -19,22 +19,32 @@ pub fn log_dir() -> PathBuf {
     base.join("AgentDesk").join("logs")
 }
 
-/// Appends `line` to the `role` log (e.g. "host", "viewer"). Never panics, never blocks long.
+/// Appends `line` to the `role` log (e.g. "host", "viewer") and queues it for the server.
+/// Never panics, never blocks long.
 pub fn tlog(role: &str, line: impl AsRef<str>) {
     let now = chrono::Local::now();
+    append(role, line.as_ref(), now);
+    enqueue(vec![(role.to_string(), vec![format!("{} {}", now.format("%H:%M:%S%.3f"), line.as_ref())])]);
+}
+
+/// Como `tlog`, pero la línea queda solo en el equipo (detalle de cada 2 s, rutas locales).
+pub fn tlog_local(role: &str, line: impl AsRef<str>) {
+    append(role, line.as_ref(), chrono::Local::now());
+}
+
+/// Resumen de rendimiento (una línea JSON, ver `crate::perf`).
+pub fn perf(json: String) {
+    append("perf", &json, chrono::Local::now());
+    enqueue(vec![("perf".into(), vec![json])]);
+}
+
+fn append(role: &str, line: &str, now: chrono::DateTime<chrono::Local>) {
     let dir = log_dir();
     let path = dir.join(format!("{role}-{}.log", now.format("%Y-%m-%d")));
     let _g = LOCK.lock();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(f, "{} [{role}] {}", now.format("%H:%M:%S%.3f"), line.as_ref());
-    }
-    if FORWARD.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Ok(mut q) = PENDING.lock() {
-            if q.len() < MAX_PENDING {
-                q.push((role.to_string(), format!("{} {}", now.format("%H:%M:%S%.3f"), line.as_ref())));
-            }
-        }
+        let _ = writeln!(f, "{} [{role}] {}", now.format("%H:%M:%S%.3f"), line);
     }
 }
 
@@ -46,6 +56,37 @@ const MAX_PENDING: usize = 600;
 /// Also queue every telemetry line for the server (the app's agent connection drains it).
 pub fn enable_forwarding() {
     FORWARD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Suma líneas a la cola (sin efecto si este proceso no reenvía). La usan `tlog`, el servicio
+/// con lo que le pasan la app y el ayudante de sesión, y quien no pudo entregar lo que sacó.
+pub fn enqueue(groups: Vec<(String, Vec<String>)>) {
+    if !FORWARD.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(mut q) = PENDING.lock() {
+        for (role, lines) in groups {
+            for line in lines {
+                if q.len() >= MAX_PENDING {
+                    return;
+                }
+                q.push((role.clone(), line));
+            }
+        }
+    }
+}
+
+/// Registros que otro proceso del equipo puede pasarle al servicio, con el mismo tope que
+/// aplica el servidor.
+pub fn sanitize(groups: Vec<(String, Vec<String>)>) -> Vec<(String, Vec<String>)> {
+    groups
+        .into_iter()
+        .filter(|(role, _)| matches!(role.as_str(), "host" | "viewer" | "perf" | "updater"))
+        .map(|(role, lines)| {
+            let lines = lines.into_iter().take(MAX_PENDING).map(|l| l.chars().take(1000).collect()).collect();
+            (role, lines)
+        })
+        .collect()
 }
 
 /// Takes the queued lines grouped by role, oldest first.
@@ -85,5 +126,33 @@ impl Stat {
     }
     pub fn take(&mut self) -> Stat {
         std::mem::take(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_forwards_only_when_enabled_and_stays_bounded() {
+        let one = |r: &str, l: &str| vec![(r.to_string(), vec![l.to_string()])];
+        enqueue(one("perf", "antes"));
+        assert!(drain_for_server().is_empty());
+        enable_forwarding();
+        enqueue(one("perf", "a"));
+        enqueue(one("viewer", "b"));
+        enqueue(one("perf", "c"));
+        let got = drain_for_server();
+        assert_eq!(got[0], ("perf".to_string(), vec!["a".to_string(), "c".to_string()]));
+        assert_eq!(got[1].0, "viewer");
+        enqueue(vec![("perf".into(), vec!["x".into(); MAX_PENDING * 2])]);
+        assert_eq!(drain_for_server()[0].1.len(), MAX_PENDING);
+    }
+
+    #[test]
+    fn sanitize_drops_unknown_roles_and_long_lines() {
+        let got = sanitize(vec![("otro".into(), vec!["x".into()]), ("perf".into(), vec!["ñ".repeat(3000)])]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1[0].chars().count(), 1000);
     }
 }
