@@ -4,7 +4,7 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.4.16 — sin publicar
+## 0.4.16 — 2026-12-19
 
 - Sesiones activas: muestra solo las conexiones abiertas. Antes quedaban en la lista los intentos que el equipo había rechazado.
 - La lista se actualiza sola al cerrar una ventana, y la hora de inicio es la de tu zona.
