@@ -315,6 +315,8 @@ pub struct RemoteSession {
     /// Terminate already sent to host + server (idempotent session teardown).
     terminate_sent: bool,
     notified_end: bool,
+    /// El equipo remoto colgó: no hay reconexión automática.
+    remote_hung_up: bool,
     /// Cuándo se abrió la pestaña y cuándo llegó lo último del equipo (imagen, pong, chat…).
     /// Sin nada del equipo por un rato la sesión está congelada: se reemplaza o se corta.
     opened_at: Instant,
@@ -1226,6 +1228,7 @@ impl RemoteSession {
             manual_disconnect: false,
             terminate_sent: false,
             notified_end: false,
+            remote_hung_up: false,
             opened_at: Instant::now(),
             last_rx_at: None,
             lag_shown_secs: 0,
@@ -1720,6 +1723,8 @@ impl RemoteSession {
                     self.status_line = format!("Sesión finalizada: {reason}");
                     if !self.manual_disconnect && !self.notified_end {
                         self.notified_end = true;
+                        self.remote_hung_up = true;
+                        self.log_cut(&format!("closed by the remote device ({reason})"));
                         let _ = self.on_ended.send(ViewerEndedNotice { reason, reboot_pending: false, target: None });
                     }
                 }
@@ -1798,7 +1803,12 @@ impl RemoteSession {
         if self.current_frame.is_none() || (lag == 0 && !ended) {
             return None;
         }
-        let (title, detail) = if ended || lag >= STALL_SECS {
+        let (title, detail) = if self.remote_hung_up {
+            (
+                "El equipo remoto cerró la sesión".to_string(),
+                "No se reconecta sola. Si no la cerró nadie, volvé a conectarte.".to_string(),
+            )
+        } else if ended || lag >= STALL_SECS {
             (
                 "Se cortó la conexión".to_string(),
                 if local_pause_recent() {

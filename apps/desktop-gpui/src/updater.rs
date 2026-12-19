@@ -1264,7 +1264,7 @@ impl Client {
     /// Sesiones abiertas en este equipo: alguien lo está controlando, o hay pestañas de
     /// escritorio remoto o SSH abiertas, o la terminal de un servidor.
     fn open_session_count(&self) -> usize {
-        usize::from(self.incoming_control.is_some())
+        usize::from(self.incoming_control.is_some() || crate::winsvc::service_in_session())
             + crate::session_restore::open_tab_count()
             + usize::from(self.term_open)
     }

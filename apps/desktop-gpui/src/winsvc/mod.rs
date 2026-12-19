@@ -156,6 +156,13 @@ pub enum PipeRequest {
 /// Tope de un pedido por el pipe (los registros juntan hasta unos 600 renglones).
 pub const PIPE_MAX_REQUEST: u64 = 1024 * 1024;
 
+/// Hay una sesión entrante atendida por el servicio (lo actualiza el sondeo de cada 2 s).
+static SERVICE_IN_SESSION: AtomicBool = AtomicBool::new(false);
+
+pub fn service_in_session() -> bool {
+    SERVICE_IN_SESSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Le pasa al servicio los registros juntados en este proceso; si no los toma, quedan para el
 /// próximo intento.
 pub fn forward_telemetry() {
@@ -335,6 +342,7 @@ pub fn start_service_poller(
             match pipe_call(&PipeRequest::Status) {
                 Ok(st) => {
                     failures = 0;
+                    SERVICE_IN_SESSION.store(st.in_session, std::sync::atomic::Ordering::Relaxed);
                     if last.as_ref() != Some(&st) {
                         if let Some(did) = st.device_id {
                             let changed_ids = last.as_ref().map_or(true, |l| {

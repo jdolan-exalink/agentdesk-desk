@@ -425,6 +425,7 @@ pub fn start_embedded_host(
                 }
             });
 
+            set_dropping(false);
             let mut active_incoming: HashMap<Option<u32>, (Uuid, watch::Sender<bool>)> = HashMap::new();
             let proxy_tunnels: Arc<Mutex<HashMap<Uuid, watch::Sender<bool>>>> =
                 Arc::new(Mutex::new(HashMap::new()));
@@ -667,6 +668,7 @@ pub fn start_embedded_host(
                 }
             }
 
+            set_dropping(true);
             for (_, (_, stop)) in active_incoming.drain() {
                 let _ = stop.send(true);
             }
@@ -810,6 +812,18 @@ fn run_local_diagnostic(
             None,
         ),
     }
+}
+
+/// El equipo se está reiniciando o perdió el servidor: nadie colgó, así que las sesiones se
+/// cortan sin `Terminate` y el técnico se reconecta solo.
+static DROPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_dropping(on: bool) {
+    DROPPING.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn is_dropping() -> bool {
+    DROPPING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn session_action(action: &str) -> DataPacket {
@@ -995,9 +1009,11 @@ pub(crate) async fn run_incoming_host_session(
             biased;
             _ = stop_rx.changed() => {
                 if *stop_rx.borrow() {
-                    let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Terminate {
-                        reason: "closed locally".into(),
-                    })).await;
+                    if !is_dropping() {
+                        let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Terminate {
+                            reason: "closed locally".into(),
+                        })).await;
+                    }
                     break;
                 }
             }
