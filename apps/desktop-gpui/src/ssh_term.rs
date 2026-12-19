@@ -70,6 +70,9 @@ pub struct SshLaunch {
     pub initial_services: Vec<crate::service_proxy::ServiceItem>,
     /// Abrir el explorador de archivos (SFTP) apenas entre la sesión.
     pub open_files: bool,
+    /// Comando que corre cada consola en vez del shell (p. ej. `pct enter 101` para la
+    /// terminal de un contenedor de Proxmox). Sin tmux ni sesión persistente.
+    pub command: Option<String>,
 }
 
 /// Clave nueva para la sesión persistente de una pestaña.
@@ -1037,6 +1040,10 @@ impl SshTerm {
 
     pub fn label(&self) -> String {
         let name = if self.launch.tab_label.trim().is_empty() { &self.launch.hostname } else { &self.launch.tab_label };
+        if self.launch.command.is_some() {
+            // Terminal de un contenedor de Proxmox (`pct enter`) o consola serie de una VM.
+            return format!("{name} (terminal)");
+        }
         format!("{name} (SSH)")
     }
     pub fn is_live(&self) -> bool {
@@ -1095,7 +1102,11 @@ impl SshTerm {
 
     /// Lo necesario para volver a abrir esta pestaña al reiniciar el cliente.
     pub fn saved(&self) -> Option<crate::session_restore::SavedTab> {
-        if self.closed || matches!(self.phase, Phase::Ended(_)) || self.launch.server_url.starts_with("tcp://") {
+        if self.closed
+            || matches!(self.phase, Phase::Ended(_))
+            || self.launch.server_url.starts_with("tcp://")
+            || self.launch.command.is_some()
+        {
             return None;
         }
         // Las claves de todas las subpestañas, separadas por coma (la primera es la principal).
@@ -2029,6 +2040,21 @@ pub async fn connect_direct_ssh_handle(
         .map_err(|_| format!("{addr} no responde (¿host y puerto correctos?)"))?
         .map_err(|e| format!("No se pudo conectar a {addr}: {e}"))?;
     let _ = tcp.set_nodelay(true);
+    ssh_handshake(tcp, user, password, known_fingerprint, on_fingerprint).await
+}
+
+/// Negocia y autentica una sesión `russh` sobre cualquier flujo de bytes (TCP directo o el
+/// túnel del agente). Sin contraseña prueba la clave `~/.ssh/id_*` de esta PC.
+pub async fn ssh_handshake<S>(
+    stream: S,
+    user: &str,
+    password: Option<&str>,
+    known_fingerprint: Option<String>,
+    on_fingerprint: impl FnOnce(String),
+) -> Result<russh::client::Handle<DirectSshHandler>, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let seen = Arc::new(Mutex::new(None));
     let config = Arc::new(russh::client::Config {
         keepalive_interval: Some(Duration::from_secs(30)),
@@ -2036,7 +2062,7 @@ pub async fn connect_direct_ssh_handle(
     });
     let mut session = russh::client::connect_stream(
         config,
-        tcp,
+        stream,
         DirectSshHandler {
             known: known_fingerprint.clone(),
             seen: seen.clone(),
@@ -2122,59 +2148,11 @@ async fn run_ssh(
         let _ = tcp.set_nodelay(true);
         (Box::new(tcp), None, None)
     } else {
-        let r = reqwest::Client::new()
-            .post(format!("{}/api/v1/devices/{}/ssh", l.server_url, l.device_id))
-            .bearer_auth(&l.auth_token)
-            .json(&serde_json::json!({ "device_password": l.device_password }))
-            .send()
-            .await?;
-        if !r.status().is_success() {
-            let t = r.text().await.unwrap_or_default();
-            let msg = serde_json::from_str::<serde_json::Value>(&t)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-                .unwrap_or(t);
-            return Err(if msg.contains("device_password_required") {
-                SshErr::NeedDevicePassword("Este servidor tiene contraseña de acceso de AgentDesk: escribila (se guarda cifrada).".into())
-            } else if msg.contains("contraseña del servidor incorrecta") {
-                SshErr::NeedDevicePassword("La contraseña de acceso de AgentDesk no es correcta: escribila de nuevo.".into())
-            } else {
-                SshErr::Other(format!("No se pudo abrir el túnel: {msg}"))
-            });
-        }
-        let t: SshTunnelResponse = r.json().await?;
-        let url = format!("{}{}?role=viewer&token={}", ws_base(&l.server_url), t.relay_path, t.viewer_relay_token);
-        let (ws, _) = agentdesk_transport::connect_ws(url.as_str()).await?;
-        let (mut wtx, mut wrx) = ws.split();
-        let (ours, theirs) = tokio::io::duplex(256 * 1024);
-        let (mut tr, mut tw) = tokio::io::split(theirs);
-        let session_id = t.session_id;
-        let pump = tokio::spawn(async move {
-            let up = async {
-                let mut buf = vec![0u8; 32 * 1024];
-                loop {
-                    let n = tr.read(&mut buf).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    wtx.send(Message::Binary(buf[..n].to_vec().into())).await.map_err(std::io::Error::other)?;
-                }
-                let _ = wtx.send(Message::Close(None)).await;
-                Ok::<_, std::io::Error>(())
-            };
-            let down = async {
-                while let Some(Ok(m)) = wrx.next().await {
-                    match m {
-                        Message::Binary(b) => tw.write_all(&b).await?,
-                        Message::Close(_) => break,
-                        _ => {}
-                    }
-                }
-                let _ = tw.shutdown().await;
-                Ok::<_, std::io::Error>(())
-            };
-            tokio::select! { _ = up => {}, _ = down => {} }
-        });
+        let (ours, session_id, pump) =
+            open_agent_tunnel(&l.server_url, &l.auth_token, l.device_id, l.device_password.clone()).await.map_err(|e| match e {
+                TunnelErr::NeedDevicePassword(m) => SshErr::NeedDevicePassword(m),
+                TunnelErr::Other(m) => SshErr::Other(m),
+            })?;
         (Box::new(ours), Some(session_id), Some(pump))
     };
     let _ = ev.send(Ev::Status("Conectando por SSH…".into()));
@@ -2242,7 +2220,7 @@ async fn run_ssh(
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(u32, bool)>();
     let mut open: std::collections::HashMap<u32, (String, mpsc::UnboundedSender<PaneCmd>)> = Default::default();
     for (id, key) in panes {
-        let ch = open_pane_channel(&session, &key, cols, rows).await?;
+        let ch = open_pane_channel(&session, &key, l.command.as_deref(), cols, rows).await?;
         open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
     }
     let _ = ev.send(Ev::Connected);
@@ -2287,7 +2265,7 @@ async fn run_ssh(
                     .await;
                     let _ = reply.send(r);
                 }
-                Some(Cmd::OpenPane(id, key)) => match open_pane_channel(&session, &key, cur_cols, cur_rows).await {
+                Some(Cmd::OpenPane(id, key)) => match open_pane_channel(&session, &key, l.command.as_deref(), cur_cols, cur_rows).await {
                     Ok(ch) => {
                         open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
                     }
@@ -2298,7 +2276,9 @@ async fn run_ssh(
                 Some(Cmd::ClosePane(id)) => {
                     if let Some((key, t)) = open.remove(&id) {
                         let _ = t.send(PaneCmd::Close);
-                        kill_pane_session(&session, &key).await;
+                        if l.command.is_none() {
+                            kill_pane_session(&session, &key).await;
+                        }
                     }
                 }
                 Some(Cmd::Upload(name, bytes, reply)) => match session.channel_open_session().await {
@@ -2314,7 +2294,7 @@ async fn run_ssh(
                 Some(Cmd::Close(kill)) => {
                     for (key, t) in open.values() {
                         let _ = t.send(PaneCmd::Close);
-                        if kill {
+                        if kill && l.command.is_none() {
                             kill_pane_session(&session, key).await;
                         }
                     }
@@ -2353,12 +2333,15 @@ enum PaneCmd {
 async fn open_pane_channel(
     session: &russh::client::Handle<Handler>,
     key: &str,
+    command: Option<&str>,
     cols: u32,
     rows: u32,
 ) -> Result<russh::Channel<russh::client::Msg>, russh::Error> {
     let ch = session.channel_open_session().await?;
     ch.request_pty(false, "xterm-256color", cols, rows, 0, 0, &[]).await?;
-    if key.is_empty() {
+    if let Some(cmd) = command {
+        ch.exec(false, cmd.to_string()).await?;
+    } else if key.is_empty() {
         ch.request_shell(false).await?;
     } else {
         ch.exec(false, persistent_shell_cmd(key)).await?;
@@ -2456,6 +2439,89 @@ async fn upload_on(mut ch: russh::Channel<russh::client::Msg>, name: &str, bytes
             Err(if e.is_empty() { format!("el servidor no pudo guardarlo (código {})", c.map(|c| c as i64).unwrap_or(-1)) } else { e })
         }
     }
+}
+
+/// Error al abrir el túnel SSH por el agente de AgentDesk.
+pub enum TunnelErr {
+    /// El servidor tiene contraseña de acceso de AgentDesk y falta o no es correcta.
+    NeedDevicePassword(String),
+    Other(String),
+}
+
+/// Abre el túnel por el relay de AgentDesk hasta el puerto SSH del agente del equipo
+/// `device_id`. Devuelve el extremo local (bytes del SSH), la sesión (para cerrarla con
+/// [`terminate_session`]) y la tarea que bombea los bytes.
+pub async fn open_agent_tunnel(
+    server_url: &str,
+    auth_token: &str,
+    device_id: Uuid,
+    device_password: Option<String>,
+) -> Result<(tokio::io::DuplexStream, Uuid, tokio::task::JoinHandle<()>), TunnelErr> {
+    let other = |e: String| TunnelErr::Other(e);
+    let r = reqwest::Client::new()
+        .post(format!("{server_url}/api/v1/devices/{device_id}/ssh"))
+        .bearer_auth(auth_token)
+        .json(&serde_json::json!({ "device_password": device_password }))
+        .send()
+        .await
+        .map_err(|e| other(e.to_string()))?;
+    if !r.status().is_success() {
+        let t = r.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<serde_json::Value>(&t)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .unwrap_or(t);
+        return Err(if msg.contains("device_password_required") {
+            TunnelErr::NeedDevicePassword("Este servidor tiene contraseña de acceso de AgentDesk: escribila (se guarda cifrada).".into())
+        } else if msg.contains("contraseña del servidor incorrecta") {
+            TunnelErr::NeedDevicePassword("La contraseña de acceso de AgentDesk no es correcta: escribila de nuevo.".into())
+        } else {
+            TunnelErr::Other(format!("No se pudo abrir el túnel: {msg}"))
+        });
+    }
+    let t: SshTunnelResponse = r.json().await.map_err(|e| other(e.to_string()))?;
+    let url = format!("{}{}?role=viewer&token={}", ws_base(server_url), t.relay_path, t.viewer_relay_token);
+    let (ws, _) = agentdesk_transport::connect_ws(url.as_str()).await.map_err(|e| other(e.to_string()))?;
+    let (mut wtx, mut wrx) = ws.split();
+    let (ours, theirs) = tokio::io::duplex(256 * 1024);
+    let (mut tr, mut tw) = tokio::io::split(theirs);
+    let session_id = t.session_id;
+    let pump = tokio::spawn(async move {
+        let up = async {
+            let mut buf = vec![0u8; 32 * 1024];
+            loop {
+                let n = tr.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                wtx.send(Message::Binary(buf[..n].to_vec().into())).await.map_err(std::io::Error::other)?;
+            }
+            let _ = wtx.send(Message::Close(None)).await;
+            Ok::<_, std::io::Error>(())
+        };
+        let down = async {
+            while let Some(Ok(m)) = wrx.next().await {
+                match m {
+                    Message::Binary(b) => tw.write_all(&b).await?,
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            let _ = tw.shutdown().await;
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::select! { _ = up => {}, _ = down => {} }
+    });
+    Ok((ours, session_id, pump))
+}
+
+/// Cierra en el servidor la sesión de un túnel por agente.
+pub async fn terminate_session(server_url: &str, auth_token: &str, sid: Uuid) {
+    let _ = reqwest::Client::new()
+        .post(format!("{server_url}/api/v1/sessions/{sid}/terminate"))
+        .bearer_auth(auth_token)
+        .send()
+        .await;
 }
 
 async fn end_session(l: &SshLaunch, sid: Uuid) -> Result<(), reqwest::Error> {
@@ -3151,6 +3217,7 @@ mod tests {
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
+                command: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3217,6 +3284,7 @@ mod tests {
             client: None,
             initial_services: Vec::new(),
             open_files: false,
+            command: None,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3304,6 +3372,7 @@ mod tests {
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
+                command: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();

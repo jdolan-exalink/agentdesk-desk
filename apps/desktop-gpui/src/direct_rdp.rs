@@ -216,6 +216,7 @@ impl Client {
             shared_folder: e.share_folder.then(|| crate::rdp_channels::shared_folder_path(e.shared_folder.as_deref())),
             dark: self.dark,
             save_tx: self.direct_rdp_save_tx.clone(),
+            vnc: None,
         };
         self.open_rdp_tab(launch, cx);
     }

@@ -3688,6 +3688,13 @@ impl Client {
                                 })),
                         )
                         .child(
+                            item("add-hub-pve", IconName::Server, crate::proxmox::PVE_COLOR, "Proxmox", "Nodo o cluster: VMs y contenedores")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_hub = None;
+                                    this.open_pve_dialog(None, window, cx);
+                                })),
+                        )
+                        .child(
                             item("add-hub-group", IconName::FolderPlus, 0xF5A524, "Grupo", "Carpeta para ordenar equipos")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.add_hub = None;
@@ -4580,6 +4587,9 @@ impl Client {
                 tree = tree.child(self.direct_tree_row(&it, cols, reserve, p, cx));
             }
         }
+
+        // Carpeta «Proxmox»: nodos/clusters con sus VMs y contenedores.
+        tree = tree.children(self.render_pve_tree(&q, reserve, p, cx));
 
         // Mide el ancho real del árbol; si cambió, se vuelve a dibujar con las columnas que entren.
         let probe = self.width_probe();

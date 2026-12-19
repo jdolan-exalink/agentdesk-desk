@@ -11,6 +11,9 @@ mod device_menu;
 mod consent_ui;
 mod direct_ssh;
 mod direct_rdp;
+mod proxmox;
+mod proxmox_ui;
+mod vnc_engine;
 mod rdp_addr;
 mod rdp_channels;
 mod rdp_engine;
@@ -755,6 +758,8 @@ pub struct Client {
     pub dssh_svc_editing: Option<Uuid>,
     /// Diálogo de conexión RDP directa: `Some(None)` nueva, `Some(Some(id))` editar.
     pub direct_rdp_edit: Option<Option<Uuid>>,
+    /// Proxmox: diálogo, menús y estado de cada nodo/cluster.
+    pub pve: crate::proxmox_ui::PveUi,
     pub drdp_name_in: Entity<InputState>,
     pub drdp_host_in: Entity<InputState>,
     pub drdp_port_in: Entity<InputState>,
@@ -1137,6 +1142,7 @@ impl Client {
             dssh_svc_path_in: mk(window, cx, "/", "/", false),
             dssh_svc_editing: None,
             direct_rdp_edit: None,
+            pve: crate::proxmox_ui::PveUi::new(window, cx),
             drdp_name_in: mk(window, cx, "Nombre (ej. Servidor de archivos)", "", false),
             drdp_host_in: mk(window, cx, "Host o IP", "", false),
             drdp_port_in: mk(window, cx, "3389", "3389", false),
@@ -6172,6 +6178,7 @@ impl Render for Client {
         let agent_pop = self.render_agent_install_popup(p, cx);
         let dssh_pop = self.render_direct_ssh_dialog(p, cx);
         let drdp_pop = self.render_direct_rdp_dialog(p, cx);
+        let pve_pops = self.render_pve_overlays(p, window.viewport_size(), cx);
         let svc_pop = self.render_service_popup(p, cx);
         let force_upd_pop = self.render_force_update_popup(p, cx);
         let cal_editor_pop = self.render_cal_editor(p, cx);
@@ -6277,6 +6284,7 @@ impl Render for Client {
             .when_some(agent_pop, |this, pop| this.child(pop.occlude()))
             .when_some(dssh_pop, |this, pop| this.child(pop.occlude()))
             .when_some(drdp_pop, |this, pop| this.child(pop.occlude()))
+            .children(pve_pops)
             .when_some(svc_pop, |this, pop| this.child(pop.occlude()))
             .when_some(force_upd_pop, |this, pop| this.child(pop.occlude()))
             .when_some(cal_editor_pop, |this, pop| this.child(pop.occlude()))
@@ -8349,6 +8357,7 @@ fn main() {
                 shared_folder: Some(crate::rdp_channels::shared_folder_path(None)),
                 dark: true,
                 save_tx,
+                vnc: None,
             };
             session_tabs::open_session_window(true, None, "RDP demo".into(), cx, move |window, cx| {
                 vec![session_tabs::Tab::Rdp(cx.new(|cx| crate::rdp_view::RdpView::new(launch, window, cx)))]
@@ -8385,6 +8394,7 @@ fn main() {
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
+                command: None,
             };
             session_tabs::open_session_window(true, None, "SSH demo".into(), cx, move |window, cx| {
                 vec![session_tabs::Tab::Ssh(cx.new(|cx| crate::ssh_term::SshTerm::new(launch, window, cx)))]
