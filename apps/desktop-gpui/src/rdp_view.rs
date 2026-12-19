@@ -46,6 +46,8 @@ pub struct RdpLaunch {
     pub shared_folder: Option<std::path::PathBuf>,
     pub dark: bool,
     pub save_tx: tokio::sync::mpsc::UnboundedSender<RdpSave>,
+    /// Consola VNC de una VM de Proxmox (en vez de RDP): sin login ni opciones de Windows.
+    pub vnc: Option<crate::vnc_engine::VncParams>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -114,6 +116,7 @@ impl RdpView {
         });
         let pw_in = cx.new(|cx| InputState::new(window, cx).placeholder("Contraseña").masked(true));
         let creds = match (&launch.password, user.is_empty()) {
+            _ if launch.vnc.is_some() => Some((user.clone(), String::new())),
             (Some(pw), false) => Some((user.clone(), pw.clone())),
             _ => None,
         };
@@ -144,7 +147,7 @@ impl RdpView {
             user_in,
             pw_in,
             remember: true,
-            creds_saved: creds.is_some(),
+            creds_saved: creds.is_some() && launch.vnc.is_none(),
             creds,
             save_on_connect: false,
             went_fullscreen: false,
@@ -174,7 +177,19 @@ impl RdpView {
         this
     }
 
+    /// Icono de la sesión: Windows (RDP) o la pantalla de una VM de Proxmox.
+    fn ident_icon(&self, size: f32) -> AnyElement {
+        if self.launch.vnc.is_some() {
+            Icon::new(IconName::Monitor).size(px(size)).text_color(rgb(crate::proxmox::PVE_COLOR)).into_any_element()
+        } else {
+            crate::os_icons::os_logo("windows").size(px(size)).text_color(rgb(crate::direct_rdp::RDP_COLOR)).into_any_element()
+        }
+    }
+
     pub fn label(&self) -> String {
+        if self.launch.vnc.is_some() {
+            return format!("{} (consola)", self.launch.title);
+        }
         format!("{} (RDP)", self.launch.title)
     }
     pub fn is_live(&self) -> bool {
@@ -299,7 +314,7 @@ impl RdpView {
                 .into_any_element(),
             "more" if live => menu()
                 .id("rdp-pop-more")
-                .child(
+                .when(self.launch.vnc.is_none(), |m| m.child(
                     menu_item("rdp-logoff", IconName::LogOut, "Cerrar sesión de Windows", None, self.logging_off, p).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.rdp_pop = None;
@@ -307,7 +322,7 @@ impl RdpView {
                             cx.notify();
                         }),
                     ),
-                )
+                ))
                 .child(
                     menu_item("rdp-reconnect-fit", IconName::RefreshCw, "Reconectar", None, false, p).on_click(cx.listener(
                         |this, _, window, cx| {
@@ -324,7 +339,11 @@ impl RdpView {
                     InfoRow::copy(IconName::Server, "Dirección", addr),
                     InfoRow::copy(IconName::User, "Usuario", self.creds.as_ref().map(|c| c.0.clone()).unwrap_or_else(|| self.launch.user.clone())),
                     InfoRow::new(IconName::ArrowUpDown, "Tráfico", format!("↓ {} · ↑ {}", fmt_bytes(rx), fmt_bytes(tx))),
-                    InfoRow::new(IconName::ShieldCheck, "Ruta", "RDP directo · TLS"),
+                    InfoRow::new(
+                        IconName::ShieldCheck,
+                        "Ruta",
+                        if self.launch.vnc.is_some() { "Proxmox · consola VNC por SSH" } else { "RDP directo · TLS" },
+                    ),
                     InfoRow::fingerprint(IconName::KeyRound, "Certificado", self.launch.known_fingerprint.clone()),
                     InfoRow::new(IconName::Monitor, "Pantalla", if live { format!("{}×{}", self.dims.0, self.dims.1) } else { String::new() }),
                     InfoRow::new(
@@ -374,7 +393,7 @@ impl RdpView {
     /// Cerrar la pestaña: con la sesión viva primero pregunta si solo desconectar (Windows
     /// la deja abierta) o cerrar la sesión de Windows. Devuelve `true` si ya se cerró.
     pub fn request_close(&mut self) -> bool {
-        if self.phase == Phase::Live && !self.logging_off {
+        if self.phase == Phase::Live && !self.logging_off && self.launch.vnc.is_none() {
             self.close_prompt = true;
             return false;
         }
@@ -429,6 +448,13 @@ impl RdpView {
         if let Some(tx) = self.cmd.take() {
             let _ = tx.send(RdpCmd::Close);
         }
+        if let Some(mut vp) = self.launch.vnc.clone() {
+            vp.traffic = self.traffic.clone();
+            let (etx, erx) = tokio::sync::mpsc::unbounded_channel();
+            self.cmd = Some(crate::vnc_engine::spawn(vp, etx));
+            self.listen(erx, window, cx);
+            return;
+        }
         let (domain, plain_user) = match crate::rdp_addr::split_domain(&user) {
             (Some(d), u) => (Some(d.to_string()), u.to_string()),
             (None, u) => (None, u.to_string()),
@@ -449,8 +475,13 @@ impl RdpView {
             share_name: "AgentDesk".into(),
             traffic: self.traffic.clone(),
         };
-        let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
+        let (etx, erx) = tokio::sync::mpsc::unbounded_channel();
         self.cmd = Some(rdp_engine::spawn(params, etx));
+        self.listen(erx, window, cx);
+    }
+
+    /// Escucha los eventos del motor (RDP o VNC) de la sesión que se acaba de abrir.
+    fn listen(&mut self, mut erx: tokio::sync::mpsc::UnboundedReceiver<RdpEvent>, window: &mut Window, cx: &mut Context<Self>) {
         self.gen += 1;
         let gen = self.gen;
         self.phase = Phase::Connecting;
@@ -739,7 +770,7 @@ impl RdpView {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(crate::os_icons::os_logo("windows").size(px(20.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)))
+                            .child(self.ident_icon(20.))
                             .child(
                                 div()
                                     .flex()
@@ -883,10 +914,13 @@ impl Render for RdpView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, _| this.bar_seen = Instant::now()))
             .child(crate::session_info::ident(
-                crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)).into_any_element(),
+                self.ident_icon(16.),
                 self.launch.title.clone().into(),
                 dot,
-                format!("{state_txt} · RDP directo · tocá Info para ver el detalle"),
+                format!(
+                    "{state_txt} · {} · tocá Info para ver el detalle",
+                    if self.launch.vnc.is_some() { "consola de Proxmox" } else { "RDP directo" }
+                ),
                 false,
                 bp,
             ))
@@ -1106,7 +1140,7 @@ impl Render for RdpView {
                             .max_w(px(520.))
                             .p(px(20.))
                             .child(Icon::new(icon).size(px(22.)).text_color(rgb(if ended { p.warning } else { crate::direct_rdp::RDP_COLOR })))
-                            .child(div().text_sm().text_center().child(msg))
+                            .child(div().text_sm().text_center().text_color(rgb(p.text)).child(msg))
                             .when(ended, |d| {
                                 d.child(
                                     div()

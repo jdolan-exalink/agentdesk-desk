@@ -124,6 +124,9 @@ pub struct DesktopConfig {
     /// Conexiones RDP directas (sin agente: este equipo abre el cliente RDP contra host:puerto).
     #[serde(default)]
     pub direct_rdp: Vec<DirectRdp>,
+    /// Nodos o clusters de Proxmox VE (por el agente o por SSH directo).
+    #[serde(default)]
+    pub proxmox: Vec<crate::proxmox::ProxmoxEntry>,
     /// Tilde «Recibir versiones beta»: este equipo baja las betas además de las estables.
     #[serde(default)]
     pub beta_updates: bool,
@@ -294,6 +297,7 @@ impl Default for DesktopConfig {
             ssh_open_mode: Default::default(),
             direct_ssh: Vec::new(),
             direct_rdp: Vec::new(),
+            proxmox: Vec::new(),
             beta_updates: false,
             auto_install_updates: true,
         }
