@@ -156,6 +156,7 @@ impl Client {
             Page::Reports if self.auth.is_some() => {
                 self.load_audit(cx);
                 self.load_alert_feed(cx);
+                self.load_pve_reports(cx);
                 if self.report_device.is_some() {
                     self.load_device_report(cx);
                 }

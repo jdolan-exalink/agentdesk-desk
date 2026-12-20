@@ -41,6 +41,10 @@ pub struct ProxmoxEntry {
     /// Usuario SSH del nodo (normalmente `root`).
     #[serde(default = "default_user")]
     pub user: String,
+    /// Otros caminos si el principal no responde (p. ej. el agente instalado en uno o dos
+    /// nodos, para entrar desde afuera de la red cuando el registro es por SSH directo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt: Vec<PveRoute>,
 }
 
 fn default_user() -> String {
@@ -57,6 +61,32 @@ impl ProxmoxEntry {
             PveRoute::Agent { device_id } => format!("pve-agent:{device_id}"),
             PveRoute::Direct { host, port } => format!("{host}:{port}"),
         }
+    }
+    /// Caminos en orden: el principal y después los alternativos.
+    pub fn routes(&self) -> Vec<PveRoute> {
+        let mut v = vec![self.route.clone()];
+        for r in &self.alt {
+            if !v.contains(r) {
+                v.push(r.clone());
+            }
+        }
+        v
+    }
+    /// La misma entrada, yendo por `r`.
+    pub fn via(&self, r: &PveRoute) -> ProxmoxEntry {
+        let mut e = self.clone();
+        e.route = r.clone();
+        e
+    }
+    /// Equipos con agente que sirven de camino a este cluster.
+    pub fn agent_devices(&self) -> Vec<Uuid> {
+        self.routes()
+            .into_iter()
+            .filter_map(|r| match r {
+                PveRoute::Agent { device_id } => Some(device_id),
+                PveRoute::Direct { .. } => None,
+            })
+            .collect()
     }
     pub fn title(&self) -> String {
         if !self.name.trim().is_empty() {
@@ -79,6 +109,8 @@ pub struct PveConn {
     pub auth_token: String,
     /// Contraseña de acceso de AgentDesk del nodo (ruta por agente).
     pub device_password: Option<String>,
+    /// Hay otros caminos: no esperar mucho al directo.
+    pub quick: bool,
 }
 
 /// Sesión SSH abierta al nodo. Al soltarla se cierra el túnel del agente.
@@ -168,7 +200,8 @@ pub async fn connect(c: &PveConn, on_fingerprint: impl FnOnce(String)) -> Result
     match &c.entry.route {
         PveRoute::Direct { host, port } => {
             let addr = if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-            let tcp = tokio::time::timeout(Duration::from_secs(15), tokio::net::TcpStream::connect(addr.as_str()))
+            let wait = Duration::from_secs(if c.quick { 5 } else { 15 });
+            let tcp = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr.as_str()))
                 .await
                 .map_err(|_| format!("{addr} no responde (¿host y puerto correctos?)"))?
                 .map_err(|e| format!("No se pudo conectar a {addr}: {e}"))?;
@@ -444,19 +477,237 @@ pub fn default_snapshot_name() -> String {
 /// Comando que hay que correr en el nodo donde vive `g`, saltando por SSH entre nodos del
 /// cluster si no es el nodo al que se entró. `tty`: el salto pide terminal (consolas).
 pub fn on_guest_node(inv: &PveInventory, user: &str, g: &PveGuest, cmd: &str, tty: bool) -> Option<String> {
-    if !safe_name(&g.node) {
+    on_node(inv, user, &g.node, cmd, tty)
+}
+
+/// Destino del salto SSH a otro nodo: su IP del cluster o su nombre.
+fn hop_target(inv: &PveInventory, node: &str) -> String {
+    inv.node_ip(node).filter(|ip| ip.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':'))).unwrap_or_else(|| node.to_string())
+}
+
+fn hop_prefix(tty: bool, target: &str) -> String {
+    format!(
+        "ssh {} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR root@{target}",
+        if tty { "-t" } else { "-T" }
+    )
+}
+
+/// `cmd` corrido en el nodo `node` (salta por SSH si no es al que se entró), con sudo si
+/// el usuario no es root.
+pub fn on_node(inv: &PveInventory, user: &str, node: &str, cmd: &str, tty: bool) -> Option<String> {
+    if !safe_name(node) {
         return None;
     }
-    if g.node == inv.local_node || inv.local_node.is_empty() {
+    if node == inv.local_node || inv.local_node.is_empty() {
         return Some(wrap_for(user, cmd));
     }
-    let target = inv.node_ip(&g.node).filter(|ip| ip.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':'))).unwrap_or_else(|| g.node.clone());
-    let hop = format!(
-        "ssh {} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR root@{target} {}",
-        if tty { "-t" } else { "-T" },
-        shell_quote(cmd)
-    );
+    let hop = format!("{} {}", hop_prefix(tty, &hop_target(inv, node)), shell_quote(cmd));
     Some(wrap_for(user, &hop))
+}
+
+/// Terminal de un nodo: `None` = el shell de la sesión (es el nodo al que se entró);
+/// `Some(cmd)` = salto por SSH al otro nodo.
+pub fn node_shell_cmd(inv: &PveInventory, user: &str, node: &str) -> Option<Option<String>> {
+    if !safe_name(node) {
+        return None;
+    }
+    if node == inv.local_node || inv.local_node.is_empty() {
+        return Some(if user == "root" { None } else { Some("sudo -i".to_string()) });
+    }
+    Some(Some(wrap_for(user, &hop_prefix(true, &hop_target(inv, node)))))
+}
+
+/// Busca el `sftp-server` de OpenSSH (Debian, RHEL, Arch/Alpine) y habla SFTP por la
+/// entrada y salida estándar.
+pub const SFTP_SERVER: &str = "for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server; do [ -x \"$p\" ] && exec \"$p\"; done; echo 'no hay sftp-server (instalá openssh-sftp-server)' >&2; exit 127";
+
+/// Archivos de un nodo: `None` = subsistema SFTP de la sesión; `Some(cmd)` = `sftp-server`
+/// corrido como root en ese nodo (con sudo o saltando a otro nodo).
+pub fn node_sftp_cmd(inv: &PveInventory, user: &str, node: &str) -> Option<Option<String>> {
+    if !safe_name(node) {
+        return None;
+    }
+    if (node == inv.local_node || inv.local_node.is_empty()) && user == "root" {
+        return Some(None);
+    }
+    on_node(inv, user, node, &format!("sh -c {}", shell_quote(SFTP_SERVER)), false).map(Some)
+}
+
+/// Archivos de un contenedor: `sftp-server` adentro con `pct exec` (corre como root del
+/// contenedor; tiene que estar encendido).
+pub fn lxc_sftp_cmd(inv: &PveInventory, user: &str, g: &PveGuest) -> Option<String> {
+    (g.kind == GuestKind::Lxc).then_some(())?;
+    on_guest_node(inv, user, g, &format!("pct exec {} -- sh -c {}", g.vmid, shell_quote(SFTP_SERVER)), false)
+}
+
+/// Reiniciar o apagar un nodo (`reboot` / `shutdown`) por la API.
+pub fn node_power_cmd(node: &str, what: &str) -> Option<String> {
+    (safe_name(node) && matches!(what, "reboot" | "shutdown")).then(|| format!("pvesh create /nodes/{node}/status --command {what}"))
+}
+
+/// Mover un invitado a otro nodo (en vivo si está encendido).
+pub fn migrate_cmd(g: &PveGuest, target: &str) -> Option<String> {
+    if !safe_name(&g.node) || !safe_name(target) || g.node == target {
+        return None;
+    }
+    Some(match g.kind {
+        GuestKind::Vm => format!(
+            "pvesh create /nodes/{}/qemu/{}/migrate --target {target}{}",
+            g.node,
+            g.vmid,
+            if g.running() { " --online 1 --with-local-disks 1" } else { "" }
+        ),
+        GuestKind::Lxc => format!(
+            "pvesh create /nodes/{}/lxc/{}/migrate --target {target}{}",
+            g.node,
+            g.vmid,
+            if g.running() { " --restart 1" } else { "" }
+        ),
+    })
+}
+
+/// Copia completa de una plantilla (o de cualquier invitado) con un ID y nombre nuevos.
+pub fn clone_cmd(g: &PveGuest, newid: u32, name: &str) -> Option<String> {
+    let ok_name = !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !name.starts_with('-');
+    if !safe_name(&g.node) || !ok_name || newid < 100 {
+        return None;
+    }
+    Some(match g.kind {
+        GuestKind::Vm => format!("pvesh create /nodes/{}/qemu/{}/clone --newid {newid} --name {name} --full 1", g.node, g.vmid),
+        GuestKind::Lxc => format!("pvesh create /nodes/{}/lxc/{}/clone --newid {newid} --hostname {name} --full 1", g.node, g.vmid),
+    })
+}
+
+pub fn nextid_cmd() -> &'static str {
+    "pvesh get /cluster/nextid --output-format json"
+}
+
+/// Tarea del cluster (lista de tareas recientes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PveTask {
+    pub upid: String,
+    pub node: String,
+    pub kind: String,
+    pub id: String,
+    pub user: String,
+    /// Vacío mientras corre.
+    pub status: String,
+    pub start: i64,
+    pub end: i64,
+}
+
+impl PveTask {
+    pub fn ok(&self) -> bool {
+        self.status == "OK" || self.status.is_empty()
+    }
+    /// Nombre legible del tipo de tarea.
+    pub fn label(&self) -> String {
+        let t = task_kind_label(&self.kind);
+        if self.id.is_empty() { t.to_string() } else { format!("{t} {}", self.id) }
+    }
+}
+
+/// Nombre legible de un tipo de tarea de Proxmox.
+pub fn task_kind_label(kind: &str) -> &str {
+    match kind {
+            "vzdump" => "Backup",
+            "qmstart" | "vzstart" => "Encender",
+            "qmshutdown" | "vzshutdown" => "Apagar",
+            "qmstop" | "vzstop" => "Detener",
+            "qmreboot" | "vzreboot" => "Reiniciar",
+            "qmigrate" | "vzmigrate" => "Migrar",
+            "qmclone" | "vzclone" => "Clonar",
+            "qmsnapshot" | "vzsnapshot" => "Snapshot",
+            "qmdelsnapshot" | "vzdelsnapshot" => "Borrar snapshot",
+            "qmrollback" | "vzrollback" => "Volver a snapshot",
+            "aptupdate" => "Buscar actualizaciones",
+            "vncproxy" | "vncshell" | "termproxy" => "Consola",
+            "startall" => "Encender todo",
+            "stopall" => "Apagar todo",
+            "srvreload" | "srvrestart" => "Reiniciar servicio",
+            other => other,
+        }
+}
+
+pub fn tasks_cmd() -> &'static str {
+    "pvesh get /cluster/tasks --output-format json"
+}
+
+pub fn parse_tasks(raw: &str) -> Vec<PveTask> {
+    let v: Vec<serde_json::Value> = serde_json::from_str(raw.trim()).unwrap_or_default();
+    let mut out: Vec<PveTask> = v
+        .iter()
+        .map(|t| PveTask {
+            upid: text(t, "upid"),
+            node: text(t, "node"),
+            kind: text(t, "type"),
+            id: text(t, "id"),
+            user: text(t, "user"),
+            status: text(t, "status"),
+            start: num(t, "starttime") as i64,
+            end: num(t, "endtime") as i64,
+        })
+        .collect();
+    out.sort_by(|a, b| b.start.cmp(&a.start));
+    out.truncate(100);
+    out
+}
+
+/// Registro de una tarea (`UPID:…`).
+pub fn task_log_cmd(t: &PveTask) -> Option<String> {
+    let ok = t.upid.starts_with("UPID:") && t.upid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.' | '@' | '!'));
+    (ok && safe_name(&t.node)).then(|| format!("pvesh get /nodes/{}/tasks/{}/log --limit 1000 --output-format json", t.node, shell_quote(&t.upid)))
+}
+
+pub fn parse_task_log(raw: &str) -> String {
+    let v: Vec<serde_json::Value> = serde_json::from_str(raw.trim()).unwrap_or_default();
+    v.iter().map(|l| text(l, "t")).collect::<Vec<_>>().join("\n")
+}
+
+/// Instala (o actualiza) el agente de AgentDesk en el nodo con la contraseña dada y
+/// devuelve el `agent.json` del agente (ID del equipo y su token).
+pub fn install_agent_cmd(server_url: &str, password: &str) -> Option<String> {
+    let base = server_url.trim_end_matches('/');
+    let ok_url = (base.starts_with("https://") || base.starts_with("http://")) && !base.contains(['\'', ' ', '"', '\\']);
+    let ok_pw = password.len() >= 8 && password.chars().all(|c| c.is_ascii_alphanumeric());
+    (ok_url && ok_pw).then(|| {
+        format!(
+            "sh -c 'curl -fsSL {base}/dist/install-agent.sh | sh -s -- --password {password} >/tmp/agentdesk-install.log 2>&1 || {{ tail -n 5 /tmp/agentdesk-install.log >&2; exit 1; }}; cat /etc/agentdesk/agent.json'"
+        )
+    })
+}
+
+/// ¿El agente ya está en cada nodo? Salida: `nodo=si|no` por línea.
+pub fn agent_check_cmd(inv: &PveInventory, user: &str) -> String {
+    let mut parts = Vec::new();
+    for n in inv.nodes.iter().filter(|n| n.online) {
+        if let Some(c) = on_node(inv, user, &n.name, "test -f /etc/agentdesk/agent.json && systemctl is-active --quiet agentdesk-agent", false) {
+            parts.push(format!("if {c} </dev/null; then echo {}=si; else echo {}=no; fi", n.name, n.name));
+        }
+    }
+    parts.join("; ")
+}
+
+pub fn parse_agent_check(raw: &str) -> std::collections::HashMap<String, bool> {
+    raw.lines().filter_map(|l| l.trim().split_once('=')).map(|(n, v)| (n.to_string(), v == "si")).collect()
+}
+
+/// Lo que importa del `agent.json` que devuelve [`install_agent_cmd`].
+pub fn parse_agent_json(raw: &str) -> Option<(Uuid, String, String)> {
+    let start = raw.find('{')?;
+    let v: serde_json::Value = serde_json::from_str(raw[start..].trim()).ok()?;
+    let id = v.get("device_id")?.as_str()?.parse().ok()?;
+    let tok = v.get("device_token")?.as_str()?.to_string();
+    let code = v.get("public_code").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+    Some((id, tok, code))
+}
+
+/// Contraseña de acceso nueva para el agente del nodo (se guarda en esta PC).
+pub fn random_password() -> String {
+    use rand::Rng;
+    const CH: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut r = rand::thread_rng();
+    (0..16).map(|_| CH[r.gen_range(0..CH.len())] as char).collect()
 }
 
 fn shell_quote(s: &str) -> String {
