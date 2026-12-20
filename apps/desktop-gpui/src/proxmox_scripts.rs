@@ -77,13 +77,13 @@ for l in $NODES; do
   fi
   echo "Actualizando $n…"
   if ! on "$n" "$ip" "echo $STEP | base64 -d > /root/agentdesk-pve-update.sh && sh /root/agentdesk-pve-update.sh"; then
-    echo "La actualización de $n falló: me detengo (los invitados que se movieron quedan en $dest)."; exit 1
+    echo "La actualización de $n falló: me detengo (las VMs que se movieron quedan en $dest)."; exit 1
   fi
   need=$(on "$n" "$ip" "r=\$(uname -r); k=\$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -n1); [ -n \"\$k\" ] && [ \"\$r\" != \"\$k\" ] && echo si")
   if [ "$n" = "$SELF" ]; then
     ha-manager crm-command node-maintenance disable "$n" >/dev/null 2>&1
     if [ "$need" = si ]; then
-      echo "Este nodo ($n) se reinicia en 1 minuto para cargar el kernel nuevo. Los invitados que se movieron quedan en $dest:$moved"
+      echo "Este nodo ($n) se reinicia en 1 minuto para cargar el kernel nuevo. Las VMs que se movieron quedan en $dest:$moved"
       echo "== Cluster actualizado =="
       shutdown -r +1 "AgentDesk: reinicio por actualización de Proxmox" >/dev/null 2>&1
     else

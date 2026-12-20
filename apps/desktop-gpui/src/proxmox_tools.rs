@@ -824,10 +824,10 @@ impl Client {
         let (back, card) = self.modal("pve-nconf", 440., p, cx, |this| this.pve.node_confirm = None);
         let label = if what == "reboot" { "Reiniciar nodo" } else { "Apagar nodo" };
         let detail = if running.is_empty() {
-            "No tiene invitados encendidos.".to_string()
+            "No tiene VMs ni contenedores encendidos.".to_string()
         } else {
             format!(
-                "Tiene {} invitado(s) encendidos que se van a {}: {}",
+                "Tiene {} VM/contenedor(es) encendidos que se van a {}: {}",
                 running.len(),
                 if what == "reboot" { "apagar y volver a encender (si arrancan solos)" } else { "apagar" },
                 running.iter().take(6).cloned().collect::<Vec<_>>().join(", ")

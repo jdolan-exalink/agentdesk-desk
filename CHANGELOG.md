@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.19 — 2026-12-20
+
+- Informes › Proxmox muestra también los Proxmox registrados por SSH, sin agente: los nodos con su información se leen en el momento desde tu PC. Con el agente instalado en un nodo, además llegan los avisos a Notificaciones.
+- En la lista de Proxmox, cada nodo dice cuántas VMs y contenedores tiene («2 VM · 1 LXC») en vez de «invitados».
+
 ## 0.4.18 — 2026-12-20
 
 - Proxmox: consola y archivos de cada nodo (botones en la fila del nodo o doble clic), y archivos de los contenedores LXC con el administrador de archivos.
