@@ -566,6 +566,8 @@ pub struct FileBrowser {
     path_input: Entity<InputState>,
     editing_path: Option<Side>,
     notice: Option<(String, Instant)>,
+    /// Lo copiado con Ctrl+C (lado y rutas), para pegar con Ctrl+V en el otro panel.
+    clip: Option<(Side, Vec<String>)>,
 }
 
 impl FileBrowser {
@@ -615,6 +617,7 @@ impl FileBrowser {
             path_input,
             editing_path: None,
             notice: None,
+            clip: None,
         };
         // Este equipo arranca en Descargas (o en las unidades); el remoto, en sus unidades.
         let start = list_places().into_iter().find(|p| p.label == "Descargas").map(|p| p.path).unwrap_or_default();
@@ -916,6 +919,59 @@ impl FileBrowser {
 
     // ---------------------------------------------------------------- copias
 
+    /// Ctrl+C: recuerda la selección (o la fila del cursor) del panel activo.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let side = self.active;
+        let paths = self.pane(side).targets();
+        if paths.is_empty() {
+            self.notify_user("Elegí uno o más archivos para copiar");
+        } else {
+            let n = paths.len();
+            if side == Side::Local {
+                // También como texto, por si se pega en otro programa.
+                cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+            }
+            self.clip = Some((side, paths));
+            self.notify_user(format!(
+                "{n} {} copiado{}: andá al otro panel y pegá con Ctrl+V",
+                if n == 1 { "elemento" } else { "elementos" },
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+V: pega en la carpeta del panel activo lo copiado del otro panel, o archivos de
+    /// este equipo copiados como rutas en el portapapeles (p. ej. desde el Explorador).
+    fn paste_here(&mut self, cx: &mut Context<Self>) {
+        let onto = self.active;
+        let dest = self.pane(onto).path.clone();
+        if let Some((from, paths)) = self.clip.clone() {
+            if from != onto {
+                self.start_copy(from, paths, dest, true, cx);
+                return;
+            }
+        }
+        if onto == Side::Remote {
+            let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+            let local: Vec<String> = text
+                .lines()
+                .map(|l| l.trim().trim_matches('"').to_string())
+                .filter(|l| !l.is_empty() && PathBuf::from(l).exists())
+                .collect();
+            if !local.is_empty() {
+                self.start_copy(Side::Local, local, dest, true, cx);
+                return;
+            }
+        }
+        self.notify_user(if self.clip.is_some() {
+            "Para pegar, pasá al otro panel (Tab) y apretá Ctrl+V"
+        } else {
+            "No hay nada copiado: elegí archivos y apretá Ctrl+C"
+        });
+        cx.notify();
+    }
+
     fn copy_to_other(&mut self, from: Side, cx: &mut Context<Self>) {
         let paths = self.pane(from).targets();
         let dest = self.pane(from.other()).path.clone();
@@ -1171,7 +1227,9 @@ impl FileBrowser {
             }
             "space" => self.toggle_at_cursor(false, cx),
             "insert" => self.toggle_at_cursor(true, cx),
-            "a" if m.control => self.select_all(cx),
+            "a" if m.control || m.platform => self.select_all(cx),
+            "c" if m.control || m.platform => self.copy_selection(cx),
+            "v" if m.control || m.platform => self.paste_here(cx),
             "r" if m.control => self.refresh(self.active, cx),
             "f5" => self.copy_to_other(self.active, cx),
             "f7" => self.start_mkdir(window, cx),
@@ -1924,7 +1982,14 @@ impl Render for FileBrowser {
                                 mid_btn("to-local", IconName::ArrowLeft, "Copiar selección a este equipo (F5)")
                                     .when(!can_copy, |d| d.opacity(0.4))
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_to_other(Side::Remote, cx))),
-                            ),
+                            )
+                            .child(div().h(px(10.)))
+                            .child(mid_btn("fb-copy", IconName::Copy, "Copiar selección del panel activo (Ctrl+C)").on_click(
+                                cx.listener(|this, _, _, cx| this.copy_selection(cx)),
+                            ))
+                            .child(mid_btn("fb-paste", IconName::ClipboardPaste, "Pegar en el panel activo (Ctrl+V)").on_click(
+                                cx.listener(|this, _, _, cx| this.paste_here(cx)),
+                            )),
                     )
                     .child(remote),
             )

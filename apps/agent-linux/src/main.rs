@@ -9,6 +9,7 @@
 //! equipo) y /etc/agentdesk/agent-identity.key (clave ed25519).
 
 mod menu;
+mod proxmox;
 
 use agentdesk_identity::DeviceIdentity;
 use agentdesk_protocol::{AgentToServerMessage, EnrollDeviceRequest, EnrollDeviceResponse, ServerToAgentMessage};
@@ -74,6 +75,9 @@ enum Cmd {
         #[arg(long)]
         reset_signers: bool,
     },
+    /// Imprime un diagnóstico en JSON (inventory, metrics, proxmox…), para revisar a mano.
+    #[command(hide = true)]
+    Diag { kind: String },
     /// Desinstala el agente de este servidor (servicio, binario y configuración).
     Uninstall {
         /// No pedir confirmación.
@@ -358,6 +362,7 @@ fn run_diagnostic(kind: &str) -> serde_json::Value {
         "live" => agentdesk_rmm::collect_live(),
         "preventive" => agentdesk_rmm::collect_preventive(),
         "resources" => agentdesk_rmm::collect_hardware_resources(),
+        "proxmox" => proxmox::report(),
         _ => serde_json::json!({
             "inventory": agentdesk_rmm::collect_inventory(),
             "metrics": agentdesk_rmm::collect_metrics(),
@@ -771,7 +776,14 @@ async fn run(dir: &Path) -> anyhow::Result<()> {
                 let (tx, mut rx) = mpsc::unbounded_channel::<AgentToServerMessage>();
                 let _ = tx.send(agentdesk_rmm::tasks::policy_report(Some(dir)));
                 let _ = tx.send(AgentToServerMessage::Capabilities {
-                    features: vec![agentdesk_protocol::CAP_SERVICE_PROXY.to_string()],
+                    features: {
+                        let mut f = vec![agentdesk_protocol::CAP_SERVICE_PROXY.to_string()];
+                        // El servidor le pide el informe de Proxmox solo a los nodos.
+                        if proxmox::available() {
+                            f.push("proxmox".to_string());
+                        }
+                        f
+                    },
                 });
                 let proxy_tunnels: Arc<Mutex<HashMap<Uuid, watch::Sender<bool>>>> = Arc::new(Mutex::new(HashMap::new()));
                 let writer = tokio::spawn(async move {
@@ -907,6 +919,10 @@ async fn main() -> anyhow::Result<()> {
             if let Some(c) = code {
                 println!("Si no lo vas a usar más, borrá el equipo {c} desde AgentDesk.");
             }
+            Ok(())
+        }
+        Cmd::Diag { kind } => {
+            println!("{}", serde_json::to_string_pretty(&run_diagnostic(&kind))?);
             Ok(())
         }
         Cmd::Status => {

@@ -73,6 +73,9 @@ pub struct SshLaunch {
     /// Comando que corre cada consola en vez del shell (p. ej. `pct enter 101` para la
     /// terminal de un contenedor de Proxmox). Sin tmux ni sesión persistente.
     pub command: Option<String>,
+    /// Comando que habla SFTP por su entrada/salida (p. ej. `sftp-server` dentro de un
+    /// contenedor o en otro nodo). Sin él, el explorador usa el subsistema SFTP del servidor.
+    pub sftp_command: Option<String>,
 }
 
 /// Clave nueva para la sesión persistente de una pestaña.
@@ -2259,7 +2262,10 @@ async fn run_ssh(
                 Some(Cmd::OpenSftp(reply)) => {
                     let r = async {
                         let sc = session.channel_open_session().await.map_err(|e| format!("SFTP: {e}"))?;
-                        sc.request_subsystem(true, "sftp").await.map_err(|e| format!("SFTP: {e}"))?;
+                        match l.sftp_command.as_deref() {
+                            Some(c) => sc.exec(true, c.to_string()).await.map_err(|e| format!("SFTP: {e}"))?,
+                            None => sc.request_subsystem(true, "sftp").await.map_err(|e| format!("SFTP: {e}"))?,
+                        }
                         Ok::<crate::sftp_files::SftpStream, String>(Box::new(sc.into_stream()))
                     }
                     .await;
@@ -3218,6 +3224,7 @@ mod tests {
                 initial_services: Vec::new(),
                 open_files: false,
                 command: None,
+                sftp_command: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3285,6 +3292,7 @@ mod tests {
             initial_services: Vec::new(),
             open_files: false,
             command: None,
+            sftp_command: None,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3373,6 +3381,7 @@ mod tests {
                 initial_services: Vec::new(),
                 open_files: false,
                 command: None,
+                sftp_command: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();

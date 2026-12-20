@@ -28,6 +28,10 @@ pub struct PveState {
     /// Acción en curso por VMID («Apagando…»).
     pub busy: HashMap<u32, String>,
     pub at: Option<Instant>,
+    /// Camino que respondió la última vez (índice en `ProxmoxEntry::routes`).
+    pub route_ix: usize,
+    /// Nodo → tiene el agente de AgentDesk (se pregunta al abrir «Instalar agente»).
+    pub agents: Option<HashMap<String, bool>>,
 }
 
 #[derive(Clone)]
@@ -35,6 +39,8 @@ pub struct PveMenu {
     pub entry: Uuid,
     /// `None`: menú del nodo/cluster.
     pub guest: Option<PveGuest>,
+    /// Menú de un nodo del cluster.
+    pub node: Option<String>,
     pub pos: Point<Pixels>,
 }
 
@@ -59,6 +65,24 @@ pub struct PveUi {
     /// Confirmar una acción que corta (apagar, detener, reiniciar).
     pub confirm: Option<(Uuid, PveGuest, PowerAction)>,
     pub selected: Option<(Uuid, u32)>,
+    /// Elegir a qué nodo migrar.
+    pub migrate: Option<(Uuid, PveGuest)>,
+    /// Clonar o crear desde plantilla.
+    pub clone: Option<(Uuid, PveGuest)>,
+    pub clone_name_in: Entity<InputState>,
+    pub clone_id_in: Entity<InputState>,
+    /// ID libre que sugiere Proxmox para el clon.
+    pub clone_nextid: Option<String>,
+    /// Confirmar «Actualizar»: `None` = todo el cluster de a un nodo; `Some(nodo)` = un nodo.
+    pub update_confirm: Option<(Uuid, Option<String>)>,
+    /// Confirmar reiniciar/apagar un nodo.
+    pub node_confirm: Option<(Uuid, String, &'static str)>,
+    /// Tareas recientes del cluster (y el registro de la elegida).
+    pub tasks: Option<crate::proxmox_tools::TasksView>,
+    /// Instalar el agente en nodos.
+    pub install: Option<crate::proxmox_tools::InstallView>,
+    /// Informes › Proxmox.
+    pub rep: crate::proxmox_reports::PveReports,
 }
 
 impl PveUi {
@@ -86,11 +110,21 @@ impl PveUi {
             snap: None,
             confirm: None,
             selected: None,
+            migrate: None,
+            clone: None,
+            clone_name_in: mk(window, cx, "Nombre (letras, números y -)", false),
+            clone_id_in: mk(window, cx, "ID nuevo", false),
+            clone_nextid: None,
+            update_confirm: None,
+            node_confirm: None,
+            tasks: None,
+            install: None,
+            rep: Default::default(),
         }
     }
 }
 
-fn set(input: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Client>) {
+pub(crate) fn set(input: &Entity<InputState>, v: String, window: &mut Window, cx: &mut Context<Client>) {
     input.update(cx, |st, cx| st.set_value(v, window, cx));
 }
 
@@ -180,7 +214,8 @@ impl Client {
             PveRoute::Direct { host, port }
         };
         let id = id.unwrap_or_else(Uuid::new_v4);
-        let entry = ProxmoxEntry { id, name: self.pve.name_in.read(cx).value().trim().to_string(), route, user };
+        let alt = self.cfg.proxmox.iter().find(|e| e.id == id).map(|e| e.alt.clone()).unwrap_or_default();
+        let entry = ProxmoxEntry { id, name: self.pve.name_in.read(cx).value().trim().to_string(), route, user, alt };
         if let Some(e) = self.cfg.proxmox.iter_mut().find(|e| e.id == id) {
             if e.route != entry.route {
                 self.pve.state.remove(&id);
@@ -223,8 +258,18 @@ impl Client {
 
     // ---------------------------------------------------------------- acciones
 
-    fn pve_conn(&self, e: &ProxmoxEntry, cx: &App) -> PveConn {
+    /// La entrada yendo por el camino que respondió la última vez.
+    pub(crate) fn pve_entry_now(&self, id: Uuid) -> Option<ProxmoxEntry> {
+        let e = self.cfg.proxmox.iter().find(|e| e.id == id)?;
+        let routes = e.routes();
+        let ix = self.pve.state.get(&id).map(|s| s.route_ix).unwrap_or(0).min(routes.len() - 1);
+        Some(e.via(&routes[ix]))
+    }
+
+    pub(crate) fn pve_conn(&self, e: &ProxmoxEntry, cx: &App) -> PveConn {
+        let quick = self.cfg.proxmox.iter().find(|x| x.id == e.id).is_some_and(|x| !x.alt.is_empty());
         PveConn {
+            quick,
             entry: e.clone(),
             password: self.cfg.secret(&e.secret_key()),
             known_fingerprint: crate::ssh::known_fingerprint(&e.fingerprint_key()),
@@ -239,7 +284,7 @@ impl Client {
 
     /// Corre `job` con una sesión SSH al nodo (en el runtime de tokio) y vuelve con el
     /// resultado a la ventana.
-    fn pve_job<T, F, Fut>(
+    pub(crate) fn pve_job<T, F, Fut>(
         &mut self,
         id: Uuid,
         job: F,
@@ -251,20 +296,43 @@ impl Client {
         Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
     {
         let Some(e) = self.cfg.proxmox.iter().find(|e| e.id == id).cloned() else { return };
-        let conn = self.pve_conn(&e, cx);
-        let fp_key = e.fingerprint_key();
+        // Se prueba primero el camino que anduvo la última vez y después los otros.
+        let routes = e.routes();
+        let first = self.pve.state.get(&id).map(|s| s.route_ix).unwrap_or(0).min(routes.len() - 1);
+        let order: Vec<usize> = std::iter::once(first).chain((0..routes.len()).filter(|i| *i != first)).collect();
+        let conns: Vec<(usize, PveConn, String)> = order
+            .into_iter()
+            .map(|i| {
+                let ei = e.via(&routes[i]);
+                (i, self.pve_conn(&ei, cx), ei.fingerprint_key())
+            })
+            .collect();
         let task = crate::host::runtime().spawn(async move {
-            let s = proxmox::connect(&conn, |fp| crate::ssh::remember_fingerprint(&fp_key, &fp)).await?;
+            let mut last_err = String::new();
+            let mut session = None;
+            for (i, conn, fp_key) in conns {
+                match proxmox::connect(&conn, |fp| crate::ssh::remember_fingerprint(&fp_key, &fp)).await {
+                    Ok(s) => {
+                        session = Some((i, s));
+                        break;
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            let Some((i, s)) = session else { return (None, Err(last_err)) };
             let s = std::sync::Arc::new(s);
             let r = job(s.clone()).await;
             if let Ok(s) = std::sync::Arc::try_unwrap(s) {
                 s.close().await;
             }
-            r
+            (Some(i), r)
         });
         cx.spawn(async move |this, cx| {
-            let r = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let (ix, r) = task.await.unwrap_or_else(|e| (None, Err(e.to_string())));
             let _ = this.update(cx, |this, cx| {
+                if let Some(i) = ix {
+                    this.pve.state.entry(id).or_default().route_ix = i;
+                }
                 done(this, r, cx);
                 cx.notify();
             });
@@ -393,7 +461,8 @@ impl Client {
         if !self.ensure_logged_in_for_outgoing(cx) {
             return;
         }
-        let Some((e, inv, g)) = self.pve_find(id, vmid) else { return };
+        let Some((_, inv, g)) = self.pve_find(id, vmid) else { return };
+        let Some(e) = self.pve_entry_now(id) else { return };
         let conn = self.pve_conn(&e, cx);
         let title = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { format!("{} · {}", g.vmid, g.name) };
         let (host, port) = match &e.route {
@@ -424,8 +493,27 @@ impl Client {
         }
         let Some((e, inv, g)) = self.pve_find(id, vmid) else { return };
         let Some(command) = proxmox::terminal_cmd(&inv, &e.user, &g) else { return };
-        let conn = self.pve_conn(&e, cx);
         let title = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { g.name.clone() };
+        self.open_pve_shell(id, title.clone(), format!("{title} · {}", g.vmid), Some(command), None, false, cx);
+    }
+
+    /// Abre una pestaña de terminal en el cluster por el camino que anda: `command` = lo que
+    /// corre (None = shell del nodo de entrada); `sftp` = cómo se abren sus archivos.
+    pub(crate) fn open_pve_shell(
+        &mut self,
+        id: Uuid,
+        title: String,
+        tab_label: String,
+        command: Option<String>,
+        sftp: Option<String>,
+        open_files: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ensure_logged_in_for_outgoing(cx) {
+            return;
+        }
+        let Some(e) = self.pve_entry_now(id) else { return };
+        let conn = self.pve_conn(&e, cx);
         let key = e.fingerprint_key();
         let tx = self.direct_ssh_save_tx.clone();
         let skey = e.secret_key();
@@ -443,7 +531,7 @@ impl Client {
         let launch = crate::ssh_term::SshLaunch {
             device_id,
             hostname: title.clone(),
-            tab_label: format!("{title} · {}", g.vmid),
+            tab_label,
             public_code: key.clone(),
             user: e.user.clone(),
             device_password: conn.device_password.clone(),
@@ -460,23 +548,22 @@ impl Client {
             persist_key: None,
             client: Some(cx.entity().downgrade()),
             initial_services: Vec::new(),
-            open_files: false,
-            command: Some(command),
+            open_files,
+            command,
+            sftp_command: sftp,
         };
         self.open_ssh_tab(launch, cx);
     }
 
-    fn pve_open_web(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(e) = self.cfg.proxmox.iter().find(|e| e.id == id).cloned() else { return };
+    pub(crate) fn pve_open_web(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(e) = self.pve_entry_now(id) else { return };
         match e.route {
             PveRoute::Direct { host, .. } => {
                 let h = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
                 cx.open_url(&format!("https://{h}:8006/"));
             }
-            PveRoute::Agent { device_id } => {
-                self.connect_status = "Panel web por el agente: en el nodo, Servicios › Proxmox (puerto 8006).".into();
-                self.selected_device_id = Some(device_id);
-                cx.notify();
+            PveRoute::Agent { .. } => {
+                self.pve_open_web_via(id, cx);
             }
         }
     }
@@ -629,7 +716,7 @@ impl Client {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.pve.menu = Some(PveMenu { entry: id, guest: None, pos: ev.position });
+                            this.pve.menu = Some(PveMenu { entry: id, guest: None, node: None, pos: ev.position });
                             cx.notify();
                         }),
                     )
@@ -683,10 +770,49 @@ impl Client {
                             "{} invitado(s){mem}",
                             guests.len()
                         )))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            toggle_key(this, nk.clone());
-                            cx.notify();
-                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(2.))
+                                .child(
+                                    icon_btn_sm(SharedString::from(format!("pve-nt-{id}-{}", node.name)), IconName::SquareTerminal, "Terminal del nodo", false, p)
+                                        .on_click({
+                                            let nn = node.name.clone();
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_pve_node_terminal(id, nn.clone(), false, cx);
+                                            })
+                                        }),
+                                )
+                                .child(
+                                    icon_btn_sm(SharedString::from(format!("pve-nf-{id}-{}", node.name)), IconName::FolderUp, "Archivos del nodo", false, p)
+                                        .on_click({
+                                            let nn = node.name.clone();
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_pve_node_terminal(id, nn.clone(), true, cx);
+                                            })
+                                        }),
+                                ),
+                        )
+                        .on_click({
+                            let nn = node.name.clone();
+                            cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                if ev.click_count() >= 2 {
+                                    this.open_pve_node_terminal(id, nn.clone(), false, cx);
+                                } else {
+                                    toggle_key(this, nk.clone());
+                                }
+                                cx.notify();
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Right, {
+                            let nn = node.name.clone();
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                this.pve.menu = Some(PveMenu { entry: id, guest: None, node: Some(nn.clone()), pos: ev.position });
+                                cx.notify();
+                            })
+                        })
                         .into_any_element(),
                 );
                 if !nopen {
@@ -781,7 +907,7 @@ impl Client {
                             })),
                         )
                     })
-                    .when(!running, |x| {
+                    .when(!running && !g.template, |x| {
                         let g2 = g.clone();
                         x.child(icon_btn_sm(SharedString::from(format!("pve-start-{id}-{vmid}")), IconName::Play, "Encender", false, p).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -802,7 +928,7 @@ impl Client {
                 let g = g.clone();
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     this.pve.selected = Some((id, vmid));
-                    this.pve.menu = Some(PveMenu { entry: id, guest: Some(g.clone()), pos: ev.position });
+                    this.pve.menu = Some(PveMenu { entry: id, guest: Some(g.clone()), node: None, pos: ev.position });
                     cx.notify();
                 })
             })
@@ -825,12 +951,17 @@ impl Client {
         if let Some(d) = self.render_pve_confirm(p, cx) {
             out.push(d.occlude().into_any_element());
         }
+        out.extend(self.render_pve_tool_overlays(p, cx));
         out
     }
 
     fn render_pve_menu(&mut self, p: Palette, viewport: Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.pve.menu.clone()?;
         let id = m.entry;
+        if let Some(node) = m.node.clone() {
+            return self.render_pve_node_menu(id, node, m.pos, p, viewport, cx);
+        }
+        let multi = self.pve.state.get(&id).and_then(|s| s.inv.as_ref()).is_some_and(|i| i.nodes.len() > 1);
         let item = |key: String, icon: IconName, label: String, danger: bool| {
             div()
                 .id(SharedString::from(key))
@@ -881,6 +1012,7 @@ impl Client {
                 let actions: &[PowerAction] = match g.status.as_str() {
                     "running" => &[PowerAction::Shutdown, PowerAction::Reboot, PowerAction::Suspend, PowerAction::Stop],
                     "paused" | "suspended" => &[PowerAction::Resume, PowerAction::Stop],
+                    _ if g.template => &[],
                     _ => &[PowerAction::Start],
                 };
                 for a in actions {
@@ -932,6 +1064,52 @@ impl Client {
                     },
                 )));
                 rows += 2;
+                if g.running() && g.kind == GuestKind::Lxc {
+                    list = list.child(item("pve-m-files".into(), IconName::FolderUp, "Archivos".into(), false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.open_pve_guest_files(id, vmid, cx);
+                        },
+                    )));
+                    rows += 1;
+                }
+                if g.running() {
+                    for (key, icon, label, rdp) in [
+                        ("pve-m-rdp", IconName::MonitorSmartphone, "Conectar por RDP (IP del invitado)", true),
+                        ("pve-m-ssh", IconName::SquareTerminal, "Conectar por SSH (IP del invitado)", false),
+                    ] {
+                        list = list.child(item(key.into(), icon, label.into(), false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.pve_connect_guest_ip(id, vmid, rdp, cx);
+                        })));
+                        rows += 1;
+                    }
+                }
+                if multi && !g.template {
+                    let g4 = g.clone();
+                    list = list.child(item("pve-m-mig".into(), IconName::ArrowLeftRight, "Migrar a otro nodo…".into(), false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.pve.migrate = Some((id, g4.clone()));
+                            cx.notify();
+                        }),
+                    ));
+                    rows += 1;
+                }
+                let g5 = g.clone();
+                list = list.child(
+                    item(
+                        "pve-m-clone".into(),
+                        IconName::Copy,
+                        if g.template { "Crear desde esta plantilla…".into() } else { "Clonar…".into() },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pve.menu = None;
+                        this.open_pve_clone(id, g5.clone(), window, cx);
+                    })),
+                );
+                rows += 1;
             }
             None => {
                 title = self.cfg.proxmox.iter().find(|e| e.id == id).map(|e| e.title()).unwrap_or_default();
@@ -948,6 +1126,33 @@ impl Client {
                             this.pve_open_web(id, cx);
                         },
                     )))
+                    .child(item("pve-m-tasks".into(), IconName::ListChecks, "Tareas recientes".into(), false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.open_pve_tasks(id, cx);
+                        },
+                    )))
+                    .child(item("pve-m-report".into(), IconName::ChartColumn, "Ver informe".into(), false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.open_pve_report(id, cx);
+                        },
+                    )))
+                    .child(item("pve-m-agent".into(), IconName::Download, "Instalar el agente en nodos…".into(), false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.open_pve_install(id, cx);
+                        }),
+                    ))
+                    .when(multi, |l| {
+                        l.child(item("pve-m-roll".into(), IconName::RefreshCcw, "Actualizar el cluster de a un nodo…".into(), false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.pve.menu = None;
+                                this.pve.update_confirm = Some((id, None));
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(item("pve-m-edit".into(), IconName::Pencil, "Editar".into(), false).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.pve.menu = None;
@@ -959,10 +1164,10 @@ impl Client {
                             this.delete_pve(id, cx);
                         },
                     )));
-                rows += 4;
+                rows += 7 + usize::from(multi);
             }
         }
-        const W: f32 = 250.;
+        const W: f32 = 270.;
         let h = 52. + rows as f32 * 31.;
         let (x, y): (f32, f32) = (m.pos.x.into(), m.pos.y.into());
         let (vw, vh): (f32, f32) = (viewport.width.into(), viewport.height.into());
@@ -1015,7 +1220,7 @@ impl Client {
         )
     }
 
-    fn modal(&self, id: &'static str, w: f32, p: Palette, cx: &mut Context<Self>, close: fn(&mut Client)) -> (Div, Stateful<Div>) {
+    pub(crate) fn modal(&self, id: &'static str, w: f32, p: Palette, cx: &mut Context<Self>, close: fn(&mut Client)) -> (Div, Stateful<Div>) {
         let back = div()
             .absolute()
             .inset_0()
@@ -1249,7 +1454,7 @@ impl Client {
     }
 }
 
-fn toggle_key(this: &mut Client, key: String) {
+pub(crate) fn toggle_key(this: &mut Client, key: String) {
     if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| *k == key) {
         this.cfg.tree_collapsed.remove(i);
     } else {
@@ -1258,7 +1463,7 @@ fn toggle_key(this: &mut Client, key: String) {
     let _ = this.cfg.save(&this.config_path);
 }
 
-fn header_row(icon: IconName, title: &str, sub: &str, p: Palette) -> Div {
+pub(crate) fn header_row(icon: IconName, title: &str, sub: &str, p: Palette) -> Div {
     div()
         .flex_1()
         .flex()

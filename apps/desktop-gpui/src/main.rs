@@ -12,6 +12,9 @@ mod consent_ui;
 mod direct_ssh;
 mod direct_rdp;
 mod proxmox;
+mod proxmox_reports;
+mod proxmox_scripts;
+mod proxmox_tools;
 mod proxmox_ui;
 mod vnc_engine;
 mod rdp_addr;
@@ -8395,6 +8398,7 @@ fn main() {
                 initial_services: Vec::new(),
                 open_files: false,
                 command: None,
+                sftp_command: None,
             };
             session_tabs::open_session_window(true, None, "SSH demo".into(), cx, move |window, cx| {
                 vec![session_tabs::Tab::Ssh(cx.new(|cx| crate::ssh_term::SshTerm::new(launch, window, cx)))]

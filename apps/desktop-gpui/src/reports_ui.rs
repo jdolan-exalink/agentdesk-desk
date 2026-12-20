@@ -101,7 +101,7 @@ impl LiveSample {
     }
 }
 
-fn http() -> &'static reqwest::blocking::Client {
+pub(crate) fn http() -> &'static reqwest::blocking::Client {
     static C: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     C.get_or_init(|| {
         reqwest::blocking::Client::builder()
@@ -112,7 +112,7 @@ fn http() -> &'static reqwest::blocking::Client {
 }
 
 /// GET que devuelve el JSON o el mensaje de error del servidor.
-fn get_json(url: String, tok: String) -> Result<Value, String> {
+pub(crate) fn get_json(url: String, tok: String) -> Result<Value, String> {
     let r = http().get(url).bearer_auth(tok).send().map_err(|e| e.to_string())?;
     let ok = r.status().is_success();
     let v: Value = r.json().map_err(|e| e.to_string())?;
@@ -1114,6 +1114,9 @@ impl Client {
     }
 
     pub fn select_report_device(&mut self, did: Option<Uuid>, cx: &mut Context<Self>) {
+        if self.pve.rep.sel.take().is_some() {
+            cx.notify();
+        }
         if self.report_device == did {
             return;
         }
@@ -1644,6 +1647,7 @@ impl Client {
         }
         let tree = self.render_report_tree(cx);
         let detail = match self.report_device {
+            None if self.pve.rep.sel.is_some() => self.render_pve_report(cx).into_any_element(),
             Some(did) => self.render_device_report(did, cx).into_any_element(),
             None => self.render_org_overview(cx).into_any_element(),
         };
@@ -1664,6 +1668,9 @@ impl Client {
         let selected = self.report_device;
         let outdated = self.outdated_online_devices();
         let mut list = div().flex().flex_col().gap(px(2.));
+        if let Some(pve) = self.render_pve_report_tree(cx) {
+            list = list.child(pve);
+        }
         for (gid, gname) in groups {
             let mut devs: Vec<_> = self
                 .devices
@@ -1770,7 +1777,7 @@ impl Client {
                     .h(px(48.))
                     .child(Icon::new(IconName::FolderTree).size(px(16.)).text_color(rgb(p.muted)))
                     .child(div().flex_1().text_sm().font_semibold().child("Equipos"))
-                    .child(icon_btn_sm("rt-overview", IconName::ChartNoAxesColumn, "Resumen de la organización", selected.is_none(), p).on_click(
+                    .child(icon_btn_sm("rt-overview", IconName::ChartNoAxesColumn, "Resumen de la organización", selected.is_none() && self.pve.rep.sel.is_none(), p).on_click(
                         cx.listener(|this, _, _, cx| this.select_report_device(None, cx)),
                     ))
                     .when(!outdated.is_empty(), |d| {
@@ -1789,6 +1796,7 @@ impl Client {
                     .child(icon_btn_sm("rt-refresh", IconName::RefreshCw, "Actualizar", false, p).on_click(cx.listener(|this, _, _, cx| {
                         this.load_alert_feed(cx);
                         this.load_device_report(cx);
+                        this.load_pve_reports(cx);
                         if this.report_device.is_none() {
                             this.load_audit(cx);
                         }
@@ -2435,6 +2443,25 @@ impl Client {
             return;
         }
         self.page = Page::Reports;
+        // reports-pve / reports-pve-node: Informes › Proxmox con el informe del agente
+        // guardado en AGENTDESK_PVE_DEMO (salida de `agentdesk-agent diag proxmox`).
+        if page.starts_with("reports-pve") {
+            let rep: Value = std::env::var("AGENTDESK_PVE_DEMO")
+                .ok()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null);
+            let key = "cluster:demo".to_string();
+            self.pve.rep.list = vec![serde_json::json!({
+                "key": key, "name": rep.pointer("/cluster/name").cloned().unwrap_or(Value::Null), "collected_at": now,
+                "reporters": [{ "device_id": devs[0].0, "node": "pve1", "hostname": "pve1", "online": true }],
+                "report": rep,
+            })];
+            let node = (page == "reports-pve-node").then(|| "pve1".to_string());
+            self.pve.rep.sel = Some((key, node));
+            cx.notify();
+            return;
+        }
         if page == "reports-org" {
             cx.notify();
             return;

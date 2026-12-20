@@ -4,6 +4,17 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.18 — 2026-12-20
+
+- Proxmox: consola y archivos de cada nodo (botones en la fila del nodo o doble clic), y archivos de los contenedores LXC con el administrador de archivos.
+- Informes › Proxmox: estado del cluster y de cada nodo (quórum, CPU/RAM, si entra todo si se cae un nodo, almacenamiento, discos, ZFS, certificados, actualizaciones pendientes, invitados sin backup y tareas fallidas). Lo junta el agente de AgentDesk cada 5 minutos.
+- Avisos en Notificaciones: nodo caído, sin quórum, almacenamiento lleno, disco con falla, certificado por vencer, backup fallido o sin backup en 48 h, reinicio pendiente y actualizaciones críticas (OpenSSH, OpenSSL, kernel, QEMU, Proxmox).
+- Actualizar un nodo o todo el cluster de a un nodo: pone el nodo en mantenimiento, mueve las VMs, actualiza, reinicia si hay kernel nuevo, espera que vuelva y sigue con el próximo. Revisa quórum y espacio antes de empezar.
+- Instalar el agente de AgentDesk en los nodos que elijas de un Proxmox registrado por SSH, para entrar desde afuera de la red. Si un camino no responde se usa el otro solo.
+- Clic derecho en una VM o contenedor: migrar a otro nodo, clonar o crear desde plantilla, conectar por RDP o SSH a la IP del invitado.
+- Tareas recientes del cluster con su registro, y panel web del Proxmox también por el agente.
+- Administrador de archivos: copiar y pegar entre los dos paneles con Ctrl+C / Ctrl+V o con los botones del medio.
+
 ## 0.4.17 — 2026-12-19
 
 - Proxmox: desde ➕ registrás un nodo o un cluster, por el agente de AgentDesk instalado en el nodo o por SSH directo con usuario y contraseña.
