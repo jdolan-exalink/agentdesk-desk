@@ -766,10 +766,21 @@ impl Client {
                         .child(Icon::new(IconName::HardDrive).size(px(14.)).text_color(rgb(p.muted)))
                         .child(div().text_sm().font_medium().child(node.name.clone()))
                         .when(node.name == inv.local_node, |d| d.child(tag("entrada", p)))
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(rgb(p.faint)).child(format!(
-                            "{} invitado(s){mem}",
-                            guests.len()
-                        )))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(rgb(p.faint)).child({
+                            let vms = guests.iter().filter(|g| g.kind == GuestKind::Vm && !g.template).count();
+                            let cts = guests.iter().filter(|g| g.kind == GuestKind::Lxc && !g.template).count();
+                            let mut parts = Vec::new();
+                            if vms > 0 {
+                                parts.push(format!("{vms} VM"));
+                            }
+                            if cts > 0 {
+                                parts.push(format!("{cts} LXC"));
+                            }
+                            if parts.is_empty() {
+                                parts.push("sin VMs ni contenedores".into());
+                            }
+                            format!("{}{mem}", parts.join(" · "))
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -1075,8 +1086,8 @@ impl Client {
                 }
                 if g.running() {
                     for (key, icon, label, rdp) in [
-                        ("pve-m-rdp", IconName::MonitorSmartphone, "Conectar por RDP (IP del invitado)", true),
-                        ("pve-m-ssh", IconName::SquareTerminal, "Conectar por SSH (IP del invitado)", false),
+                        ("pve-m-rdp", IconName::MonitorSmartphone, "Conectar por RDP (IP de la VM)", true),
+                        ("pve-m-ssh", IconName::SquareTerminal, "Conectar por SSH (IP de la VM)", false),
                     ] {
                         list = list.child(item(key.into(), icon, label.into(), false).on_click(cx.listener(move |this, _, _, cx| {
                             this.pve.menu = None;

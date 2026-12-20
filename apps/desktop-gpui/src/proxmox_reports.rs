@@ -32,6 +32,19 @@ pub struct PveReports {
     pub want_entry: Option<Uuid>,
     pub refreshing: bool,
     pub collapsed: bool,
+    /// Informes leídos por SSH desde esta PC, para los Proxmox de la libreta que
+    /// todavía no tienen el agente (entrada → informe y cuándo se leyó).
+    pub local: std::collections::HashMap<Uuid, (Value, std::time::Instant)>,
+    pub local_busy: std::collections::HashSet<Uuid>,
+    pub local_err: std::collections::HashMap<Uuid, String>,
+}
+
+/// Clave de un informe leído por SSH desde esta PC.
+fn local_key(id: Uuid) -> String {
+    format!("local:{id}")
+}
+fn local_id(key: &str) -> Option<Uuid> {
+    key.strip_prefix("local:").and_then(|x| Uuid::parse_str(x).ok())
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -179,7 +192,7 @@ impl Client {
                     Err(e) => r.error = format!("No se pudieron leer los informes de Proxmox: {e}"),
                 }
                 if let Some(id) = this.pve.rep.want_entry.take() {
-                    let key = this.pve_report_key_for_entry(id).unwrap_or_default();
+                    let key = this.pve_report_key_for_entry(id).unwrap_or_else(|| local_key(id));
                     this.pve.rep.sel = Some((key, None));
                 }
                 cx.notify();
@@ -193,7 +206,7 @@ impl Client {
     pub fn open_pve_report(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.report_device = None;
         self.pve.rep.want_entry = Some(id);
-        self.pve.rep.sel = Some((self.pve_report_key_for_entry(id).unwrap_or_default(), None));
+        self.pve.rep.sel = Some((self.pve_report_key_for_entry(id).unwrap_or_else(|| local_key(id)), None));
         self.go(Page::Reports, cx);
         self.load_pve_reports(cx);
         cx.notify();
@@ -220,17 +233,93 @@ impl Client {
 
     /// Entrada de la libreta de este PC para un informe (para abrir consola o actualizar).
     fn pve_entry_for_report(&self, c: &Value) -> Option<Uuid> {
+        if let Some(id) = local_id(s(c, "key")) {
+            return Some(id);
+        }
         self.cfg.proxmox.iter().map(|e| e.id).find(|id| self.pve_report_key_for_entry(*id).as_deref() == Some(s(c, "key")))
+    }
+
+    /// Lo que se lista en Informes › Proxmox: los informes del servidor (por el agente) y,
+    /// para los Proxmox de la libreta sin agente, el informe leído por SSH desde esta PC.
+    pub fn pve_report_items(&self) -> Vec<Value> {
+        let mut items = self.pve.rep.list.clone();
+        for e in &self.cfg.proxmox {
+            if self.pve_report_key_for_entry(e.id).is_some() {
+                continue;
+            }
+            let rep = self.pve.rep.local.get(&e.id).map(|x| x.0.clone()).unwrap_or(Value::Null);
+            items.push(serde_json::json!({
+                "key": local_key(e.id), "name": e.title(), "reporters": [], "report": rep, "local": true,
+            }));
+        }
+        items
     }
 
     pub fn select_pve_report(&mut self, key: String, node: Option<String>, cx: &mut Context<Self>) {
         self.report_device = None;
         self.live_running = None;
+        if let Some(id) = local_id(&key) {
+            let stale = self.pve.rep.local.get(&id).is_none_or(|x| x.1.elapsed() > std::time::Duration::from_secs(300));
+            if stale {
+                self.load_pve_local_report(id, cx);
+            }
+        }
         self.pve.rep.sel = Some((key, node));
         cx.notify();
     }
 
+    /// Lee el informe por SSH (las mismas consultas que hace el agente) desde esta PC.
+    pub fn load_pve_local_report(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if !self.pve.rep.local_busy.insert(id) {
+            return;
+        }
+        self.pve.rep.local_err.remove(&id);
+        cx.notify();
+        self.pve_job(
+            id,
+            |sess| async move {
+                use agentdesk_rmm::proxmox as pve;
+                let run = |cmd: String| {
+                    let sess = sess.clone();
+                    async move {
+                        let (out, err, code) = sess.exec(&sess.wrap(&cmd), std::time::Duration::from_secs(300)).await?;
+                        if code != 0 && out.trim().is_empty() {
+                            return Err(if err.trim().is_empty() { format!("el nodo respondió con error {code}") } else { err.trim().to_string() });
+                        }
+                        Ok::<String, String>(out)
+                    }
+                };
+                let mut raw = pve::split_script(&run(pve::script_cmd(&pve::base_cmds())).await?);
+                if raw.get("status").is_none_or(|x| x.trim().is_empty()) && raw.get("resources").is_none_or(|x| x.trim().is_empty()) {
+                    return Err("El nodo no respondió a pvesh (¿es un nodo de Proxmox y el usuario es root o tiene sudo?).".into());
+                }
+                let plan = pve::node_cmds(&raw);
+                if !plan.is_empty() {
+                    raw.extend(pve::split_script(&run(pve::script_cmd(&plan)).await?));
+                }
+                Ok(pve::build(&raw))
+            },
+            cx,
+            move |this, res, cx| {
+                this.pve.rep.local_busy.remove(&id);
+                match res {
+                    Ok(v) => {
+                        this.pve.rep.local.insert(id, (v, std::time::Instant::now()));
+                    }
+                    Err(e) => {
+                        this.pve.rep.local_err.insert(id, e);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
     fn refresh_pve_report(&mut self, c: &Value, cx: &mut Context<Self>) {
+        if let Some(id) = local_id(s(c, "key")) {
+            self.load_pve_local_report(id, cx);
+            return;
+        }
         let Some(auth) = &self.auth else { return };
         let Some(did) = arr(c, "reporters")
             .iter()
@@ -280,7 +369,8 @@ impl Client {
     // ------------------------------------------------------------------ árbol
 
     pub fn render_pve_report_tree(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.pve.rep.list.is_empty() {
+        let items = self.pve_report_items();
+        if items.is_empty() {
             return None;
         }
         let p = self.palette();
@@ -301,7 +391,7 @@ impl Client {
                 .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(14.)))
                 .child(Icon::new(IconName::Server).size(px(15.)))
                 .child(div().flex_1().text_xs().font_semibold().child("Proxmox"))
-                .child(div().text_xs().text_color(rgb(p.faint)).child(self.pve.rep.list.len().to_string()))
+                .child(div().text_xs().text_color(rgb(p.faint)).child(items.len().to_string()))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pve.rep.collapsed = !this.pve.rep.collapsed;
                     cx.notify();
@@ -310,7 +400,7 @@ impl Client {
         if collapsed {
             return Some(out);
         }
-        for c in self.pve.rep.list.clone() {
+        for c in items {
             let key = s(&c, "key").to_string();
             let rep = c.get("report").cloned().unwrap_or(Value::Null);
             let sum = summarize(&rep);
@@ -324,7 +414,7 @@ impl Client {
                 tree_row(SharedString::from(format!("rt-pc-{key}")), 26., on, p)
                     .child(Icon::new(IconName::Network).size(px(15.)).text_color(rgb(if on { p.accent } else { p.muted })))
                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(if on { p.accent } else { p.text })).child(name))
-                    .child(div().text_xs().text_color(rgb(p.faint)).child(format!("{}/{}", sum.online, sum.nodes)))
+                    .when(sum.nodes > 0, |d| d.child(div().text_xs().text_color(rgb(p.faint)).child(format!("{}/{}", sum.online, sum.nodes))))
                     .when(sum.critical + sum.warnings > 0, |d| d.child(dot(if sum.critical > 0 { p.danger } else { p.warning })))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_pve_report(k2.clone(), None, cx))),
             );
@@ -351,7 +441,31 @@ impl Client {
     pub fn render_pve_report(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let Some((key, node)) = self.pve.rep.sel.clone() else { return div() };
-        let found = self.pve.rep.list.iter().find(|c| s(c, "key") == key).cloned();
+        let found = self.pve_report_items().into_iter().find(|c| s(c, "key") == key);
+        if let Some(id) = local_id(&key) {
+            let busy = self.pve.rep.local_busy.contains(&id);
+            let err = self.pve.rep.local_err.get(&id).cloned();
+            let has = self.pve.rep.local.contains_key(&id);
+            if !has && !busy && err.is_none() {
+                self.load_pve_local_report(id, cx);
+            }
+            if !has || err.is_some() {
+                let (msg, color) = match err {
+                    Some(e) => (format!("No se pudo leer el Proxmox por SSH: {e}"), p.danger),
+                    None => ("Leyendo el Proxmox por SSH desde esta PC… (puede tardar unos segundos por nodo)".to_string(), p.muted),
+                };
+                return div().flex().flex_col().gap(px(16.)).child(
+                    card(p)
+                        .p(px(20.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(Icon::new(IconName::Server).size(px(22.)).text_color(rgb(p.muted)))
+                        .child(div().flex_1().text_sm().text_color(rgb(color)).child(msg))
+                        .child(icon_btn("pr-local-retry", IconName::RefreshCw, "Volver a leer", busy, p).on_click(cx.listener(move |this, _, _, cx| this.load_pve_local_report(id, cx)))),
+                );
+            }
+        }
         let mut root = div().flex().flex_col().gap(px(16.));
         if !self.pve.rep.error.is_empty() {
             root = root.child(div().text_sm().text_color(rgb(p.danger)).child(self.pve.rep.error.clone()));
@@ -382,8 +496,18 @@ impl Client {
 
     fn pve_report_header(&mut self, c: &Value, title: String, subtitle: String, icon: IconName, back: Option<String>, p: Palette, cx: &mut Context<Self>) -> Div {
         let reporters = arr(c, "reporters").to_vec();
-        let at = c.get("collected_at").and_then(Value::as_str).and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp()).unwrap_or(0);
-        let busy = self.pve.rep.refreshing;
+        let is_local = b(c, "local");
+        let at = c
+            .get("collected_at")
+            .and_then(Value::as_str)
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp())
+            .or_else(|| c.pointer("/report/collected_at").and_then(Value::as_i64))
+            .unwrap_or(0);
+        let busy = match local_id(s(c, "key")) {
+            Some(id) => self.pve.rep.local_busy.contains(&id),
+            None => self.pve.rep.refreshing,
+        };
         let c2 = c.clone();
         div()
             .flex()
@@ -419,6 +543,7 @@ impl Client {
                             .text_color(rgb(p.muted))
                             .child(subtitle)
                             .when(at > 0, |d| d.child(format!("informe {}", ago(at))))
+                            .when(is_local, |d| d.child("leído por SSH desde esta PC"))
                             .children(reporters.iter().map(|r| {
                                 div()
                                     .flex()
@@ -451,7 +576,18 @@ impl Client {
         let header = self.pve_report_header(c, title.clone(), subtitle, IconName::Network, None, p, cx);
         // Cluster que otro técnico registró (o que se ve solo por el agente): se agrega a la
         // libreta de este PC por el agente, con el usuario del nodo que ponga cada uno.
-        let add = entry.is_none().then(|| {
+        // Leído por SSH: sin el agente no hay avisos ni historia; se ofrece instalarlo.
+        let agent_hint = local_id(s(c, "key")).map(|id| {
+            card(p)
+                .p(px(14.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(Icon::new(IconName::Info).size(px(18.)).text_color(rgb(p.accent)))
+                .child(div().flex_1().min_w_0().text_sm().text_color(rgb(p.muted)).child("Estos datos se leen ahora por SSH desde esta PC. Con el agente de AgentDesk en uno o dos nodos se juntan solos cada 5 minutos, llegan los avisos a Notificaciones y lo ve todo el equipo."))
+                .child(primary_btn("pr-install", Some(IconName::Download), "Instalar el agente…", p).on_click(cx.listener(move |this, _, _, cx| this.open_pve_install(id, cx))))
+        });
+        let add = (entry.is_none() && !b(c, "local")).then(|| {
             let did = arr(c, "reporters").iter().find_map(|r| r.get("device_id").and_then(Value::as_str).and_then(|x| Uuid::parse_str(x).ok()));
             let name = title.clone();
             card(p)
@@ -642,6 +778,7 @@ impl Client {
             .flex_col()
             .gap(px(16.))
             .child(header)
+            .children(agent_hint)
             .children(add)
             .child(stats)
             .child(cap)
@@ -690,7 +827,7 @@ impl Client {
             .child(kv("Kernel", kernel.clone(), p.text))
             .when(!newest.is_empty() && newest != kernel, |d| d.child(kv("Kernel instalado", newest.clone(), p.warning)))
             .child(kv("Reinicio pendiente", if b(&n, "reboot_required") { "Sí".into() } else { "No".into() }, if b(&n, "reboot_required") { p.warning } else { p.text }))
-            .when(!s(&n, "cpu_model").is_empty(), |d| d.child(kv("CPU", format!("{} × {}", s(&n, "cpu_model"), f(&n, "maxcpu") as u32), p.text)))
+            .when(!s(&n, "cpu_model").is_empty(), |d| d.child(kv("CPU", if f(&n, "maxcpu") >= 1.0 { format!("{} × {}", s(&n, "cpu_model"), f(&n, "maxcpu") as u32) } else { s(&n, "cpu_model").to_string() }, p.text)))
             .when(uptime > 0, |d| d.child(kv("Encendido hace", format!("{} días {} h", uptime / 86400, uptime % 86400 / 3600), p.text)))
             .when(!load.is_empty(), |d| d.child(kv("Carga", load.clone(), p.text)))
             .when_some(n.get("temp_c").and_then(Value::as_f64), |d, t| d.child(kv("Temperatura", format!("{t:.0} °C"), if t >= 80.0 { p.danger } else if t >= 70.0 { p.warning } else { p.text })));
