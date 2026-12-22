@@ -85,6 +85,27 @@ pub struct ViewerLaunch {
     pub initial_panel: Option<String>,
     pub on_ended: Sender<ViewerEndedNotice>,
     pub client: Option<WeakEntity<crate::Client>>,
+    /// Es la pantalla de quien nos estaba controlando (conexión invertida).
+    pub reverse: bool,
+}
+
+/// Lo que el visor le pide a la app sobre invertir la conexión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchRequest {
+    /// Mostrarle esta PC al equipo remoto.
+    Start { allow_control: bool },
+    /// Volver al sentido original.
+    Back,
+    /// El equipo remoto no la pudo abrir.
+    Failed,
+}
+
+/// Esta sesión está en pausa porque la conexión se invirtió.
+struct SwitchedOut {
+    /// El otro equipo ya está abriendo esta pantalla.
+    opened: bool,
+    /// Modo de control que tenía el visor, para dejarlo igual al volver.
+    prev_control: bool,
 }
 
 /// Arrastre empezado en el equipo remoto que salió de la ventana del visor (Windows).
@@ -141,6 +162,8 @@ enum TunnelEvent {
     Terminated(String),
     /// Respuesta del host sobre la grabación (`record-allow`, `record-deny`, `record-revoke`).
     RecordAnswer(String),
+    /// Respuesta del host sobre invertir la conexión (`switch-ready`, `switch-ok`, `switch-fail`).
+    Switch(String),
     /// El grabador cerró el archivo.
     RecordSaved(Result<agentdesk_capture::recording::RecordingSummary, String>),
 }
@@ -210,6 +233,16 @@ pub struct RemoteSession {
     device_id: Option<Uuid>,
     target: Option<ReconnectTarget>,
     client: Option<WeakEntity<crate::Client>>,
+    /// Pantalla de quien nos controlaba: se cierra sola al terminar.
+    reverse: bool,
+    /// El equipo remoto sabe abrir la pantalla de esta PC.
+    switch_ready: bool,
+    switched: Option<SwitchedOut>,
+    /// `switched`, para la tarea de red (pausa el portapapeles).
+    switched_flag: Arc<std::sync::atomic::AtomicBool>,
+    switch_request: Option<SwitchRequest>,
+    /// Traer la ventana al frente en el próximo tick (se minimizó al invertir).
+    raise_window: bool,
     dark: bool,
     services_loading: bool,
     services: Vec<crate::service_proxy::ServiceItem>,
@@ -420,6 +453,9 @@ impl RemoteSession {
         let audio_mute_bg = audio_mute_flag.clone();
         let mic_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mic_bg = mic_flag.clone();
+
+        let switched_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let switched_bg = switched_flag.clone();
 
         let (dec_tx, dec_rx) = std::sync::mpsc::sync_channel::<VideoFrame>(4);
         // Telemetry shared between the network task and the decoder thread.
@@ -681,6 +717,14 @@ impl RemoteSession {
                     delay_secs: None,
                 }))
                 .await;
+            // ¿Se puede invertir? Un host que no sabe no contesta y el botón queda apagado.
+            let _ = tunnel
+                .send_packet(&DataPacket::Control(ControlMessage::SessionAction {
+                    action: agentdesk_protocol::SWITCH_HELLO_ACTION.into(),
+                    target_user: None,
+                    delay_secs: None,
+                }))
+                .await;
             // Arrastrar del remoto al local: respuesta del host y dónde se soltó.
             let mut drag_active = false;
             let mut drag_paths: Option<Vec<String>> = None;
@@ -732,6 +776,11 @@ impl RemoteSession {
                             ));
                         }
                         let seq = clipboard_sequence_number();
+                        if switched_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                            // Lo copiado ya viaja por la conexión invertida.
+                            last_clip_seq = seq;
+                            continue;
+                        }
                         // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
                         // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
                         let paths = if seq != last_clip_seq { try_read_clipboard_paths() } else { None };
@@ -1065,6 +1114,9 @@ impl RemoteSession {
                             Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::AUDIO_OPUS_ACTION => {
                                 voice_codec.set_opus(true);
                             }
+                            Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action.starts_with("switch-") => {
+                                let _ = ev_tx.send(TunnelEvent::Switch(action));
+                            }
                             Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action.starts_with("record-") => {
                                 let _ = ev_tx.send(TunnelEvent::RecordAnswer(action));
                             }
@@ -1144,6 +1196,12 @@ impl RemoteSession {
             device_id: launch.device_id,
             target: launch.target,
             client: launch.client,
+            reverse: launch.reverse,
+            switch_ready: false,
+            switched: None,
+            switched_flag,
+            switch_request: None,
+            raise_window: false,
             dark: launch.dark,
             services_loading: false,
             services: Vec::new(),
@@ -1580,6 +1638,9 @@ impl RemoteSession {
                 }
             }
         }
+        if std::mem::take(&mut self.raise_window) {
+            window.activate_window();
+        }
         let mut latest_frame: Option<(u32, u32, Vec<u8>, f32)> = None;
         let mut changed = false;
 
@@ -1666,6 +1727,19 @@ impl RemoteSession {
                     self.remote_cursor = Some((x, y, visible, shape));
                 }
                 TunnelEvent::RecordAnswer(action) => self.on_record_answer(&action),
+                TunnelEvent::Switch(action) => match (action.as_str(), self.switched.as_mut()) {
+                    (agentdesk_protocol::SWITCH_READY_ACTION, _) => self.switch_ready = true,
+                    (agentdesk_protocol::SWITCH_OK_ACTION, Some(sw)) => {
+                        sw.opened = true;
+                        // Que el otro equipo vea el escritorio y no este cartel.
+                        if window.is_fullscreen() {
+                            window.toggle_fullscreen();
+                        }
+                        window.minimize_window();
+                    }
+                    (agentdesk_protocol::SWITCH_FAIL_ACTION, Some(_)) => self.switch_request = Some(SwitchRequest::Failed),
+                    _ => {}
+                },
                 TunnelEvent::RecordSaved(res) => {
                     self.status_line = match res {
                         Ok(sum) if sum.files.is_empty() => {
@@ -1769,6 +1843,12 @@ impl RemoteSession {
                 reboot_pending: false,
                 target: self.target.clone(),
             });
+            changed = true;
+        }
+
+        // La pantalla de quien nos controlaba no deja una pestaña muerta al terminar.
+        if self.reverse && self.notified_end && !self.closed {
+            self.finish_session(false);
             changed = true;
         }
 
@@ -1925,6 +2005,95 @@ impl RemoteSession {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn last_frame(&self) -> Option<(u64, u32, u32, &[u8])> {
         self.last_bgra_frame.as_ref().map(|(w, h, b)| (self.frame_seq, *w, *h, b.as_slice()))
+    }
+
+    pub fn session_id(&self) -> Uuid {
+        self.session_id
+    }
+
+    pub fn take_switch_request(&mut self) -> Option<SwitchRequest> {
+        self.switch_request.take()
+    }
+
+    fn send_action(&self, action: &str, payload: Option<String>) {
+        self.send_control(ControlMessage::SessionAction { action: action.into(), target_user: payload, delay_secs: None });
+    }
+
+    /// Se está invirtiendo: esta sesión queda en pausa detrás del cartel.
+    pub fn pause_for_switch(&mut self, cx: &mut Context<Self>) {
+        if self.switched.is_some() {
+            return;
+        }
+        let events = self.kb.release_all();
+        self.send_inputs(events);
+        self.pending_mouse = None;
+        self.switched = Some(SwitchedOut { opened: false, prev_control: self.allow_control });
+        self.allow_control = false;
+        self.switched_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.ui.pop = None;
+        cx.notify();
+    }
+
+    /// Le manda al equipo remoto la conexión hacia esta PC (por el túnel cifrado).
+    pub fn send_switch_offer(&self, offer: &agentdesk_protocol::SwitchOffer) {
+        if let Ok(json) = serde_json::to_string(offer) {
+            self.send_action(agentdesk_protocol::SWITCH_START_ACTION, Some(json));
+        }
+    }
+
+    /// Terminó la inversión (o no se pudo): esta sesión sigue donde estaba.
+    pub fn resume_after_switch(&mut self, notice: &str, cx: &mut Context<Self>) {
+        if let Some(sw) = self.switched.take() {
+            self.allow_control = sw.prev_control;
+            self.raise_window = sw.opened;
+            self.switched_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            self.send_action(agentdesk_protocol::SWITCH_END_ACTION, None);
+        }
+        if !notice.is_empty() {
+            self.show_notice(notice.to_string());
+        }
+        cx.notify();
+    }
+
+    /// Cartel de la sesión en pausa: quién está viendo esta PC y cómo volver.
+    fn render_switched_overlay(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::ui::primary_btn;
+        use gpui_kit::assets::IconName;
+        let sw = self.switched.as_ref()?;
+        let (title, detail) = if sw.opened {
+            (
+                "Conexión invertida".to_string(),
+                format!("{} está viendo esta PC. Al volver, se corta su acceso y seguís controlando ese equipo.", self.label),
+            )
+        } else {
+            ("Invirtiendo la conexión…".to_string(), format!("Esperando que {} abra la pantalla de esta PC.", self.label))
+        };
+        Some(
+            div().absolute().inset_0().flex().items_center().justify_center().bg(rgb(0x090B0E)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(420.))
+                    .px(px(22.))
+                    .py(px(18.))
+                    .rounded(px(12.))
+                    .bg(rgb(p.panel))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text)).child(title))
+                    .child(div().text_sm().text_center().text_color(rgb(p.muted)).child(detail))
+                    .child(div().mt(px(6.)).child(
+                        primary_btn("switch-back", Some(IconName::ArrowLeftRight), "Volver a controlar", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.switch_request = Some(SwitchRequest::Back);
+                                cx.notify();
+                            },
+                        )),
+                    )),
+            ),
+        )
     }
 
     pub fn label(&self) -> SharedString {
@@ -2453,7 +2622,11 @@ impl Render for RemoteSession {
         let popover = self.render_toolbar_popover(p, cx);
         let toast = self.render_status_toast(p);
         let transfer_toast = self.render_transfer_toast(p, cx);
-        let lag_overlay = self.render_lag_overlay(p, cx);
+        // Si se cortó la conexión manda ese aviso; si no, el de la inversión.
+        let lag_overlay = match self.render_lag_overlay(p, cx) {
+            Some(o) => Some(o),
+            None => self.render_switched_overlay(p, cx),
+        };
         if self.close_file_browser {
             self.close_file_browser = false;
             if let Some(h) = self.files_win.take() {
@@ -3735,6 +3908,34 @@ impl RemoteSession {
             );
             return Some(wrap(floating(p).id("tb-pop").occlude().w(px(400.)).p(px(14.)).child(body)));
         }
+        if pop == "switch" {
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_sm().font_semibold().text_color(rgb(p.text)).child("Invertir la conexión"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(p.muted))
+                        .child(format!("{} va a ver la pantalla de esta PC. Podés volver cuando quieras.", self.label)),
+                )
+                .child(crate::ui::primary_btn("tb-sw-ctl", Some(IconName::MousePointer2), "Que vea y controle esta PC", p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.ui.pop = None;
+                        this.switch_request = Some(SwitchRequest::Start { allow_control: true });
+                        cx.notify();
+                    }),
+                ))
+                .child(ghost_btn("tb-sw-view", Some(IconName::Eye), "Que solo la vea", p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.ui.pop = None;
+                        this.switch_request = Some(SwitchRequest::Start { allow_control: false });
+                        cx.notify();
+                    },
+                )));
+            return Some(wrap(floating(p).id("tb-pop").occlude().w(px(300.)).p(px(14.)).child(body)));
+        }
         let is_svc = pop == "svc";
         let mut card = floating(p)
             .id("tb-pop")
@@ -4381,6 +4582,30 @@ impl RemoteSession {
                     }),
                 ),
             )
+            .when(!self.reverse, |bar| {
+                let ready = self.switch_ready && self.switched.is_none();
+                bar.child(
+                    pop_btn(
+                        "tb-switch",
+                        IconName::ArrowLeftRight,
+                        if self.switched.is_some() {
+                            "La conexión ya está invertida"
+                        } else if self.switch_ready {
+                            "Invertir la conexión: que el otro equipo vea esta PC"
+                        } else {
+                            "No se puede invertir: el otro equipo usa QuickSupport o una versión anterior de AgentDesk"
+                        },
+                        "switch",
+                    )
+                    .when(!ready, |b| b.opacity(0.4))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if ready {
+                            this.ui.pop = if this.ui.pop == Some("switch") { None } else { Some("switch") };
+                        }
+                        cx.notify();
+                    })),
+                )
+            })
             .child(vsep(p))
             // Datos: archivos, portapapeles, chat, audio y micrófono
             .child(
@@ -4577,7 +4802,11 @@ impl RemoteSession {
                 )),
             )
             .child(
-                crate::session_info::end_btn("end-session", "Terminar sesión", p).on_click(cx.listener(
+                crate::session_info::end_btn(
+                    "end-session",
+                    if self.reverse { "Terminar y devolver el control" } else { "Terminar sesión" },
+                    p,
+                ).on_click(cx.listener(
                     |this, _, window, _| {
                         this.terminate_and_close(false, window);
                     },

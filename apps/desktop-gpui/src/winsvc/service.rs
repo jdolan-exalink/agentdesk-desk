@@ -167,13 +167,15 @@ fn consume_host_events(rx: std::sync::mpsc::Receiver<HostEvent>) {
                 });
             }
             HostEvent::PasswordRotated(pw) => with_state(|st| st.password = pw),
-            HostEvent::IncomingStarted { caller_name, .. } => with_state(|st| {
+            HostEvent::IncomingStarted { session_id, caller_name, stop_tx, .. } => with_state(|st| {
+                super::set_incoming(Some((session_id, stop_tx)));
                 st.in_session = true;
                 // La contraseña era de un solo uso: no se muestra mientras alguien mira.
                 st.password.clear();
                 st.status = format!("Sesión entrante activa con {caller_name}");
             }),
             HostEvent::IncomingEnded => with_state(|st| {
+                super::set_incoming(None);
                 st.in_session = false;
                 st.status = "Sesión entrante finalizada".into();
             }),
@@ -183,6 +185,7 @@ fn consume_host_events(rx: std::sync::mpsc::Receiver<HostEvent>) {
             | HostEvent::Recording(_)
             | HostEvent::MacPermissionsNeeded
             | HostEvent::ConsentRequested(_)
+            | HostEvent::SwitchRequested(_)
             | HostEvent::ConsentClosed(_) => {}
         }
     }
@@ -280,7 +283,13 @@ async fn handle_request(
     client_session: Option<u32>,
 ) -> PipeStatus {
     let pending_consent = || consent_for_console(crate::host::pending_consent(), client_session, super::console_session_id());
-    let snapshot = || PipeStatus { pending_consent: pending_consent(), ..with_state(|st| st.clone()) };
+    // La conexión invertida abre el control de otra PC: solo la ve la app de la consola.
+    let at_console = client_session.is_some() && client_session == super::console_session_id();
+    let snapshot = || PipeStatus {
+        pending_consent: pending_consent(),
+        pending_switch: at_console.then(crate::host::pending_switch).flatten(),
+        ..with_state(|st| st.clone())
+    };
     let reg = REG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match req {
         PipeRequest::Status => snapshot(),
@@ -292,6 +301,19 @@ async fn handle_request(
                 error: (!ok).then(|| "El pedido de conexión ya no está pendiente".to_string()),
                 ..snapshot()
             }
+        }
+        PipeRequest::SwitchOffer { offer, key } => {
+            let ok = super::helper::is_helper_key(&key)
+                && crate::host::offer_switch(offer, None, crate::host::SWITCH_CLAIM_TIMEOUT).await;
+            PipeStatus { error: (!ok).then(|| "nadie abrió la conexión invertida".to_string()), ..Default::default() }
+        }
+        PipeRequest::SwitchClaim { session_id } => {
+            let ok = at_console && crate::host::claim_switch(session_id);
+            PipeStatus { error: (!ok).then(|| "La conexión invertida ya no está pendiente".to_string()), ..snapshot() }
+        }
+        PipeRequest::EndIncoming { session_id } => {
+            let ok = at_console && super::end_incoming(session_id);
+            PipeStatus { error: (!ok).then(|| "Esa sesión ya terminó".to_string()), ..snapshot() }
         }
         PipeRequest::SecureAttention => {
             // Solo con una sesión remota en curso (la pide el ayudante de esa sesión).

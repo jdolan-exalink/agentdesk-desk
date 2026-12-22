@@ -37,6 +37,16 @@ pub struct HelperLaunch {
     pub local_label: String,
     #[serde(default)]
     pub connection_id: String,
+    /// Para que el servicio reconozca los pedidos de este ayudante (ver `is_helper_key`).
+    #[serde(default)]
+    pub key: String,
+}
+
+/// Clave del ayudante en curso: viaja solo por su stdin.
+static KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn is_helper_key(key: &str) -> bool {
+    !key.is_empty() && *KEY.lock().unwrap_or_else(|e| e.into_inner()) == key
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -218,7 +228,9 @@ pub async fn run_helper_session(
     mut stop_rx: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let connection_id = super::service::current_connection_id();
-    let payload = HelperLaunch { caller_name, relay_url, allow_control, local_label, connection_id };
+    let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    *KEY.lock().unwrap_or_else(|e| e.into_inner()) = key.clone();
+    let payload = HelperLaunch { caller_name, relay_url, allow_control, local_label, connection_id, key };
     let proc = match tokio::task::spawn_blocking(move || spawn_helper(&payload, expected_console_session, rdp_session)).await? {
         Ok(p) => p,
         Err(e) => {

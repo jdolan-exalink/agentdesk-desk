@@ -60,6 +60,34 @@ pub const RECORD_REVOKE_ACTION: &str = "record-revoke";
 /// Visor → host: el técnico terminó de grabar.
 pub const RECORD_STOP_ACTION: &str = "record-stop";
 
+// Invertir la conexión (también como `SessionAction`):
+/// Visor → host al empezar: ¿sabés abrir la pantalla de quien te controla? Solo contesta un
+/// host que tiene visor (QuickSupport y los servidores sin pantalla no).
+pub const SWITCH_HELLO_ACTION: &str = "switch-hello";
+/// Host → visor: sí, se puede invertir.
+pub const SWITCH_READY_ACTION: &str = "switch-ready";
+/// Visor → host: [`SwitchOffer`] en JSON dentro de `target_user`. La sesión queda en pausa.
+pub const SWITCH_START_ACTION: &str = "switch-start";
+/// Host → visor: la app del equipo la tomó y está abriendo la pantalla.
+pub const SWITCH_OK_ACTION: &str = "switch-ok";
+/// Host → visor: nadie la abrió; la sesión sigue como estaba.
+pub const SWITCH_FAIL_ACTION: &str = "switch-fail";
+/// Visor → host: terminó la inversión, sigue la sesión original.
+pub const SWITCH_END_ACTION: &str = "switch-end";
+
+/// Conexión lista hacia la PC de quien controla, para que la abra el equipo controlado. Viaja
+/// solo por el túnel cifrado de la sesión y por el canal local entre el servicio y la app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchOffer {
+    pub session_id: Uuid,
+    pub relay_ws_path: String,
+    pub viewer_relay_token: String,
+    pub device_pubkey: String,
+    pub hostname: String,
+    pub os_name: String,
+    pub allow_control: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioPacket {
     pub seq: u64,
