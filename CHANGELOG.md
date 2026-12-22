@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.20 — 2026-12-22
+
+- Invertir la conexión, como en TeamViewer: mientras controlás un equipo, tocá ⇆ en la barra y ese equipo pasa a ver tu PC (con control o solo mirando). Con «Volver a controlar» seguís donde estabas, sin reconectar.
+- Funciona entre Windows, macOS y Linux. Del otro lado no hace falta cuenta ni contraseña, pero sí tener la app AgentDesk abierta; con QuickSupport no se puede.
+- Si quien pidió una conexión no llega a entrar en 45 segundos, el equipo la da por terminada. Antes podía quedar «en sesión».
+
 ## 0.4.19 — 2026-12-20
 
 - Informes › Proxmox muestra también los Proxmox registrados por SSH, sin agente: los nodos con su información se leen en el momento desde tu PC. Con el agente instalado en un nodo, además llegan los avisos a Notificaciones.

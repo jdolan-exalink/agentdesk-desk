@@ -233,6 +233,17 @@ impl SessionTabs {
         })
     }
 
+    /// Las sesiones remotas de esta ventana.
+    pub fn remotes(&self) -> Vec<Entity<RemoteSession>> {
+        self.tabs
+            .iter()
+            .filter_map(|t| match t {
+                Tab::Remote(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Muestra un aviso (toast) en la pestaña remota `idx`.
     pub fn notify_remote(&mut self, idx: usize, text: String, cx: &mut Context<Self>) {
         if let Some(Tab::Remote(r)) = self.tabs.get(idx) {

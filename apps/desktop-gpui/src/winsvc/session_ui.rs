@@ -53,6 +53,9 @@ pub fn run() {
             return;
         }
     };
+    if !launch.key.is_empty() {
+        let _ = super::HELPER_KEY.set(launch.key.clone());
+    }
     helper_log(&format!("session for {} (control: {})", launch.caller_name, launch.allow_control));
 
     // This is a separate SYSTEM process. The service's process-local Noise identity

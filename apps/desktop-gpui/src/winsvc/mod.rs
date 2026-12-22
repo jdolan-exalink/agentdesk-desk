@@ -151,6 +151,13 @@ pub enum PipeRequest {
     /// Registros de conexión y rendimiento de la app o del ayudante de sesión: solo el servicio
     /// está conectado al servidor y los puede mandar.
     Telemetry { groups: Vec<(String, Vec<String>)> },
+    /// El ayudante de sesión recibió una conexión invertida para que la abra la app del usuario.
+    /// `key` es la que el servicio le dio al lanzarlo: ningún otro programa puede ofrecer una.
+    SwitchOffer { offer: agentdesk_protocol::SwitchOffer, key: String },
+    /// La app va a abrir la conexión invertida `pending_switch`.
+    SwitchClaim { session_id: Uuid },
+    /// Cortar la sesión entrante `session_id` (la app terminó una conexión invertida).
+    EndIncoming { session_id: Uuid },
 }
 
 /// Tope de un pedido por el pipe (los registros juntan hasta unos 600 renglones).
@@ -202,6 +209,9 @@ pub struct PipeStatus {
     /// `PipeRequest::Consent`).
     #[serde(default)]
     pub pending_consent: Option<crate::host::ConsentRequest>,
+    /// Conexión invertida que la app tiene que abrir (la toma con `PipeRequest::SwitchClaim`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_switch: Option<agentdesk_protocol::SwitchOffer>,
 }
 
 /// Cliente del pipe (bloqueante). `None` si el servicio no está o no responde.
@@ -322,6 +332,46 @@ pub fn answer_consent(session_id: Uuid, accept: bool) {
     });
 }
 
+/// Clave que el servicio le pasó a este ayudante de sesión (solo en ese proceso).
+#[cfg(windows)]
+pub static HELPER_KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// El host recibió una conexión invertida: se la pasa a la app del usuario (la de este proceso,
+/// o la que habla con el servicio) y dice si la abrió. Nunca se abre en el ayudante, que corre
+/// como SYSTEM.
+pub async fn deliver_switch(
+    offer: agentdesk_protocol::SwitchOffer,
+    tx: &std::sync::mpsc::Sender<crate::host::HostEvent>,
+) -> bool {
+    #[cfg(windows)]
+    if let Some(key) = HELPER_KEY.get().cloned() {
+        return tokio::task::spawn_blocking(move || pipe_call(&PipeRequest::SwitchOffer { offer, key }))
+            .await
+            .is_ok_and(|r| r.is_ok_and(|st| st.error.is_none()));
+    }
+    crate::host::offer_switch(offer, Some(tx), crate::host::SWITCH_CLAIM_TIMEOUT).await
+}
+
+/// La app toma la conexión invertida del host de este proceso o, si no, la del servicio
+/// (bloqueante).
+pub fn claim_switch(session_id: Uuid) -> bool {
+    crate::host::claim_switch(session_id)
+        || (ui_should_use_service()
+            && pipe_call(&PipeRequest::SwitchClaim { session_id }).is_ok_and(|st| st.error.is_none()))
+}
+
+/// Sesión entrante que atiende el servicio, para que la app la pueda cortar.
+static INCOMING: std::sync::Mutex<Option<(Uuid, tokio::sync::watch::Sender<bool>)>> = std::sync::Mutex::new(None);
+
+fn set_incoming(session: Option<(Uuid, tokio::sync::watch::Sender<bool>)>) {
+    *INCOMING.lock().unwrap_or_else(|e| e.into_inner()) = session;
+}
+
+fn end_incoming(session_id: Uuid) -> bool {
+    let g = INCOMING.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().is_some_and(|(id, stop)| *id == session_id && stop.send(true).is_ok())
+}
+
 /// UI con el servicio instalado: en lugar de abrir su propio host, le pregunta al servicio el
 /// ID, la contraseña y el estado cada 2 s y los publica como `HostEvent` (misma pantalla).
 pub fn start_service_poller(
@@ -364,6 +414,11 @@ pub fn start_service_poller(
                             }
                             if let Some(req) = st.pending_consent.clone() {
                                 let _ = tx.send(HostEvent::ConsentRequested(req));
+                            }
+                        }
+                        if st.pending_switch != last.as_ref().and_then(|l| l.pending_switch.clone()) {
+                            if let Some(offer) = st.pending_switch.clone() {
+                                let _ = tx.send(HostEvent::SwitchRequested(offer));
                             }
                         }
                         let _ = tx.send(HostEvent::Status(format!("{} · servicio", st.status)));
@@ -413,6 +468,18 @@ pub fn installer_enabled() -> bool {
 #[cfg(test)]
 mod telemetry_tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_incoming_session_is_ended() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        set_incoming(Some((Uuid::from_u128(1), tx)));
+        assert!(!end_incoming(Uuid::from_u128(2)));
+        assert!(!*rx.borrow());
+        assert!(end_incoming(Uuid::from_u128(1)));
+        assert!(*rx.borrow());
+        set_incoming(None);
+        assert!(!end_incoming(Uuid::from_u128(1)));
+    }
 
     /// Lo que arma la app llega a la cola del servicio tal cual pasa por el pipe (una línea).
     #[test]

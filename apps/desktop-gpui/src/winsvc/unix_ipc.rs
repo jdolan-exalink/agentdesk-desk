@@ -143,12 +143,14 @@ fn consume_host_events(rx: std::sync::mpsc::Receiver<HostEvent>) {
                 });
             }
             HostEvent::PasswordRotated(pw) => with_state(|st| st.password = pw),
-            HostEvent::IncomingStarted { caller_name, .. } => with_state(|st| {
+            HostEvent::IncomingStarted { session_id, caller_name, stop_tx, .. } => with_state(|st| {
+                super::set_incoming(Some((session_id, stop_tx)));
                 st.in_session = true;
                 st.password.clear();
                 st.status = format!("Sesión entrante activa con {caller_name}");
             }),
             HostEvent::IncomingEnded => with_state(|st| {
+                super::set_incoming(None);
                 st.in_session = false;
                 st.status = "Sesión entrante finalizada".into();
             }),
@@ -158,6 +160,7 @@ fn consume_host_events(rx: std::sync::mpsc::Receiver<HostEvent>) {
             | HostEvent::Recording(_)
             | HostEvent::MacPermissionsNeeded
             | HostEvent::ConsentRequested(_)
+            | HostEvent::SwitchRequested(_)
             | HostEvent::ConsentClosed(_) => {}
         }
     }
@@ -168,7 +171,11 @@ async fn handle_request(
     server: String,
     tx: std::sync::mpsc::Sender<HostEvent>,
 ) -> PipeStatus {
-    let snapshot = || PipeStatus { pending_consent: crate::host::pending_consent(), ..with_state(|st| st.clone()) };
+    let snapshot = || PipeStatus {
+        pending_consent: crate::host::pending_consent(),
+        pending_switch: crate::host::pending_switch(),
+        ..with_state(|st| st.clone())
+    };
     let reg = REG.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match req {
         PipeRequest::Status => snapshot(),
@@ -180,6 +187,16 @@ async fn handle_request(
                 ..snapshot()
             }
         }
+        PipeRequest::SwitchClaim { session_id } => PipeStatus {
+            error: (!crate::host::claim_switch(session_id)).then(|| "La conexión invertida ya no está pendiente".to_string()),
+            ..snapshot()
+        },
+        PipeRequest::EndIncoming { session_id } => PipeStatus {
+            error: (!super::end_incoming(session_id)).then(|| "Esa sesión ya terminó".to_string()),
+            ..snapshot()
+        },
+        // Acá la sesión corre en el propio servicio: no hay ayudante que la ofrezca.
+        PipeRequest::SwitchOffer { .. } => PipeStatus { error: Some("no soportado".into()), ..snapshot() },
         PipeRequest::Rotate => {
             let Some((did, tok)) = reg else {
                 return PipeStatus {

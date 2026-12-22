@@ -12,7 +12,7 @@ use crate::session_panel::PanelCommand;
 use agentdesk_identity::DeviceIdentity;
 use agentdesk_protocol::{
     AgentToServerMessage, ControlMessage, DataPacket, FileDropTarget, FrameEncoding,
-    QuickRegisterRequest, QuickRegisterResponse, RotatePasswordRequest, ServerToAgentMessage,
+    QuickRegisterRequest, QuickRegisterResponse, RotatePasswordRequest, ServerToAgentMessage, SwitchOffer,
 };
 use rand::Rng;
 use agentdesk_transport::{
@@ -139,6 +139,7 @@ pub enum HostEvent {
     },
     PasswordRotated(String),
     IncomingStarted {
+        session_id: Uuid,
         caller_name: String,
         allow_control: bool,
         stop_tx: watch::Sender<bool>,
@@ -160,6 +161,8 @@ pub enum HostEvent {
     ConsentRequested(ConsentRequest),
     /// El pedido se contestó o venció: la UI cierra su ventana de confirmación.
     ConsentClosed(Uuid),
+    /// Quien controla este equipo invirtió la conexión: la UI abre su pantalla.
+    SwitchRequested(agentdesk_protocol::SwitchOffer),
     /// El técnico está grabando la sesión (true) o dejó de hacerlo: el panel lo muestra.
     Recording(bool),
 }
@@ -231,6 +234,46 @@ pub(crate) async fn ask_local_consent(
     let _ = tx.send(HostEvent::ConsentClosed(sid));
     accepted
 }
+
+/// Conexión invertida que espera que la app de este equipo la abra (como mucho una).
+static PENDING_SWITCH: Mutex<Option<(SwitchOffer, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
+
+/// Lo que espera el host a que la app tome la conexión invertida (con el servicio instalado la
+/// app pregunta cada 2 s).
+pub const SWITCH_CLAIM_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub fn pending_switch() -> Option<SwitchOffer> {
+    PENDING_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(o, _)| o.clone())
+}
+
+/// La app toma la conexión invertida `session_id`. `false` si ya la tomó otra o venció.
+pub fn claim_switch(session_id: Uuid) -> bool {
+    let mut g = PENDING_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(o, _)| o.session_id == session_id) {
+        return g.take().is_some_and(|(_, tx)| tx.send(()).is_ok());
+    }
+    false
+}
+
+/// Le ofrece la conexión invertida a la app de este equipo y espera a que la tome.
+pub(crate) async fn offer_switch(offer: SwitchOffer, tx: Option<&Sender<HostEvent>>, timeout: Duration) -> bool {
+    let (claimed_tx, claimed_rx) = tokio::sync::oneshot::channel::<()>();
+    let id = offer.session_id;
+    *PENDING_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((offer.clone(), claimed_tx));
+    if let Some(tx) = tx {
+        let _ = tx.send(HostEvent::SwitchRequested(offer));
+    }
+    let ok = matches!(tokio::time::timeout(timeout, claimed_rx).await, Ok(Ok(())));
+    let mut g = PENDING_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(o, _)| o.session_id == id) {
+        *g = None;
+    }
+    ok
+}
+
+/// Si quien pidió la sesión no llega al relay en este tiempo, no viene: antes el equipo quedaba
+/// «en sesión» para siempre.
+const PEER_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub fn start_embedded_host(
     server_url: String,
@@ -511,6 +554,7 @@ pub fn start_embedded_host(
                                 let (chat_tx, chat_rx) = mpsc::unbounded_channel::<PanelCommand>();
                                 active_incoming.insert(desktop, (session_id, sess_stop_tx.clone()));
                                 let _ = tx.send(HostEvent::IncomingStarted {
+                                    session_id,
                                     caller_name: technician_name.clone(),
                                     allow_control,
                                     stop_tx: sess_stop_tx,
@@ -869,7 +913,15 @@ pub(crate) async fn run_incoming_host_session(
     agentdesk_protocol::telemetry::tlog("host", "incoming session: connecting to relay");
     // La distribución de teclado del técnico ("Layout:…") vuelve a la del usuario al terminar.
     let _layout_guard = agentdesk_capture::KeyboardLayoutGuard;
-    let mut tunnel = match RelayTunnel::connect(&relay_url, false).await {
+    let joined = tokio::select! {
+        r = tokio::time::timeout(PEER_JOIN_TIMEOUT, RelayTunnel::connect(&relay_url, false)) => r,
+        _ = stop_rx.wait_for(|stop| *stop) => return Ok(()),
+    };
+    let Ok(joined) = joined else {
+        agentdesk_protocol::telemetry::tlog("host", "the viewer never joined the relay; giving up");
+        return Err(anyhow::anyhow!("el otro equipo no llegó a conectarse"));
+    };
+    let mut tunnel = match joined {
         Ok(t) => t,
         Err(e) => {
             agentdesk_protocol::telemetry::tlog("host", format!("relay/E2EE connect FAILED after {} ms: {e}", t_sess.elapsed().as_millis()));
@@ -928,6 +980,9 @@ pub(crate) async fn run_incoming_host_session(
     let mut audio_wanted = true;
     // "Pausar control" del panel: el técnico sigue viendo pero no mueve mouse ni teclado.
     let mut control_paused = false;
+    // Conexión invertida: el técnico muestra su PC y esta sesión queda en pausa.
+    let mut switched = false;
+    let mut switch_answer: Option<tokio::sync::oneshot::Receiver<bool>> = None;
 
     let whiteboard = WhiteboardOverlay::new();
     // Flecha del técnico sobre la pantalla (opción del panel).
@@ -984,7 +1039,7 @@ pub(crate) async fn run_incoming_host_session(
                     match p {
                         DataPacket::Input(ev) => {
                             if show_pointer { if let agentdesk_protocol::InputEvent::MouseMoveNorm { x, y } = &ev { remote_pointer.move_to(*x, *y); } }
-                            if allow_control && !control_paused {
+                            if allow_control && !control_paused && !switched {
                                 if let Some(text) = injector.inject(&ev) {
                                     chat_out.push(text);
                                 }
@@ -1070,6 +1125,11 @@ pub(crate) async fn run_incoming_host_session(
             }
             _ = clip_tick.tick() => {
                 let seq = clipboard_sequence_number();
+                if switched {
+                    // Lo copiado ya viaja por la conexión invertida: por las dos iría y volvería.
+                    last_clip_seq = seq;
+                    continue;
+                }
                 // `None` = otro proceso tiene el portapapeles abierto (Explorer recién copiando,
                 // historial de Windows, rdpclip): no se marca como visto y se reintenta en el próximo tick.
                 let paths = if seq != last_clip_seq { session_clipboard_paths() } else { None };
@@ -1092,6 +1152,23 @@ pub(crate) async fn run_incoming_host_session(
                             let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::ClipboardText { text: txt })).await;
                         }
                     }
+                }
+            }
+            answer = async {
+                match switch_answer.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                switch_answer = None;
+                let ok = matches!(answer, Ok(true));
+                agentdesk_protocol::telemetry::tlog("host", format!("switch sides: {}", if ok { "opened here" } else { "nobody opened it" }));
+                // Si el técnico ya la canceló, la sesión sigue y no hay nada que contestar.
+                if switched {
+                    switched = ok;
+                    let action = if ok { agentdesk_protocol::SWITCH_OK_ACTION } else { agentdesk_protocol::SWITCH_FAIL_ACTION };
+                    let _ = tunnel.send_packet(&session_action(action)).await;
+                    keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             rec_res = async {
@@ -1163,7 +1240,7 @@ pub(crate) async fn run_incoming_host_session(
                             }
                             DataPacket::Input(ev) => {
                                 if show_pointer { if let agentdesk_protocol::InputEvent::MouseMoveNorm { x, y } = &ev { remote_pointer.move_to(*x, *y); } }
-                                if allow_control && !control_paused {
+                                if allow_control && !control_paused && !switched {
                                     if let Some(text) = injector.inject(&ev) {
                                         let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text })).await;
                                     }
@@ -1184,7 +1261,7 @@ pub(crate) async fn run_incoming_host_session(
                 // Con voz activa no se manda el audio del equipo: llevaría la voz del técnico de vuelta (eco).
                 let voice_active = mic_enabled.load(std::sync::atomic::Ordering::Relaxed)
                     || last_voice_rx.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-                audio_enabled.store(audio_wanted && !voice_active, std::sync::atomic::Ordering::Relaxed);
+                audio_enabled.store(audio_wanted && !voice_active && !switched, std::sync::atomic::Ordering::Relaxed);
                 if last_peer_rx.elapsed() > std::time::Duration::from_secs(30) {
                     agentdesk_capture::hostdiag::log("session ended: no packets from the viewer for 30 s");
                     break;
@@ -1197,7 +1274,7 @@ pub(crate) async fn run_incoming_host_session(
                     }
                 }
             }
-            Some(cur_pkt) = cursor_rx.recv(), if early_rx.is_empty() => {
+            Some(cur_pkt) = cursor_rx.recv(), if early_rx.is_empty() && !switched => {
                 if !send_reading!(&cur_pkt) { // viewer not reading for 15 s = gone
                     break;
                 }
@@ -1227,7 +1304,7 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Input(ev)) => {
                         if show_pointer { if let agentdesk_protocol::InputEvent::MouseMoveNorm { x, y } = &ev { remote_pointer.move_to(*x, *y); } }
-                        if allow_control && !control_paused {
+                        if allow_control && !control_paused && !switched {
                             if let Some(text) = injector.inject(&ev) {
                                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text })).await;
                             }
@@ -1264,7 +1341,7 @@ pub(crate) async fn run_incoming_host_session(
                     }
                     Ok(DataPacket::Control(ControlMessage::AudioControl { enabled })) => {
                         audio_wanted = enabled;
-                        audio_enabled.store(enabled, std::sync::atomic::Ordering::Relaxed);
+                        audio_enabled.store(enabled && !switched, std::sync::atomic::Ordering::Relaxed);
                     }
                     Ok(DataPacket::Control(ControlMessage::VideoCodecPolicy { preference })) => {
                         let v = match preference {
@@ -1313,7 +1390,7 @@ pub(crate) async fn run_incoming_host_session(
                         let _ = host_ev_tx.send(HostEvent::IncomingChat { sender, text });
                     }
                     Ok(DataPacket::Control(ControlMessage::SpecialKey { combo })) => {
-                        if allow_control && !control_paused {
+                        if allow_control && !control_paused && !switched {
                             if combo == "Ctrl+Alt+Del" {
                                 send_ctrl_alt_del();
                             } else {
@@ -1370,11 +1447,41 @@ pub(crate) async fn run_incoming_host_session(
                             delay_secs: None,
                         })).await;
                     }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::SWITCH_HELLO_ACTION => {
+                        let _ = tunnel.send_packet(&session_action(agentdesk_protocol::SWITCH_READY_ACTION)).await;
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, target_user, .. })) if action == agentdesk_protocol::SWITCH_START_ACTION => {
+                        let offer = target_user.and_then(|j| serde_json::from_str::<SwitchOffer>(&j).ok());
+                        match offer {
+                            Some(offer) if !switched => {
+                                switched = true;
+                                audio_enabled.store(false, std::sync::atomic::Ordering::Relaxed);
+                                let (otx, orx) = tokio::sync::oneshot::channel();
+                                switch_answer = Some(orx);
+                                let ev = host_ev_tx.clone();
+                                tokio::spawn(async move {
+                                    let _ = otx.send(crate::winsvc::deliver_switch(offer, &ev).await);
+                                });
+                            }
+                            Some(_) => {}
+                            None => {
+                                let _ = tunnel.send_packet(&session_action(agentdesk_protocol::SWITCH_FAIL_ACTION)).await;
+                            }
+                        }
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::SWITCH_END_ACTION => {
+                        if switched {
+                            switched = false;
+                            // Los cuadros que quedaron de antes de la pausa ya no sirven.
+                            while pkt_rx.try_recv().is_ok() {}
+                            keyframe_req.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == "fs2" => {
                         fs.accept_hello();
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::DRAG_OUT_ACTION => {
-                        if allow_control && !control_paused {
+                        if allow_control && !control_paused && !switched {
                             // El técnico sacó del visor un arrastre empezado acá: se cancela el
                             // arrastre local (Esc con el botón todavía apretado) y se le contesta
                             // qué se estaba arrastrando, para copiarlo donde lo suelte.
@@ -1516,7 +1623,7 @@ pub(crate) async fn run_incoming_host_session(
                     _ => {}
                 }
             }
-            Some(pkt) = pkt_rx.recv(), if early_rx.is_empty() => {
+            Some(pkt) = pkt_rx.recv(), if early_rx.is_empty() && !switched => {
                 let t_send = std::time::Instant::now();
                 let via_udp = udp_ch.as_ref().map(|c| c.is_alive()).unwrap_or(false);
                 if !send_reading!(&pkt) { // viewer not reading for 15 s = gone
@@ -1782,6 +1889,40 @@ mod consent_tests {
             assert!(!accepted);
             assert!(pending_consent().is_none());
             assert!(!answer_consent(Uuid::from_u128(3), true), "un pedido vencido no se puede aceptar");
+        });
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn switch_is_claimed_once_or_expires() {
+        runtime().block_on(async {
+            let offer = SwitchOffer {
+                session_id: Uuid::from_u128(5),
+                relay_ws_path: "/ws/relay/x".into(),
+                viewer_relay_token: "t".into(),
+                device_pubkey: "k".into(),
+                hostname: "PC".into(),
+                os_name: "windows".into(),
+                allow_control: true,
+            };
+            let (tx, rx) = std::sync::mpsc::channel::<HostEvent>();
+            let ask = offer_switch(offer.clone(), Some(&tx), Duration::from_secs(5));
+            let take = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert_eq!(pending_switch(), Some(offer.clone()));
+                assert!(!claim_switch(Uuid::from_u128(6)));
+                assert!(claim_switch(offer.session_id));
+                assert!(!claim_switch(offer.session_id), "la abre una sola app");
+            };
+            let (ok, _) = tokio::join!(ask, take);
+            assert!(ok);
+            assert!(matches!(rx.try_recv(), Ok(HostEvent::SwitchRequested(o)) if o == offer));
+            assert!(!offer_switch(offer.clone(), None, Duration::from_millis(50)).await);
+            assert!(pending_switch().is_none());
         });
     }
 }

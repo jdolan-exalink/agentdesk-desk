@@ -57,6 +57,7 @@ mod reports_ui;
 mod rmm_views;
 mod service_proxy;
 mod session_info;
+mod side_switch;
 mod ui;
 mod updater;
 mod viewer;
@@ -424,6 +425,7 @@ impl Page {
 
 #[derive(Clone)]
 pub struct IncomingControl {
+    pub session_id: Uuid,
     pub caller_name: String,
     pub allow_control: bool,
     pub stop_tx: watch::Sender<bool>,
@@ -665,6 +667,9 @@ pub struct Client {
     pub local_access_status: String,
     pub show_local_password: bool,
     pub incoming_control: Option<IncomingControl>,
+    /// Conexión invertida que pidió esta PC, y la pantalla que abrió la de otro.
+    pub side_switch: Option<side_switch::SideSwitch>,
+    pub reverse_view: Option<Uuid>,
     pub mac_perms: mac_perms_ui::MacPermsState,
     pub partner_allow_control: bool,
 
@@ -1065,6 +1070,8 @@ impl Client {
             local_access_status: "Registrando este equipo…".into(),
             show_local_password: true,
             incoming_control: None,
+            side_switch: None,
+            reverse_view: None,
             mac_perms: mac_perms_ui::MacPermsState::initial(),
             partner_allow_control: true,
             viewer_end_rx,
@@ -1537,6 +1544,7 @@ impl Client {
                     self.local_access_status = "Contraseña aleatoria renovada".into();
                 }
                 HostEvent::IncomingStarted {
+                    session_id,
                     caller_name,
                     allow_control,
                     stop_tx,
@@ -1546,6 +1554,7 @@ impl Client {
                     // the session ends (never on screen while someone is watching it).
                     self.local_password.clear();
                     self.incoming_control = Some(IncomingControl {
+                        session_id,
                         caller_name: caller_name.clone(),
                         allow_control,
                         stop_tx: stop_tx.clone(),
@@ -1596,6 +1605,7 @@ impl Client {
                         let _ = ptx.send(PanelEvent::Toast(msg));
                     }
                 }
+                HostEvent::SwitchRequested(offer) => self.open_reverse_view(offer, cx),
                 HostEvent::MacPermissionsNeeded => self.show_mac_perms(),
                 HostEvent::ConsentRequested(req) => {
                     if !self.consent_windows.iter().any(|(id, _)| *id == req.session_id) {
@@ -1623,6 +1633,8 @@ impl Client {
                 }
             }
         }
+
+        dirty |= self.tick_side_switch(cx);
 
         while let Ok(notice) = self.viewer_end_rx.try_recv() {
             dirty = true;
@@ -2768,6 +2780,7 @@ impl Client {
             initial_panel: initial_panel.map(str::to_string),
             on_ended: self.viewer_end_tx.clone(),
             client: Some(cx.entity().downgrade()),
+            reverse: false,
         };
         let _ = label_title;
         // Equipo de esta conexión: si quedó otra pestaña al mismo (dos pedidos cruzados, o
@@ -2780,6 +2793,40 @@ impl Client {
         if launch.target.is_some() {
             self.connects_in_flight.remove(&Self::connect_key(target_dev, &target_code));
         }
+        self.open_viewer_tab(launch, target_dev, &target_code, cx);
+    }
+
+    /// Pantalla de quien invirtió la conexión: no se reconecta sola ni queda en Recientes.
+    pub fn open_reverse_viewer(
+        &mut self,
+        session_id: Uuid,
+        ws_url: String,
+        allow_control: bool,
+        label: String,
+        os_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_viewer_count += 1;
+        let launch = ViewerLaunch {
+            session_id,
+            ws_url,
+            allow_control,
+            label,
+            os_name,
+            device_id: None,
+            target: None,
+            server_url: self.base_url(cx),
+            auth_token: self.auth.as_ref().map(|a| a.token.clone()),
+            dark: self.dark,
+            initial_panel: None,
+            on_ended: self.viewer_end_tx.clone(),
+            client: Some(cx.entity().downgrade()),
+            reverse: true,
+        };
+        self.open_viewer_tab(launch, None, "", cx);
+    }
+
+    fn open_viewer_tab(&mut self, launch: ViewerLaunch, target_dev: Option<Uuid>, target_code: &str, cx: &mut Context<Self>) {
         // Las conexiones se abren como pestañas de la ventana principal de conexiones.
         let primary = cx
             .windows()
@@ -2797,7 +2844,7 @@ impl Client {
                 id
             });
             if let Ok(id) = added {
-                self.drop_duplicate_tabs(id, target_dev, &target_code, cx);
+                self.drop_duplicate_tabs(id, target_dev, target_code, cx);
                 return;
             }
             if let Some(l) = launch_opt {
