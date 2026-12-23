@@ -244,8 +244,25 @@ fn auth_msg(e: String) -> String {
     }
 }
 
+/// VM o contenedor marcado en esta PC: favorito y/o puesto en una carpeta de la libreta.
+/// Guarda nombre y tipo para dibujarlo antes de leer el cluster.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PveGuestPin {
+    pub entry: uuid::Uuid,
+    pub vmid: u32,
+    #[serde(default)]
+    pub name: String,
+    pub kind: GuestKind,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Carpeta de la libreta (`Uuid::nil()` = «Mis Dispositivos»). `None`: solo en «Proxmox».
+    #[serde(default)]
+    pub group: Option<uuid::Uuid>,
+}
+
 /// Tipo de invitado.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum GuestKind {
     Vm,
     Lxc,
