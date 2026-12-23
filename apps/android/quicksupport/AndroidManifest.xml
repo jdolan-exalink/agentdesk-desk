@@ -3,7 +3,7 @@
      ar.com.dolan.agentdesk.quicksupport. Mantené versionCode/versionName iguales a
      ../AndroidManifest.xml. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="ar.com.dolan.agentdesk.preview" android:versionCode="42200" android:versionName="0.4.21">
+    package="ar.com.dolan.agentdesk.preview" android:versionCode="42300" android:versionName="0.4.22">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
