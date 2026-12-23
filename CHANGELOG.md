@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.22 — 2026-12-23
+
+- Servidores Linux: con la contraseña guardada, el doble clic (o Conectar) abre la terminal directo, sin mostrar la ventana de SSH. La ventana solo aparece si no hay contraseña guardada o si hay varios usuarios guardados y ninguno es el último que usaste.
+- Si la contraseña guardada ya no sirve, la terminal te pide la nueva y la guarda.
+- Para entrar con otro usuario: clic derecho en el servidor › «SSH con otro usuario…».
+
 ## 0.4.21 — 2026-12-23
 
 - Proxmox: marcá con la estrella ⭐ las VMs y contenedores que más usás (al pasar el mouse o con clic derecho). Aparecen en «Favoritos», arriba de todo en Dispositivos, con su estado y doble clic para abrir la consola o terminal.

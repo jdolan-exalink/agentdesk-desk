@@ -207,22 +207,7 @@ impl Client {
         let Some(tok) = self.auth.as_ref().map(|a| a.token.clone()) else { return };
         let base = self.base_url(cx);
         cx.spawn(async move |this, cx| {
-            let list = cx
-                .background_executor()
-                .spawn(async move {
-                    reqwest::blocking::Client::builder()
-                        .timeout(Duration::from_secs(10))
-                        .build()
-                        .ok()?
-                        .get(format!("{base}/api/v1/devices/{device_id}/ssh-credentials"))
-                        .bearer_auth(tok)
-                        .send()
-                        .ok()
-                        .filter(|r| r.status().is_success())?
-                        .json::<Vec<SshCred>>()
-                        .ok()
-                })
-                .await;
+            let list = cx.background_executor().spawn(async move { fetch_ssh_creds(&base, &tok, device_id) }).await;
             this.update(cx, |this, cx| {
                 if this.ssh_prompt.as_ref().is_some_and(|(id, _)| *id == device_id) {
                     this.ssh_creds = list.unwrap_or_default();
@@ -251,6 +236,32 @@ impl Client {
                 .send();
         });
     }
+}
+
+/// Usuarios SSH guardados de un servidor (sin las contraseñas). `None` si no se pudo consultar.
+fn fetch_ssh_creds(base: &str, tok: &str, device_id: Uuid) -> Option<Vec<SshCred>> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?
+        .get(format!("{base}/api/v1/devices/{device_id}/ssh-credentials"))
+        .bearer_auth(tok)
+        .send()
+        .ok()
+        .filter(|r| r.status().is_success())?
+        .json::<Vec<SshCred>>()
+        .ok()
+}
+
+/// Con qué usuario entrar directo: el último usado si tiene contraseña guardada o, si no, el
+/// único que la tiene. Con varios para elegir (o ninguno) no se adivina: va el diálogo.
+fn saved_ssh_user(last: Option<&str>, creds: &[SshCred]) -> Option<String> {
+    let mut with_pw = creds.iter().filter(|c| c.has_password && valid_ssh_user(&c.username)).map(|c| c.username.as_str());
+    if let Some(u) = last.filter(|u| with_pw.clone().any(|w| w == *u)) {
+        return Some(u.to_string());
+    }
+    let only = with_pw.next()?;
+    with_pw.next().is_none().then(|| only.to_string())
 }
 
 /// Guarda (o actualiza) un usuario SSH en el servidor; con contraseña, cifrada.
@@ -472,8 +483,8 @@ impl Client {
                 .spawn(async move { reveal_ssh_password(&base, &token, device_id, &user) })
                 .await;
             this.update(cx, |this, cx| {
-                // Sin contraseña guardada, la pestaña la pide (y ofrece recordarla).
-                launch.remember = pw.is_none();
+                // Si la guardada falta o ya no sirve, la pestaña pide otra y la recuerda.
+                launch.remember = true;
                 launch.password = pw;
                 this.connect_status.clear();
                 this.open_ssh_tab(launch, cx);
@@ -485,7 +496,8 @@ impl Client {
         true
     }
 
-    /// Clic en un servidor Linux: terminal directa si está configurada, si no el diálogo.
+    /// Conectar a un servidor Linux (doble clic, botón Conectar…): terminal directa si está
+    /// configurada o si hay una contraseña guardada; si no, el diálogo.
     pub fn ssh_connect(&mut self, device_id: Uuid, cx: &mut Context<Self>) {
         if let Some(name) = self.devices.iter().find(|d| d.id == device_id).map(|d| d.hostname.clone()) {
             self.remember_recent_device(device_id, &name);
@@ -494,9 +506,48 @@ impl Client {
             return;
         }
         let Some(d) = self.devices.iter().find(|d| d.id == device_id) else { return };
+        let hostname = d.hostname.clone();
+        let Some(tok) = self.auth.as_ref().map(|a| a.token.clone()) else {
+            self.show_ssh_dialog(device_id, hostname, Vec::new(), cx);
+            return;
+        };
+        // Otro doble clic mientras se consulta no abre una segunda terminal.
+        let key = format!("ssh:{device_id}");
+        if self.connect_pending(key.clone(), true) {
+            return;
+        }
+        let base = self.base_url(cx);
+        self.connect_status = format!("Abriendo SSH en {hostname}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let creds = cx
+                .background_executor()
+                .spawn(async move { fetch_ssh_creds(&base, &tok, device_id) })
+                .await
+                .unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.connects_in_flight.remove(&key);
+                this.connect_status.clear();
+                let last = this.cfg.ssh_users.get(&device_id.to_string()).cloned();
+                if let Some(user) = saved_ssh_user(last.as_deref(), &creds) {
+                    if this.open_agent_ssh(device_id, user, None, cx) {
+                        return;
+                    }
+                }
+                this.show_ssh_dialog(device_id, hostname, creds, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Muestra el diálogo de SSH con los usuarios guardados que ya se consultaron.
+    fn show_ssh_dialog(&mut self, device_id: Uuid, hostname: String, creds: Vec<SshCred>, cx: &mut Context<Self>) {
+        // El campo se rellena al dibujar (hace falta la ventana).
+        self.ssh_user_fill = Some(self.cfg.ssh_users.get(&device_id.to_string()).cloned().unwrap_or_else(|| "root".into()));
         self.ssh_status.clear();
-        self.ssh_prompt = Some((device_id, d.hostname.clone()));
-        self.load_ssh_creds(device_id, cx);
+        self.ssh_creds = creds;
+        self.ssh_prompt = Some((device_id, hostname));
         cx.notify();
     }
 
@@ -1213,5 +1264,20 @@ mod tests {
         assert!(!valid_ssh_user("root; rm"));
         assert!(!valid_ssh_user(""));
         assert_eq!(ws_base("http://h:8080"), "ws://h:8080");
+    }
+
+    #[::core::prelude::v1::test]
+    fn usuario_para_entrar_directo() {
+        let c = |u: &str, has_password: bool| SshCred { username: u.into(), has_password };
+        // El último usado, si tiene contraseña guardada (aunque haya otros).
+        assert_eq!(saved_ssh_user(Some("deploy"), &[c("root", true), c("deploy", true)]).as_deref(), Some("deploy"));
+        // Sin último usado en esta PC, o sin contraseña: el único que la tiene.
+        assert_eq!(saved_ssh_user(None, &[c("root", true), c("deploy", false)]).as_deref(), Some("root"));
+        assert_eq!(saved_ssh_user(Some("deploy"), &[c("root", true), c("deploy", false)]).as_deref(), Some("root"));
+        // Varios para elegir, ninguno con contraseña o un usuario inválido: el diálogo.
+        assert_eq!(saved_ssh_user(None, &[c("root", true), c("deploy", true)]), None);
+        assert_eq!(saved_ssh_user(Some("root"), &[c("root", false)]), None);
+        assert_eq!(saved_ssh_user(None, &[]), None);
+        assert_eq!(saved_ssh_user(None, &[c("root; rm", true)]), None);
     }
 }

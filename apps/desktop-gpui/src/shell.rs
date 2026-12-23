@@ -3017,11 +3017,7 @@ impl Client {
                         .when(d.kind == "server", |row| {
                             row.child(
                                 icon_btn_sm("drawer-ssh", IconName::SquareTerminal, "Abrir SSH", false, p).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        if !this.try_quick_ssh(did, cx) {
-                                            this.open_ssh_prompt(did, window, cx);
-                                        }
-                                    }),
+                                    cx.listener(move |this, _, _, cx| this.ssh_connect(did, cx)),
                                 ),
                             )
                         })
