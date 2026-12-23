@@ -249,6 +249,7 @@ impl Client {
             self.cfg.set_secret(&e.secret_key(), None);
         }
         self.cfg.proxmox.retain(|e| e.id != id);
+        self.cfg.pve_pins.retain(|x| x.entry != id);
         self.pve.state.remove(&id);
         let _ = self.cfg.save(&self.config_path);
         self.pve.edit = None;
@@ -360,6 +361,7 @@ impl Client {
                     Ok(inv) => {
                         st.inv = Some(inv);
                         st.error = None;
+                        this.sync_pve_pins(id);
                     }
                     Err(e) => st.error = Some(e),
                 }
@@ -616,6 +618,13 @@ impl Client {
                 )
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(rgb(p.faint)).child(entries.len().to_string()))
+                // Soltar acá una VM o contenedor lo saca de la carpeta donde estaba.
+                .border_1()
+                .border_color(transparent_black())
+                .drag_over::<crate::proxmox_pins::PveDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(PVE_COLOR)))
+                .on_drop(cx.listener(|this, d: &crate::proxmox_pins::PveDrag, _, cx| {
+                    this.move_pve_to_group(d.entry, d.vmid, None, cx);
+                }))
                 .on_click(cx.listener(|this, _, _, cx| {
                     toggle_key(this, FOLDER_KEY.to_string());
                     cx.notify();
@@ -830,17 +839,35 @@ impl Client {
                     continue;
                 }
                 for g in guests {
-                    out.push(self.pve_guest_row(id, &g, busy.get(&g.vmid).cloned(), reserve, p, cx).into_any_element());
+                    out.push(self.pve_guest_row(id, &g, busy.get(&g.vmid).cloned(), "", 90., None, reserve, p, cx).into_any_element());
                 }
             }
         }
         out
     }
 
-    fn pve_guest_row(&mut self, id: Uuid, g: &PveGuest, busy: Option<String>, reserve: f32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Fila de una VM o contenedor. `place` distingue la misma fila en «Proxmox», en
+    /// «Favoritos» y en las carpetas (los ids de los elementos no se pueden repetir);
+    /// `where_tag` muestra el nodo cuando la fila está fuera del árbol del cluster.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pve_guest_row(
+        &mut self,
+        id: Uuid,
+        g: &PveGuest,
+        busy: Option<String>,
+        place: &str,
+        indent: f32,
+        where_tag: Option<String>,
+        reserve: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let vmid = g.vmid;
         let sel = self.pve.selected == Some((id, vmid));
-        let rowg = SharedString::from(format!("pve-g-{id}-{vmid}"));
+        let fav = self.pve_is_favorite(id, vmid);
+        let rowg = SharedString::from(format!("pve-g{place}-{id}-{vmid}"));
+        let label = if g.name.is_empty() { format!("{} {vmid}", g.kind.label()) } else { g.name.clone() };
+        let drag = crate::proxmox_pins::PveDrag { entry: id, vmid, kind: g.kind, label: label.clone(), p };
         let (dot_col, state_txt) = match g.status.as_str() {
             "running" => (p.success, "Encendida"),
             "paused" | "suspended" => (p.warning, "En pausa"),
@@ -859,13 +886,13 @@ impl Client {
         let running = g.running();
         let kind = g.kind;
         div()
-            .id(SharedString::from(format!("tree-pve-g-{id}-{vmid}")))
+            .id(SharedString::from(format!("tree-pve-g{place}-{id}-{vmid}")))
             .group(rowg.clone())
             .flex()
             .items_center()
             .gap(px(9.))
             .h(px(36.))
-            .pl(px(90.))
+            .pl(px(indent))
             .pr(px(8. + reserve))
             .rounded(px(8.))
             .cursor_pointer()
@@ -881,7 +908,8 @@ impl Client {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().text_sm().truncate().child(if g.name.is_empty() { format!("{} {vmid}", kind.label()) } else { g.name.clone() }))
+                    .child(div().text_sm().truncate().child(label))
+                    .when_some(where_tag, |d, w| d.child(tag(w, p)))
                     .when(g.template, |d| d.child(tag("plantilla", p)))
                     .when_some(g.lock.clone(), |d, l| d.child(tag(format!("🔒 {l}"), p)))
                     .children(g.tags.iter().take(3).map(|t| tag(t.clone(), p))),
@@ -896,6 +924,25 @@ impl Client {
                     .text_color(rgb(if busy.is_some() { p.accent } else { p.faint }))
                     .child(busy.unwrap_or_else(|| if usage.is_empty() { state_txt.to_string() } else { usage })),
             )
+            // Estrella: siempre visible si es favorita; si no, aparece al pasar el mouse.
+            .child({
+                let star = icon_btn_sm(
+                    SharedString::from(format!("pve-fav{place}-{id}-{vmid}")),
+                    if fav { IconName::StarFill } else { IconName::Star },
+                    if fav { "Quitar de Favoritos" } else { "Agregar a Favoritos" },
+                    false,
+                    p,
+                )
+                .when(fav, |b| b.text_color(rgb(crate::proxmox_pins::FAV_COLOR)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_pve_favorite(id, vmid, cx);
+                }));
+                div()
+                    .flex_none()
+                    .when(!fav && !sel, |x| x.opacity(0.).group_hover(rowg.clone(), |s| s.opacity(1.)))
+                    .child(star)
+            })
             .child(
                 div()
                     .flex()
@@ -906,7 +953,7 @@ impl Client {
                     .when(running, |x| {
                         x.child(
                             icon_btn_sm(
-                                SharedString::from(format!("pve-go-{id}-{vmid}")),
+                                SharedString::from(format!("pve-go{place}-{id}-{vmid}")),
                                 if kind == GuestKind::Vm { IconName::Monitor } else { IconName::SquareTerminal },
                                 if kind == GuestKind::Vm { "Consola" } else { "Terminal" },
                                 false,
@@ -920,7 +967,7 @@ impl Client {
                     })
                     .when(!running && !g.template, |x| {
                         let g2 = g.clone();
-                        x.child(icon_btn_sm(SharedString::from(format!("pve-start-{id}-{vmid}")), IconName::Play, "Encender", false, p).on_click(
+                        x.child(icon_btn_sm(SharedString::from(format!("pve-start{place}-{id}-{vmid}")), IconName::Play, "Encender", false, p).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.pve_power(id, g2.clone(), PowerAction::Start, cx);
@@ -928,6 +975,7 @@ impl Client {
                         ))
                     }),
             )
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.pve.selected = Some((id, vmid));
                 if ev.click_count() >= 2 {
@@ -996,131 +1044,160 @@ impl Client {
             Some(g) => {
                 title = format!("{} {} · {}", g.kind.label(), g.vmid, if g.name.is_empty() { "sin nombre" } else { &g.name });
                 let vmid = g.vmid;
-                if g.running() {
-                    if g.kind == GuestKind::Vm {
-                        list = list.child(item("pve-m-con".into(), IconName::Monitor, "Consola (pantalla)".into(), false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.pve.menu = None;
-                                this.open_pve_console(id, vmid, cx);
-                            }),
-                        ));
-                        rows += 1;
-                    }
+                // Favoritos y carpeta (solo en esta PC).
+                let fav = self.pve_is_favorite(id, vmid);
+                list = list.child(
+                    item(
+                        "pve-m-fav".into(),
+                        if fav { IconName::StarOff } else { IconName::Star },
+                        if fav { "Quitar de Favoritos".into() } else { "Agregar a Favoritos".into() },
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pve.menu = None;
+                        this.toggle_pve_favorite(id, vmid, cx);
+                    })),
+                );
+                rows += 1;
+                if let Some(folder) = self.pve_guest_folder_name(id, vmid) {
                     list = list.child(
-                        item(
-                            "pve-m-term".into(),
-                            IconName::SquareTerminal,
-                            if g.kind == GuestKind::Lxc { "Terminal (pct enter)".into() } else { "Consola serie (qm terminal)".into() },
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pve.menu = None;
-                            this.open_pve_terminal(id, vmid, cx);
-                        })),
-                    );
-                    rows += 1;
-                }
-                let actions: &[PowerAction] = match g.status.as_str() {
-                    "running" => &[PowerAction::Shutdown, PowerAction::Reboot, PowerAction::Suspend, PowerAction::Stop],
-                    "paused" | "suspended" => &[PowerAction::Resume, PowerAction::Stop],
-                    _ if g.template => &[],
-                    _ => &[PowerAction::Start],
-                };
-                for a in actions {
-                    let a = *a;
-                    if g.kind == GuestKind::Lxc && matches!(a, PowerAction::Suspend | PowerAction::Resume) {
-                        continue;
-                    }
-                    let icon = match a {
-                        PowerAction::Start | PowerAction::Resume => IconName::Play,
-                        PowerAction::Shutdown => IconName::Power,
-                        PowerAction::Reboot => IconName::RotateCcw,
-                        PowerAction::Suspend => IconName::Pause,
-                        PowerAction::Stop => IconName::CircleStop,
-                    };
-                    let g2 = g.clone();
-                    list = list.child(
-                        item(format!("pve-m-{}", a.api()), icon, a.label().into(), a == PowerAction::Stop).on_click(cx.listener(
+                        item("pve-m-unpin".into(), IconName::FolderOutput, format!("Sacar de «{folder}»"), false).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.pve.menu = None;
-                                if matches!(a, PowerAction::Start | PowerAction::Resume) {
-                                    this.pve_power(id, g2.clone(), a, cx);
-                                } else {
-                                    this.pve.confirm = Some((id, g2.clone(), a));
-                                }
-                                cx.notify();
+                                this.move_pve_to_group(id, vmid, None, cx);
                             },
                         )),
                     );
                     rows += 1;
                 }
-                let g2 = g.clone();
-                list = list.child(item("pve-m-snap".into(), IconName::Camera, "Sacar snapshot…".into(), false).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.pve.menu = None;
-                        let name = proxmox::default_snapshot_name();
-                        let inp = this.pve.snap_in.clone();
-                        set(&inp, name, window, cx);
-                        this.pve.snap = Some((id, g2.clone()));
-                        inp.update(cx, |st, cx| st.focus(window, cx));
-                        cx.notify();
-                    },
-                )));
-                let g3 = g.clone();
-                list = list.child(item("pve-m-ip".into(), IconName::Network, "Copiar IP".into(), false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.pve.menu = None;
-                        this.pve_copy_ip(id, g3.clone(), cx);
-                        cx.notify();
-                    },
-                )));
-                rows += 2;
-                if g.running() && g.kind == GuestKind::Lxc {
-                    list = list.child(item("pve-m-files".into(), IconName::FolderUp, "Archivos".into(), false).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.pve.menu = None;
-                            this.open_pve_guest_files(id, vmid, cx);
-                        },
-                    )));
-                    rows += 1;
-                }
-                if g.running() {
-                    for (key, icon, label, rdp) in [
-                        ("pve-m-rdp", IconName::MonitorSmartphone, "Conectar por RDP (IP de la VM)", true),
-                        ("pve-m-ssh", IconName::SquareTerminal, "Conectar por SSH (IP de la VM)", false),
-                    ] {
-                        list = list.child(item(key.into(), icon, label.into(), false).on_click(cx.listener(move |this, _, _, cx| {
-                            this.pve.menu = None;
-                            this.pve_connect_guest_ip(id, vmid, rdp, cx);
-                        })));
+                // Si ya no está en el cluster (o todavía no se leyó), solo eso.
+                if self.pve_find(id, vmid).is_some() {
+                    if g.running() {
+                        if g.kind == GuestKind::Vm {
+                            list = list.child(item("pve-m-con".into(), IconName::Monitor, "Consola (pantalla)".into(), false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.pve.menu = None;
+                                    this.open_pve_console(id, vmid, cx);
+                                }),
+                            ));
+                            rows += 1;
+                        }
+                        list = list.child(
+                            item(
+                                "pve-m-term".into(),
+                                IconName::SquareTerminal,
+                                if g.kind == GuestKind::Lxc { "Terminal (pct enter)".into() } else { "Consola serie (qm terminal)".into() },
+                                false,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pve.menu = None;
+                                this.open_pve_terminal(id, vmid, cx);
+                            })),
+                        );
                         rows += 1;
                     }
-                }
-                if multi && !g.template {
-                    let g4 = g.clone();
-                    list = list.child(item("pve-m-mig".into(), IconName::ArrowLeftRight, "Migrar a otro nodo…".into(), false).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    let actions: &[PowerAction] = match g.status.as_str() {
+                        "running" => &[PowerAction::Shutdown, PowerAction::Reboot, PowerAction::Suspend, PowerAction::Stop],
+                        "paused" | "suspended" => &[PowerAction::Resume, PowerAction::Stop],
+                        _ if g.template => &[],
+                        _ => &[PowerAction::Start],
+                    };
+                    for a in actions {
+                        let a = *a;
+                        if g.kind == GuestKind::Lxc && matches!(a, PowerAction::Suspend | PowerAction::Resume) {
+                            continue;
+                        }
+                        let icon = match a {
+                            PowerAction::Start | PowerAction::Resume => IconName::Play,
+                            PowerAction::Shutdown => IconName::Power,
+                            PowerAction::Reboot => IconName::RotateCcw,
+                            PowerAction::Suspend => IconName::Pause,
+                            PowerAction::Stop => IconName::CircleStop,
+                        };
+                        let g2 = g.clone();
+                        list = list.child(
+                            item(format!("pve-m-{}", a.api()), icon, a.label().into(), a == PowerAction::Stop).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.pve.menu = None;
+                                    if matches!(a, PowerAction::Start | PowerAction::Resume) {
+                                        this.pve_power(id, g2.clone(), a, cx);
+                                    } else {
+                                        this.pve.confirm = Some((id, g2.clone(), a));
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                        rows += 1;
+                    }
+                    let g2 = g.clone();
+                    list = list.child(item("pve-m-snap".into(), IconName::Camera, "Sacar snapshot…".into(), false).on_click(cx.listener(
+                        move |this, _, window, cx| {
                             this.pve.menu = None;
-                            this.pve.migrate = Some((id, g4.clone()));
+                            let name = proxmox::default_snapshot_name();
+                            let inp = this.pve.snap_in.clone();
+                            set(&inp, name, window, cx);
+                            this.pve.snap = Some((id, g2.clone()));
+                            inp.update(cx, |st, cx| st.focus(window, cx));
                             cx.notify();
-                        }),
-                    ));
+                        },
+                    )));
+                    let g3 = g.clone();
+                    list = list.child(item("pve-m-ip".into(), IconName::Network, "Copiar IP".into(), false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.pve.menu = None;
+                            this.pve_copy_ip(id, g3.clone(), cx);
+                            cx.notify();
+                        },
+                    )));
+                    rows += 2;
+                    if g.running() && g.kind == GuestKind::Lxc {
+                        list = list.child(item("pve-m-files".into(), IconName::FolderUp, "Archivos".into(), false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.pve.menu = None;
+                                this.open_pve_guest_files(id, vmid, cx);
+                            },
+                        )));
+                        rows += 1;
+                    }
+                    if g.running() {
+                        for (key, icon, label, rdp) in [
+                            ("pve-m-rdp", IconName::MonitorSmartphone, "Conectar por RDP (IP de la VM)", true),
+                            ("pve-m-ssh", IconName::SquareTerminal, "Conectar por SSH (IP de la VM)", false),
+                        ] {
+                            list = list.child(item(key.into(), icon, label.into(), false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.pve.menu = None;
+                                this.pve_connect_guest_ip(id, vmid, rdp, cx);
+                            })));
+                            rows += 1;
+                        }
+                    }
+                    if multi && !g.template {
+                        let g4 = g.clone();
+                        list = list.child(item("pve-m-mig".into(), IconName::ArrowLeftRight, "Migrar a otro nodo…".into(), false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.pve.menu = None;
+                                this.pve.migrate = Some((id, g4.clone()));
+                                cx.notify();
+                            }),
+                        ));
+                        rows += 1;
+                    }
+                    let g5 = g.clone();
+                    list = list.child(
+                        item(
+                            "pve-m-clone".into(),
+                            IconName::Copy,
+                            if g.template { "Crear desde esta plantilla…".into() } else { "Clonar…".into() },
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pve.menu = None;
+                            this.open_pve_clone(id, g5.clone(), window, cx);
+                        })),
+                    );
                     rows += 1;
                 }
-                let g5 = g.clone();
-                list = list.child(
-                    item(
-                        "pve-m-clone".into(),
-                        IconName::Copy,
-                        if g.template { "Crear desde esta plantilla…".into() } else { "Clonar…".into() },
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pve.menu = None;
-                        this.open_pve_clone(id, g5.clone(), window, cx);
-                    })),
-                );
-                rows += 1;
             }
             None => {
                 title = self.cfg.proxmox.iter().find(|e| e.id == id).map(|e| e.title()).unwrap_or_default();

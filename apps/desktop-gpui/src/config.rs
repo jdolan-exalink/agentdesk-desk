@@ -127,6 +127,9 @@ pub struct DesktopConfig {
     /// Nodos o clusters de Proxmox VE (por el agente o por SSH directo).
     #[serde(default)]
     pub proxmox: Vec<crate::proxmox::ProxmoxEntry>,
+    /// VMs y contenedores de Proxmox favoritos o puestos en carpetas (solo en esta PC).
+    #[serde(default)]
+    pub pve_pins: Vec<crate::proxmox::PveGuestPin>,
     /// Tilde «Recibir versiones beta»: este equipo baja las betas además de las estables.
     #[serde(default)]
     pub beta_updates: bool,
@@ -298,6 +301,7 @@ impl Default for DesktopConfig {
             direct_ssh: Vec::new(),
             direct_rdp: Vec::new(),
             proxmox: Vec::new(),
+            pve_pins: Vec::new(),
             beta_updates: false,
             auto_install_updates: true,
         }

@@ -4,6 +4,12 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.21 — 2026-12-23
+
+- Proxmox: marcá con la estrella ⭐ las VMs y contenedores que más usás (al pasar el mouse o con clic derecho). Aparecen en «Favoritos», arriba de todo en Dispositivos, con su estado y doble clic para abrir la consola o terminal.
+- Proxmox: arrastrá una VM o contenedor a cualquiera de tus carpetas (también a «Mis Dispositivos») para tenerla junto a los otros equipos de ese cliente. Siguen apareciendo también bajo su nodo.
+- Para sacarla de la carpeta, arrastrala a «Proxmox» o clic derecho › «Sacar de…». Favoritos y carpetas se guardan solo en esta PC.
+
 ## 0.4.20 — 2026-12-22
 
 - Invertir la conexión, como en TeamViewer: mientras controlás un equipo, tocá ⇆ en la barra y ese equipo pasa a ver tu PC (con control o solo mirando). Con «Volver a controlar» seguís donde estabas, sin reconectar.

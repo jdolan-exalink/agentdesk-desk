@@ -4154,11 +4154,16 @@ impl Client {
         };
         // «Recientes» arriba de «Mis Dispositivos»: las últimas conexiones, la más nueva arriba.
         tree = tree.children(self.render_tree_recent(&q, reserve, p, cx));
+        // «Favoritos»: VMs y contenedores de Proxmox marcados con la estrella.
+        tree = tree.children(self.render_pve_favorites(&q, reserve, p, cx));
         for (index, (g, mut devs)) in sections.into_iter().enumerate() {
             let key = g.as_ref().map(|g| g.id.to_string()).unwrap_or_else(|| "none".into());
             let gkey = Some(g.as_ref().map(|g| g.id).unwrap_or(crate::device_menu::MY_DEVICES_GROUP));
             let mut dirs: Vec<crate::device_menu::DirectItem> =
                 directs.iter().filter(|it| it.group == gkey && !self.direct_in_type_folder(it.group)).cloned().collect();
+            // VMs y contenedores de Proxmox que se arrastraron a esta carpeta.
+            let gid_key = gkey.unwrap_or(crate::device_menu::MY_DEVICES_GROUP);
+            let mut pins = self.pve_pins_in_group(gid_key, "");
             devs.sort_by_key(|d| (!self.is_local_device(d), !d.status.to_lowercase().contains("online"), d.hostname.to_lowercase()));
             let label_of = |d: &agentdesk_protocol::DeviceDto| {
                 self.agenda
@@ -4175,13 +4180,15 @@ impl Client {
                         label_of(d).to_lowercase().contains(&q) || d.public_code.replace(' ', "").contains(&q.replace(' ', ""))
                     });
                     dirs.retain(|it| direct_match(it, &q));
-                    if devs.is_empty() && dirs.is_empty() {
+                    pins = self.pve_pins_in_group(gid_key, &q);
+                    if devs.is_empty() && dirs.is_empty() && pins.is_empty() {
                         continue;
                     }
                 }
             }
             let collapsed = q.is_empty() && self.cfg.tree_collapsed.contains(&key);
-            let online_n = devs.iter().filter(|d| d.status.to_lowercase().contains("online")).count();
+            let online_n =
+                devs.iter().filter(|d| d.status.to_lowercase().contains("online")).count() + self.pve_pins_running(&pins);
             let is_mine_default = g.is_none();
             let (name, color, shared, owned_share) = match &g {
                 Some(g) => {
@@ -4261,7 +4268,7 @@ impl Client {
                     div()
                         .text_xs()
                         .text_color(rgb(p.faint))
-                        .child(format!("{online_n}/{}", devs.len() + dirs.len())),
+                        .child(format!("{online_n}/{}", devs.len() + dirs.len() + pins.len())),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(i) = this.cfg.tree_collapsed.iter().position(|k| *k == key2) {
@@ -4288,6 +4295,10 @@ impl Client {
                     .drag_over::<crate::device_menu::DirectDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(accent)))
                     .on_drop(cx.listener(move |this, d: &crate::device_menu::DirectDrag, _, cx| {
                         this.move_direct_to_group(d.kind, d.id, gkey, cx);
+                    }))
+                    .drag_over::<crate::proxmox_pins::PveDrag>(move |s, _, _, _| s.bg(rgb(p.active)).border_color(rgb(accent)))
+                    .on_drop(cx.listener(move |this, d: &crate::proxmox_pins::PveDrag, _, cx| {
+                        this.move_pve_to_group(d.entry, d.vmid, gkey, cx);
                     }));
             }
             if let Some(g) = &g {
@@ -4316,7 +4327,7 @@ impl Client {
                     tree = tree.child(r);
                 }
             }
-            if devs.is_empty() && dirs.is_empty() && !(is_mine_default && local_unsaved) {
+            if devs.is_empty() && dirs.is_empty() && pins.is_empty() && !(is_mine_default && local_unsaved) {
                 tree = tree.child(
                     div().pl(px(70.)).py(px(6.)).text_xs().text_color(rgb(p.faint)).child(if is_mine_default {
                         "Arrastrá equipos acá para sacarlos de su grupo"
@@ -4489,6 +4500,8 @@ impl Client {
             for it in dirs {
                 tree = tree.child(self.direct_tree_row(&it, cols, reserve, p, cx));
             }
+            let place = format!("-g{key}");
+            tree = tree.children(self.pve_pin_rows(pins, &place, 62., reserve, p, cx));
         }
 
         // Carpetas «SSH directo» y «RDP directo»: lo que no se movió a otra carpeta.

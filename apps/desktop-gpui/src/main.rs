@@ -12,6 +12,7 @@ mod consent_ui;
 mod direct_ssh;
 mod direct_rdp;
 mod proxmox;
+mod proxmox_pins;
 mod proxmox_reports;
 mod proxmox_scripts;
 mod proxmox_tools;
