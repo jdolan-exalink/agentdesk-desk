@@ -802,6 +802,8 @@ pub struct Client {
     pub edit_ssh_has_pw: bool,
     pub edit_ssh_pw_clear: bool,
     pub ssh_user_in: Entity<InputState>,
+    /// Usuario a poner en el diálogo SSH la próxima vez que se dibuje.
+    pub ssh_user_fill: Option<String>,
     pub ssh_pw_in: Entity<InputState>,
     /// Contraseña de la cuenta Linux (opcional) y si se recuerda.
     pub ssh_linux_pw_in: Entity<InputState>,
@@ -1183,6 +1185,7 @@ impl Client {
             edit_ssh_has_pw: false,
             edit_ssh_pw_clear: false,
             ssh_user_in: mk(window, cx, "usuario (ej. root)", "root", false),
+            ssh_user_fill: None,
             ssh_pw_in: mk(window, cx, "contraseña del servidor en AgentDesk", "", true),
             ssh_linux_pw_in: mk(window, cx, "contraseña de la cuenta (opcional)", "", true),
             ssh_remember: true,
@@ -6195,6 +6198,9 @@ impl Render for Client {
             self.bind_connect_auth_pw_enter(window, cx);
             self.connect_auth_pw_input.update(cx, |st, cx| st.focus(window, cx));
         }
+        if let Some(user) = self.ssh_user_fill.take() {
+            self.ssh_user_in.update(cx, |st, cx| st.set_value(user, window, cx));
+        }
         let p = self.palette();
         let show_ai = self.show_ai;
         let show_notif = self.show_notifications;
@@ -6546,12 +6552,15 @@ impl Client {
         let online = dev.as_ref().is_some_and(|d| d.status.to_lowercase().contains("online"));
         let cur_group = dev.as_ref().and_then(|d| d.group_id);
         let is_local = dev.as_ref().is_some_and(|d| self.is_local_device(d));
+        let is_linux_server =
+            dev.as_ref().is_some_and(|d| d.kind == "server" && !d.os_name.to_ascii_lowercase().starts_with("windows"));
         let ctype = dev.as_ref().map(crate::client_type::ClientType::of_device);
         let n_items = 6
             + 2 * usize::from(dev.is_some())
             + 2 * usize::from(did_opt.is_some() && online)
             + usize::from(dev.is_some() && !online)
             + usize::from(is_local)
+            + usize::from(is_linux_server)
             + usize::from(!conn_code.trim().is_empty());
         let menu_h = HEAD + n_items as f32 * ROW + 28.;
         let left_px = x.min(vw - MENU_W - SUB_W - 12.).max(8.);
@@ -6962,6 +6971,16 @@ impl Client {
                                     )
                                 })
                                 .when(did_opt.is_some_and(|_| online) || is_local, |d| d.child(div().my(px(3.)).h(px(1.)).bg(rgb(p.border))))
+                                .when_some(did_opt.filter(|_| is_linux_server), |d, did| {
+                                    d.child(
+                                        item("ctx-ssh-user", IconName::User, "SSH con otro usuario…", false, false)
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| close_sub(this, h, cx)))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.dev_ctx_menu = None;
+                                                this.open_ssh_prompt(did, window, cx);
+                                            })),
+                                    )
+                                })
                                 .when_some(did_opt.filter(|_| online), |d, did| {
                                     d.child(
                                         item("ctx-terminal", IconName::SquareTerminal, "Terminal remota", false, false)
@@ -7379,7 +7398,7 @@ impl Client {
                     .child(text)
             };
             let hint = match mode {
-                None => "Al abrir la terminal aparece el diálogo de SSH para elegir el usuario.",
+                None => "Con contraseña guardada entra directo; si no hay, aparece el diálogo de SSH para elegir el usuario.",
                 Some(SshOpenMode::Direct) => "Entra directo con este usuario y su contraseña guardada (si no hay, la terminal la pide).",
                 Some(SshOpenMode::Login) => "La terminal se abre y pide usuario y contraseña, como un login de consola.",
             };
@@ -7410,7 +7429,7 @@ impl Client {
                     div()
                         .flex()
                         .gap(px(6.))
-                        .child(chip("ed-ssh-ask", IconName::MessageSquare, "Diálogo", mode.is_none()).on_click(cx.listener(
+                        .child(chip("ed-ssh-ask", IconName::KeyRound, "Automático", mode.is_none()).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.edit_ssh_mode = None;
                                 cx.notify();

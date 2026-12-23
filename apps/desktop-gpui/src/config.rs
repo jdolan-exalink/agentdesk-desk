@@ -113,8 +113,8 @@ pub struct DesktopConfig {
     /// fue borrado (a mano o por 3 meses sin conexión) y se registró de nuevo.
     #[serde(default)]
     pub last_local_device_id: Option<uuid::Uuid>,
-    /// Cómo se abre la terminal de cada servidor Linux (id → modo). Sin entrada: el diálogo
-    /// de siempre. «direct»: entra con el usuario y la contraseña guardados. «login»: la
+    /// Cómo se abre la terminal de cada servidor Linux (id → modo). Sin entrada: directo
+    /// si hay una contraseña guardada y, si no, el diálogo. «direct»: entra con el usuario y la contraseña guardados. «login»: la
     /// terminal pide usuario y contraseña (estilo `login:`).
     #[serde(default)]
     pub ssh_open_mode: std::collections::HashMap<String, SshOpenMode>,
