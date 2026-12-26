@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.23 — 2026-12-26
+
+- Cliente web en el celular: el teclado ya no se esconde mientras escribís; se abre y se cierra solo con su botón. Ahora también manda bien el borrado y el texto con autocompletado.
+- Cliente web en el celular: el dedo mueve el puntero como un touchpad (o toque directo, desde el menú ⋮). Pellizcá para acercar, dos dedos para clic derecho y tres para la rueda. La barra entra completa en la pantalla y hay teclas Ctrl, Alt, ⇧, ⊞, Esc y flechas a mano.
+- Si la pantalla remota queda en negro, el cliente web lo avisa y ofrece «Despertar pantalla» y «Reconectar».
+- Equipos Windows: mejoras para que la imagen se recupere sola después de un bloqueo, un cambio de usuario o un apagado del monitor, y sin el aviso falso de «Winlogon». Requiere que el equipo remoto se actualice a esta versión.
+
 ## 0.4.22 — 2026-12-23
 
 - Servidores Linux: con la contraseña guardada, el doble clic (o Conectar) abre la terminal directo, sin mostrar la ventana de SSH. La ventana solo aparece si no hay contraseña guardada o si hay varios usuarios guardados y ninguno es el último que usaste.

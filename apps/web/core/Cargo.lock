@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-identity"
-version = "0.4.22"
+version = "0.4.23"
 dependencies = [
  "argon2 0.5.3",
  "base64",
@@ -95,14 +95,14 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-opus"
-version = "0.4.22"
+version = "0.4.23"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "agentdesk-protocol"
-version = "0.4.22"
+version = "0.4.23"
 dependencies = [
  "bincode",
  "chrono",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-transport"
-version = "0.4.22"
+version = "0.4.23"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-protocol",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "agentdesk-web-core"
-version = "0.4.22"
+version = "0.4.23"
 dependencies = [
  "agentdesk-identity",
  "agentdesk-opus",
