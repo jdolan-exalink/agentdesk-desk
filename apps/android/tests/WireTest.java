@@ -35,6 +35,7 @@ public class WireTest {
         mine.put("clipboard", Wire.clipboard("hola ñ €"));
         mine.put("special", Wire.special("Ctrl+Alt+Del"));
         mine.put("session_action", Wire.sessionAction("fs2"));
+        mine.put("session_action_json", Wire.sessionAction("winlogon-signin", "{\"username\":\"ñandú\"}"));
         mine.put("keyframe", Wire.keyframe());
         mine.put("codec_auto", Wire.codec(0));
         mine.put("fs_drives", Wire.fsDrives(7));

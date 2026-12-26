@@ -12,6 +12,7 @@ pub mod remote_pointer;
 pub mod shell_drag;
 pub mod stream;
 pub mod whiteboard;
+pub mod winlogon;
 
 pub use audio::{
     is_voice_packet, spawn_audio_capture_worker, spawn_audio_capture_worker_with, spawn_voice_capture_worker,
@@ -1347,7 +1348,7 @@ pub mod win {
     /// Ctrl+Alt+Supr de verdad (Secure Attention Sequence). Solo funciona desde un proceso
     /// SYSTEM (el ayudante de sesión que lanza el servicio) y con la directiva
     /// SoftwareSASGeneration, que se habilita acá para los servicios si no estaba.
-    fn send_sas() -> bool {
+    pub(crate) fn send_sas() -> bool {
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         if !is_running_as_system() {
@@ -1492,7 +1493,7 @@ pub mod win {
     }
 
     /// ¿Este proceso corre como SYSTEM (LocalSystem)?
-    fn is_running_as_system() -> bool {
+    pub(crate) fn is_running_as_system() -> bool {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::Security::{
             GetTokenInformation, IsWellKnownSid, TokenUser, WinLocalSystemSid, TOKEN_QUERY,

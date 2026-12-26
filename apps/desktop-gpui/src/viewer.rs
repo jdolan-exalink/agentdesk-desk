@@ -35,6 +35,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
 use uuid::Uuid;
 
+#[path = "viewer_logon.rs"]
+mod logon;
+
 #[derive(Debug, Clone)]
 pub enum ReconnectTarget {
     Direct {
@@ -164,6 +167,8 @@ enum TunnelEvent {
     RecordAnswer(String),
     /// Respuesta del host sobre invertir la conexión (`switch-ready`, `switch-ok`, `switch-fail`).
     Switch(String),
+    /// Pantalla de bloqueo o de inicio de sesión de Windows (acción y JSON, ver `logon`).
+    Logon(String, String),
     /// El grabador cerró el archivo.
     RecordSaved(Result<agentdesk_capture::recording::RecordingSummary, String>),
 }
@@ -237,6 +242,8 @@ pub struct RemoteSession {
     reverse: bool,
     /// El equipo remoto sabe abrir la pantalla de esta PC.
     switch_ready: bool,
+    /// Usuario de Windows guardado y si el equipo está pidiendo la contraseña.
+    logon: logon::Logon,
     switched: Option<SwitchedOut>,
     /// `switched`, para la tarea de red (pausa el portapapeles).
     switched_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -725,6 +732,14 @@ impl RemoteSession {
                     delay_secs: None,
                 }))
                 .await;
+            // Avisá cuando Windows esté pidiendo usuario o contraseña (un host viejo no contesta).
+            let _ = tunnel
+                .send_packet(&DataPacket::Control(ControlMessage::SessionAction {
+                    action: agentdesk_protocol::winlogon::WINLOGON_HELLO_ACTION.into(),
+                    target_user: None,
+                    delay_secs: None,
+                }))
+                .await;
             // Arrastrar del remoto al local: respuesta del host y dónde se soltó.
             let mut drag_active = false;
             let mut drag_paths: Option<Vec<String>> = None;
@@ -1117,6 +1132,9 @@ impl RemoteSession {
                             Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action.starts_with("switch-") => {
                                 let _ = ev_tx.send(TunnelEvent::Switch(action));
                             }
+                            Ok(DataPacket::Control(ControlMessage::SessionAction { action, target_user, .. })) if action.starts_with("winlogon-") => {
+                                let _ = ev_tx.send(TunnelEvent::Logon(action, target_user.unwrap_or_default()));
+                            }
                             Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action.starts_with("record-") => {
                                 let _ = ev_tx.send(TunnelEvent::RecordAnswer(action));
                             }
@@ -1198,6 +1216,7 @@ impl RemoteSession {
             client: launch.client,
             reverse: launch.reverse,
             switch_ready: false,
+            logon: logon::Logon::default(),
             switched: None,
             switched_flag,
             switch_request: None,
@@ -1299,6 +1318,7 @@ impl RemoteSession {
         if s.resolved_device_id().is_some() && s.auth_token.is_some() && s.client.is_some() {
             s.load_services(cx);
         }
+        s.load_logon(cx);
         s
     }
 
@@ -1727,6 +1747,7 @@ impl RemoteSession {
                     self.remote_cursor = Some((x, y, visible, shape));
                 }
                 TunnelEvent::RecordAnswer(action) => self.on_record_answer(&action),
+                TunnelEvent::Logon(action, json) => self.on_logon_message(&action, &json),
                 TunnelEvent::Switch(action) => match (action.as_str(), self.switched.as_mut()) {
                     (agentdesk_protocol::SWITCH_READY_ACTION, _) => self.switch_ready = true,
                     (agentdesk_protocol::SWITCH_OK_ACTION, Some(sw)) => {
@@ -2623,6 +2644,8 @@ impl Render for RemoteSession {
         let toast = self.render_status_toast(p);
         let transfer_toast = self.render_transfer_toast(p, cx);
         // Si se cortó la conexión manda ese aviso; si no, el de la inversión.
+        let logon_button = self.render_logon_button(p, cx);
+        let logon_dialog = self.render_logon_dialog(p, cx);
         let lag_overlay = match self.render_lag_overlay(p, cx) {
             Some(o) => Some(o),
             None => self.render_switched_overlay(p, cx),
@@ -2994,6 +3017,7 @@ impl Render for RemoteSession {
                                         .child(self.status_line.clone()),
                                 )
                             })
+                            .when_some(logon_button, |this, b| this.child(b))
                             .when_some(lag_overlay, |this, o| this.child(o.occlude()))
                     )
             )
@@ -3037,6 +3061,7 @@ impl Render for RemoteSession {
             .when(self.confirm_reboot, |this| {
                 this.child(self.render_reboot_modal(p, cx).occlude())
             })
+            .when_some(logon_dialog, |this, d| this.child(d.occlude()))
             .when(self.users_popup, |this| {
                 this.child(self.render_users_modal(p, cx).occlude())
             })
@@ -4430,6 +4455,12 @@ impl RemoteSession {
                                 cx.notify();
                             })),
                     )
+                    .when(self.logon.available() && ctl, |d| {
+                        d.child(
+                            menu_item("tb-logon", IconName::KeyRound, "Usuario de Windows guardado…", None, false, p)
+                                .on_click(cx.listener(|this, _, window, cx| this.open_logon_editor(window, cx))),
+                        )
+                    })
                     .child(
                         menu_item("tb-users", IconName::Users, "Usuarios de Windows", None, self.users_popup, p).on_click(
                             cx.listener(|this, _, _, cx| {

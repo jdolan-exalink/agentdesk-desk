@@ -1,5 +1,5 @@
 // Prueba del visor en un celular (Chrome con pantalla táctil emulada) contra fake_host:
-// teclado, escritura, gestos, barra y aviso de equipo bloqueado.
+// teclado, escritura, gestos, barra, aviso de equipo bloqueado y entrar a Windows con lo guardado.
 // Uso: node apps/web/e2e/touch.mjs <dist/web>   (necesita playwright y Chrome)
 // El teclado del sistema no se puede emular: se simula achicando `visualViewport`.
 import { spawn } from 'node:child_process';
@@ -225,6 +225,7 @@ async function gestures({ page, touch, since, log }) {
   await page.locator('.menu-item', { hasText: 'Pantalla 2' }).tap();
   await until(() => log().includes('SelectMonitor { index: 1 }'), 'cambiar de monitor');
   check(true, 'cambia de monitor desde el menú');
+  check(await page.locator('#logon').isHidden(), 'con la sesión de Windows abierta no aparece el botón de entrar');
   check(await page.locator('#black').isHidden(), 'con imagen normal no aparece el aviso de pantalla negra');
   await page.locator('#btn-close').tap();
   await until(() => log().includes('TERMINATE'), 'desconectar');
@@ -242,11 +243,52 @@ async function locked({ page, log }) {
   check(true, '«Despertar pantalla» trae la imagen y el aviso se va solo');
 }
 
+/** Usuario de Windows guardado: FAKE_LOGON muestra SRV01\\vero bloqueado y acepta «win-buena». */
+async function logon({ page, log }) {
+  const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`) }); };
+  const tries = () => log().split('\n').filter((l) => l.startsWith('LOGON signin'));
+  const button = page.locator('#logon'), toast = (t) => until(async () => (await page.textContent('#toast')).includes(t), `aviso «${t}»`);
+  await page.waitForSelector('#logon:not([hidden])');
+  check((await button.textContent()).includes('Guardar usuario de Windows') && tries().length === 0, 'Windows bloqueado sin nada guardado: ofrece guardar');
+  await button.tap();
+  check((await page.inputValue('#logon-user')) === 'SRV01\\vero', 'propone el usuario que muestra la pantalla');
+  await page.fill('#logon-user', 'juan');
+  await page.fill('#logon-pass', 'win-vieja');
+  await shot('guardar');
+  await page.locator('#logon-ok').tap();
+  await page.waitForSelector('#confirm-dialog[open]');
+  check(tries().join() === 'LOGON signin juan win-vieja force=false' && (await page.textContent('#confirm-text')).includes('SRV01\\vero'), 'otro usuario en pantalla: avisa antes de escribir');
+  await shot('otro-usuario');
+  await page.locator('#confirm-dialog button[value=cancel]').tap();
+  await sleep(200);
+  check(tries().length === 1, 'cancelar no intenta nada');
+  await shot('boton');
+  await button.tap();
+  await page.waitForSelector('#confirm-dialog[open]');
+  await page.locator('#confirm-ok').tap();
+  await toast('Windows no abrió la sesión');
+  await sleep(1500);
+  check(tries().length === 3 && tries()[2].endsWith('force=true'), 'contraseña rechazada: avisa y no reintenta solo');
+  await page.locator('#btn-more').tap();
+  await page.locator('.menu-item', { hasText: 'Usuario de Windows guardado' }).tap();
+  check((await page.inputValue('#logon-pass')) === '' && (await page.getAttribute('#logon-pass', 'placeholder')).includes('●●●●●●●● guardada'), 'la contraseña guardada no se muestra');
+  await page.fill('#logon-user', 'vero');
+  await page.fill('#logon-pass', 'win-buena');
+  await page.locator('#logon-ok').tap();
+  await toast('Sesión de Windows iniciada');
+  check(tries().length === 4 && await button.isHidden(), 'entra y el botón desaparece');
+  await page.locator('#btn-more').tap();
+  await page.locator('.menu-item', { hasText: 'Usuario de Windows guardado' }).tap();
+  await page.locator('#logon-forget').tap();
+  await toast('borrados');
+  check(!(await page.content()).includes('win-buena'), 'se puede borrar y la contraseña no queda en la página');
+}
+
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
 let failed = 0;
 const port = 9000 + Math.floor(Math.random() * 900);
 // Escenarios independientes, en paralelo.
-await Promise.all([['teclado', {}, keyboard], ['gestos', {}, gestures], ['bloqueado', { FAKE_LOCKED: '1' }, locked]].map(([name, env, run], i) =>
+await Promise.all([['teclado', {}, keyboard], ['gestos', {}, gestures], ['bloqueado', { FAKE_LOCKED: '1' }, locked], ['entrar', { FAKE_LOGON: '1' }, logon]].map(([name, env, run], i) =>
   scenario(browser, port + i, env, run).catch((e) => { failed++; console.error(`✗ [${name}]`, e.message); })));
 await browser.close();
 process.exitCode = failed ? 1 : 0;

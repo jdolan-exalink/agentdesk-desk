@@ -18,6 +18,7 @@ import { Board } from './board.js';
 import { H264, h264Supported } from './h264.js';
 import { TouchView, TOUCH } from './touch.js';
 import { BlackWatch } from './black.js';
+import { Logon } from './logon.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -352,6 +353,7 @@ class Session {
     this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
     if (TOUCH) this.touch = new TouchView(this);
     this.black = new BlackWatch(this, { reconnect: WINDOW_DEVICE ? () => this.reconnect() : null });
+    this.logon = new Logon(this, { api, toast, deviceId: WINDOW_DEVICE, confirm: (...a) => this.extras.confirm(...a) });
     this.bindInput();
     this.bindClipboard();
     this.bindDock();
@@ -384,6 +386,7 @@ class Session {
         });
         // Explorador de archivos: el equipo contesta solo si la sesión tiene control.
         if (this.control) this.send(this.core.fs_hello());
+        this.logon.hello();
         return;
       }
       const ev = this.core.open(data);
@@ -581,6 +584,7 @@ class Session {
     this.closed = true;
     if (this.touch) this.touch.close();
     this.black.close();
+    this.logon.close();
     this.files.close();
     this.extras.close();
     this.audio.close();
