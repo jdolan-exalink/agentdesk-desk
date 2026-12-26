@@ -7,7 +7,8 @@
 <title>AgentDesk Web</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-180.png">
+<meta name="apple-mobile-web-app-title" content="AgentDesk">
 <link rel="stylesheet" href="style.css">
 <script src="theme.js"></script>
 <script type="module" src="app.js"></script>
@@ -21,6 +22,8 @@
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3m0 0L8 7m4-4 4 4M8 10H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-2"/></symbol>
+    <symbol id="i-add-home" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
     <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
     <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v4"/></symbol>
@@ -132,7 +135,7 @@
     <span class="grow"></span>
     <a id="btn-web" class="chip" href="/" title="Volver al sitio web"><svg><use href="#i-globe"/></svg><span>Sitio web</span></a>
     <a id="me" class="chip" href="/login?next=/app/cliente/" title="Iniciar sesión"><svg><use href="#i-user"/></svg><span>Iniciar sesión</span></a>
-    <button id="btn-install" class="icon" hidden title="Instalar como app"><svg><use href="#i-download"/></svg></button>
+    <button id="btn-install" class="chip" hidden title="Instalar como app"><svg><use href="#i-download"/></svg><span>Instalar</span></button>
     <button id="btn-theme" class="icon" title="Tema claro u oscuro"><svg><use href="#i-sun"/></svg></button>
     <a id="btn-console" class="icon" href="/app" title="Consola"><svg><use href="#i-grid"/></svg></a>
   </header>
@@ -351,6 +354,19 @@
       <button type="button" data-cancel class="btn">Cancelar</button>
       <button id="form-ok" value="ok" class="btn primary"><svg><use href="#i-check"/></svg><span>Guardar</span></button>
     </div>
+  </form>
+</dialog>
+<!-- iPad y iPhone: no ofrecen instalar, se agrega a mano a la pantalla de inicio -->
+<dialog id="install-dialog">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-download"/></svg>Instalar AgentDesk</h2>
+    <ol class="steps">
+      <li><svg><use href="#i-share"/></svg><span>Tocá <b>Compartir</b> en el navegador. Si no lo ves, está en el menú de la página.</span></li>
+      <li><svg><use href="#i-add-home"/></svg><span>Bajá en la lista y elegí <b>Agregar a Inicio</b>.</span></li>
+      <li><svg><use href="#i-check"/></svg><span>Dejá activado <b>Abrir como app web</b> y tocá <b>Agregar</b>.</span></li>
+    </ol>
+    <p class="faint">La primera vez puede pedirte iniciar sesión.</p>
+    <div class="row end"><button value="ok" class="btn primary">Entendido</button></div>
   </form>
 </dialog>
 <dialog id="confirm-dialog">
