@@ -998,6 +998,8 @@ pub(crate) async fn run_incoming_host_session(
     // servers). It must never run inside the session loop: while it ran, video, input and the
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Pantalla de bloqueo o de inicio de sesión de Windows, para el visor que preguntó.
+    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new();
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Arrastrar del remoto al local: la consulta al Explorador corre aparte (puede lanzar un
     // proceso con el usuario de la sesión) y la respuesta vuelve por acá.
@@ -1284,6 +1286,9 @@ pub(crate) async fn run_incoming_host_session(
                     break;
                 }
             }
+            Some(pkt) = winlogon.recv() => {
+                let _ = tunnel.send_packet(&pkt).await;
+            }
             Some(resources_json) = hw_rx.recv() => {
                 let _ = tunnel.send_packet(&DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json })).await;
             }
@@ -1437,6 +1442,9 @@ pub(crate) async fn run_incoming_host_session(
                             recording = false;
                             let _ = host_ev_tx.send(HostEvent::Recording(false));
                         }
+                    }
+                    Ok(DataPacket::Control(ControlMessage::SessionAction { action, target_user, .. })) if action.starts_with("winlogon-") => {
+                        winlogon.handle(&action, target_user.as_deref(), allow_control, allow_control && !control_paused && !switched);
                     }
                     Ok(DataPacket::Control(ControlMessage::SessionAction { action, .. })) if action == agentdesk_protocol::AUDIO_OPUS_ACTION => {
                         audio_codec.set_opus(true);

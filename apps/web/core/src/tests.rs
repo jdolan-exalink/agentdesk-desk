@@ -167,6 +167,9 @@ fn controles_permitidos_desde_la_pwa() {
     let p = crate::control_packet(r#"{"SessionAction":{"action":"reboot","target_user":null,"delay_secs":5}}"#).unwrap();
     assert!(matches!(p, DataPacket::Control(ControlMessage::SessionAction { delay_secs: Some(5), .. })));
     assert!(crate::control_packet(r#"{"SessionAction":{"action":"run_script","target_user":null,"delay_secs":null}}"#).is_err());
+    // Entrar a Windows: el visor pide y manda; los avisos solo los manda el equipo.
+    assert!(crate::control_packet(r#"{"SessionAction":{"action":"winlogon-signin","target_user":"{}","delay_secs":null}}"#).is_ok());
+    assert!(crate::control_packet(r#"{"SessionAction":{"action":"winlogon-state","target_user":"{}","delay_secs":null}}"#).is_err());
     assert!(crate::control_packet(r#"{"Terminate":{"reason":"x"}}"#).is_err());
 }
 

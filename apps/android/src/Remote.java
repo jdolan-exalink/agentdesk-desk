@@ -19,6 +19,8 @@ final class Remote {
     /** Vuelve a pedir la sesión al servidor (token de reconexión) cuando se corta la red. */
     interface Again{Request next()throws Exception;}
     volatile Again again;
+    /** Botón 🔑 de la pantalla de bloqueo de Windows; null si no hay equipo de la cuenta o control. */
+    volatile Logon logon;
     volatile Link link;
     volatile boolean closed,everReady;
     private final AtomicBoolean redraw=new AtomicBoolean();
@@ -120,6 +122,7 @@ final class Remote {
                     send(Wire.codec(h264?0:2));send(Wire.policy());
                     send(Wire.keyframe());
                     send(Wire.sessionAction("fs2"));
+                    if(logon!=null)send(Wire.sessionAction("winlogon-hello"));
                     return;
                 }
                 if(message.size()>32*1024*1024)throw new IllegalArgumentException();
@@ -145,6 +148,10 @@ final class Remote {
             }else if(cmd==7){
                 String text=Wire.str(buf);
                 if(control)owner.runOnUiThread(()->{if(!closed)owner.remoteClipboard(text);});
+            }else if(cmd==14){
+                String action=Wire.str(buf),json=buf.get()==1?Wire.str(buf):"";
+                Logon l=logon;
+                if(l!=null)owner.runOnUiThread(()->{if(!closed)l.onMessage(action,json);});
             }else if(cmd>=34&&cmd<=44)files.handle(cmd,buf);
         }catch(RuntimeException ignored){} // un mensaje auxiliar raro no corta la sesión
     }
