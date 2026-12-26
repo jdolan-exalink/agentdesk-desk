@@ -18,6 +18,7 @@ import { Board } from './board.js';
 import { H264, h264Supported } from './h264.js';
 import { TouchView, TOUCH } from './touch.js';
 import { BlackWatch } from './black.js';
+import { setupInstall, IOS_APP } from './install.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -213,6 +214,7 @@ function openSessionWindow(id, name, { view = false, ask = false, ssh = false } 
   if (ssh) url += '&ssh=1';
   if (view) url += '&view=1';
   if (ask) url += '&ask=1';
+  if (IOS_APP) { location.href = url; return; }
   const w = Math.min(screen.availWidth, 1440), h = Math.min(screen.availHeight, 900);
   const win = window.open(url, 'agentdesk-' + id, `popup=yes,width=${w},height=${h},left=${(screen.availWidth - w) / 2},top=${(screen.availHeight - h) / 2}`);
   if (!win) location.href = url; // ventanas emergentes bloqueadas: se abre acá mismo
@@ -642,9 +644,7 @@ $('btn-theme').onclick = () => {
 };
 window.addEventListener('beforeunload', () => session && session.close());
 
-let deferredInstall = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; $('btn-install').hidden = false; });
-$('btn-install').onclick = async () => { if (!deferredInstall) return; deferredInstall.prompt(); deferredInstall = null; $('btn-install').hidden = true; };
+setupInstall();
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
