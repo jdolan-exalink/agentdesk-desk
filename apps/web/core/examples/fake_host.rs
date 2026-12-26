@@ -363,6 +363,13 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
     let (mut fs, mut fs_out, _fs_ev) = FsEngine::new(FsRole::Host { allow: true });
     let mut seq = 0u64;
     let mut acked = 0u64;
+    // FAKE_LOCKED=1: Windows bloqueado como lo muestra un agente viejo (aviso «Winlogon» por
+    // chat y pantalla negra) hasta que llega una tecla.
+    let mut black = std::env::var_os("FAKE_LOCKED").is_some();
+    if black {
+        let text = "\u{26A0} Control remoto: el escritorio activo es «Winlogon» y AgentDesk está en «Default».".to_string();
+        send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text }));
+    }
     // Audio: un La (440 Hz) en IMA-ADPCM, o en Opus si el visor lo anuncia.
     let mut opus: Option<agentdesk_opus::Encoder> = None;
     // H.264 de prueba (FAKE_H264 = archivo Annex B con AUD): se usa si el visor pide Auto.
@@ -380,12 +387,15 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 let f = VideoFrame { seq, timestamp_ms: 0, width: 320, height: 200, encoding: FrameEncoding::H264AnnexB, payload };
                 send(&mut ws, &mut ch, DataPacket::VideoFrame(f));
             } else {
-                send(&mut ws, &mut ch, DataPacket::VideoFrame(frame(seq)));
+                send(&mut ws, &mut ch, DataPacket::VideoFrame(if black { black_frame(seq) } else { frame(seq) }));
             }
         }
         match ws.read() {
             Ok(Message::Binary(data)) => match DataPacket::decode(&ch.decrypt(&data).unwrap()).unwrap() {
-                DataPacket::Input(ev) => println!("INPUT {ev:?}"),
+                DataPacket::Input(ev) => {
+                    println!("INPUT {ev:?}");
+                    black &= !matches!(ev, agentdesk_protocol::InputEvent::Key { .. });
+                }
                 DataPacket::Control(ControlMessage::FrameAck { seq, .. }) => acked = acked.max(seq),
                 DataPacket::Control(ControlMessage::Terminate { reason }) => {
                     println!("TERMINATE {reason}");
@@ -482,6 +492,18 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
 }
 
 /// Fondo azul (LZ4, BGRA) + un tablero JPEG de 64x64 que se mueve con `seq`.
+/// Cuadro completamente negro (lo que manda un agente que no pudo capturar).
+fn black_frame(seq: u64) -> VideoFrame {
+    let data = lz4_flex::compress_prepend_size(&[0u8, 0, 0, 255].repeat(W as usize * H as usize));
+    let mut payload = vec![0xA1, 0, 1, 0, 1];
+    for v in [0, 0, W, H] {
+        payload.extend_from_slice(&v.to_le_bytes());
+    }
+    payload.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&data);
+    VideoFrame { seq, timestamp_ms: 0, width: W as u32, height: H as u32, encoding: FrameEncoding::HybridTiles, payload }
+}
+
 fn frame(seq: u64) -> VideoFrame {
     let mut payload = vec![0xA1, 0, 2, 0];
     let mut push = |codec: u8, x: u16, y: u16, w: u16, h: u16, data: &[u8]| {

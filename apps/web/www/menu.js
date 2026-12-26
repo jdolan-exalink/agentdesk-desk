@@ -84,7 +84,8 @@ export function openMenu(x, y, items) {
   current.appendChild(box);
   place(box, x, y);
   const first = box.querySelector('.menu-item:not(:disabled)');
-  if (first) first.focus({ preventScroll: true });
+  // Con pantalla táctil el foco se queda donde está: moverlo cerraría el teclado.
+  if (first && !matchMedia('(pointer: coarse)').matches) first.focus({ preventScroll: true });
 }
 
 document.addEventListener('pointerdown', (e) => { if (current && !e.target.closest('.menu')) closeMenu(); }, true);

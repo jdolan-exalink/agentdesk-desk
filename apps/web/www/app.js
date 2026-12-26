@@ -16,6 +16,8 @@ import { Extras } from './extras.js';
 import { RemoteAudio, opusSupported } from './audio.js';
 import { Board } from './board.js';
 import { H264, h264Supported } from './h264.js';
+import { TouchView, TOUCH } from './touch.js';
+import { BlackWatch } from './black.js';
 
 const APP_VERSION = '__VERSION__';
 const $ = (id) => document.getElementById(id);
@@ -275,6 +277,7 @@ function askPassword(name, wrong) {
   const dlg = $('pw-dialog');
   $('pw-title').textContent = wrong ? 'Contraseña incorrecta' : `Contraseña de ${name || 'el equipo'}`;
   $('pw-input').value = '';
+  dlg.returnValue = '';
   dlg.showModal();
   return new Promise((resolve) => {
     dlg.onclose = () => {
@@ -285,6 +288,14 @@ function askPassword(name, wrong) {
   });
 }
 
+// Cancelar no es un botón de envío: si fuera el primero, Enter cancelaría en vez de aceptar.
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cancel]');
+  if (b) b.closest('dialog').close('cancel');
+});
+// Esc no cambia `returnValue`: sin esto valdría el «ok» de la vez anterior.
+document.addEventListener('cancel', (e) => { if (e.target.tagName === 'DIALOG') e.target.returnValue = ''; }, true);
+
 $('btn-retry').onclick = () => WINDOW_DEVICE ? managedConnect(WINDOW_DEVICE, WINDOW_NAME) : show('home');
 $('btn-winclose').onclick = () => { window.close(); setTimeout(() => { location.href = '/app/cliente/'; }, 200); };
 
@@ -292,6 +303,7 @@ $('btn-winclose').onclick = () => { window.close(); setTimeout(() => { location.
 
 class Session {
   constructor(answer, name, control) {
+    this.ui = { toast };
     this.control = control;
     this.core = new WebSession(answer.device_pubkey);
     this.name = name;
@@ -338,6 +350,8 @@ class Session {
     this.board = new Board(this);
     this.h264 = new H264(this);
     this.extras = new Extras(this, { toast, api, onReboot: () => { this.rebooting = true; } });
+    if (TOUCH) this.touch = new TouchView(this);
+    this.black = new BlackWatch(this, { reconnect: WINDOW_DEVICE ? () => this.reconnect() : null });
     this.bindInput();
     this.bindClipboard();
     this.bindDock();
@@ -360,7 +374,9 @@ class Session {
       if (!this.core.ready) {
         this.send(this.core.accept(data));
         const [w, q, fps] = QUALITY[$('quality').value] || QUALITY.auto;
-        for (const m of this.core.start(Math.min(w, Math.round(screen.width * devicePixelRatio)) || w, q, fps, h264ok)) this.send(m);
+        // En el celular se hace zoom: hace falta la resolución del lado largo aunque esté vertical.
+        const px = TOUCH ? Math.max(screen.width, screen.height) : screen.width;
+        for (const m of this.core.start(Math.min(w, Math.round(px * devicePixelRatio)) || w, q, fps, h264ok)) this.send(m);
         // Audio: Opus si el navegador lo decodifica (si no, el equipo sigue en IMA-ADPCM).
         opusSupported().then((ok) => {
           if (ok) this.send(this.core.control(JSON.stringify({ SessionAction: { action: 'audio-opus', target_user: null, delay_secs: null } })));
@@ -383,7 +399,7 @@ class Session {
         case 'audio': this.audio.push(ev); break;
         case 'fsdata': this.files.onData(ev.job, ev.data); break;
         case 'clipboard': this.remoteClipboard(ev.text); break;
-        case 'cursor': if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
+        case 'cursor': if (this.touch) this.touch.remoteCursor(ev.x, ev.y); else if (this.control) this.canvas.style.cursor = ev.visible ? ev.shape : 'none'; break;
       }
     } catch (e) {
       this.finish(this.core.ready ? 'No se pudo interpretar la transmisión.' : 'No se pudo verificar la identidad del equipo. Conexión cancelada.');
@@ -409,19 +425,24 @@ class Session {
   }
 
   firstImage() {
-    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); }
+    if (!this.hasImage) { this.hasImage = true; $('wait').hidden = true; this.dockSoon(); if (this.touch) this.fit(); }
   }
 
   fit() {
     const stage = $('stage').getBoundingClientRect();
     const w = this.canvas.width || 16, h = this.canvas.height || 9;
-    const s = Math.min(stage.width / w, stage.height / h);
-    this.canvas.style.width = Math.floor(w * s) + 'px';
-    this.canvas.style.height = Math.floor(h * s) + 'px';
+    if (this.touch) this.touch.fit(stage, w, h);
+    else {
+      const s = Math.min(stage.width / w, stage.height / h);
+      this.canvas.style.width = Math.floor(w * s) + 'px';
+      this.canvas.style.height = Math.floor(h * s) + 'px';
+    }
     if (this.board) this.board.fit();
   }
 
   monitors(names, active) {
+    this.monitorNames = names;
+    this.activeMonitor = active;
     const sel = $('monitor');
     sel.innerHTML = '';
     names.forEach((n, i) => sel.add(new Option(`${i + 1}. ${n}`, i, false, i === active)));
@@ -437,6 +458,7 @@ class Session {
   bindDock() {
     const dock = $('dock');
     dock.classList.remove('hide');
+    if (this.touch) return; // en el celular la barra está siempre a la vista, abajo
     this.on(window, 'pointermove', (e) => {
       if (e.clientY < 70 || dock.contains(e.target)) { dock.classList.remove('hide'); this.dockSoon(); }
     });
@@ -445,14 +467,28 @@ class Session {
 
   dockSoon() {
     clearTimeout(this.dockTimer);
+    if (this.touch) return;
     this.dockTimer = setTimeout(() => { if (!$('dock').matches(':hover, :focus-within')) $('dock').classList.add('hide'); }, 3000);
+  }
+
+  /** Devuelve el foco a la entrada del equipo; en el celular no, porque abriría el teclado. */
+  focusInput() { if (!this.touch) this.ime.focus(); }
+
+  /** Vuelve a entrar al mismo equipo (el agente arranca la captura de cero). */
+  reconnect() {
+    try { this.send(this.core.terminate()); } catch { /* canal no listo */ }
+    this.finish('Reconectando…');
+    managedConnect(WINDOW_DEVICE, this.name);
   }
 
   bindInput() {
     const c = this.canvas;
     const ime = this.ime;
     if (!this.control) return;
+    // Con pantalla táctil los dedos y el teclado los maneja touch.js; acá queda el mouse, si hay.
+    const finger = (e) => this.touch && e.pointerType !== 'mouse';
     this.on(c, 'pointermove', (e) => {
+      if (finger(e)) return;
       this.pendingMove = this.norm(e);
       if (this.moveFrame) return;
       this.moveFrame = requestAnimationFrame(() => {
@@ -461,19 +497,21 @@ class Session {
       });
     });
     this.on(c, 'pointerdown', (e) => {
-      ime.focus({ preventScroll: true });
+      if (finger(e)) return;
+      if (!this.touch) ime.focus({ preventScroll: true });
       c.setPointerCapture(e.pointerId);
       this.send(this.core.mouse_move(...this.norm(e)));
       this.send(this.core.mouse_button(e.button, true));
       e.preventDefault();
     });
-    this.on(c, 'pointerup', (e) => { this.send(this.core.mouse_move(...this.norm(e))); this.send(this.core.mouse_button(e.button, false)); });
+    this.on(c, 'pointerup', (e) => { if (finger(e)) return; this.send(this.core.mouse_move(...this.norm(e))); this.send(this.core.mouse_button(e.button, false)); });
     this.on(c, 'contextmenu', (e) => e.preventDefault());
     this.on(c, 'wheel', (e) => {
       const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
       if (dy) this.send(this.core.wheel(Math.round(-dy)));
       e.preventDefault();
     }, { passive: false });
+    if (this.touch) return;
     // El foco vive en un textarea invisible: las teclas van por keydown/keyup y lo que el
     // sistema compone (acentos con tecla muerta, IME, teclado del celular) llega por `input`.
     this.on(ime, 'keydown', (e) => { if (!e.isComposing && this.keyboard.down(e)) e.preventDefault(); });
@@ -515,8 +553,12 @@ class Session {
         if (text && text !== this.clip && text.length <= 1 << 20) { this.clip = text; this.send(this.core.clipboard(text)); }
       } catch { /* sin permiso o sin foco */ }
     };
-    this.on(window, 'focus', push);
-    this.on(this.ime, 'focus', push);
+    // En el celular leerlo abre un permiso que tapa la pantalla y cierra el teclado: ahí solo a
+    // pedido, con «Escribir el portapapeles».
+    if (!this.touch) {
+      this.on(window, 'focus', push);
+      this.on(this.ime, 'focus', push);
+    }
     // Archivos del PC soltados sobre la pantalla: al portapapeles del equipo (Ctrl+V allá).
     const stage = $('stage'), hint = $('drop-hint');
     this.on(stage, 'dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); hint.hidden = false; } });
@@ -537,6 +579,8 @@ class Session {
   finish(reason) {
     if (this.closed) return;
     this.closed = true;
+    if (this.touch) this.touch.close();
+    this.black.close();
     this.files.close();
     this.extras.close();
     this.audio.close();
@@ -575,7 +619,7 @@ $('btn-full').onclick = async () => {
   await $('viewer').requestFullscreen().catch(() => {});
   // Con Keyboard Lock (Chrome/Edge), Win, Alt+Tab y Esc van al remoto en pantalla completa.
   if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
-  session && session.ime.focus();
+  session && session.focusInput();
 };
 $('monitor').onchange = (e) => session && session.send(session.core.select_monitor(Number(e.target.value)));
 $('quality').onchange = (e) => {
@@ -589,7 +633,7 @@ $('btn-type').onclick = async () => {
     const text = await navigator.clipboard.readText();
     if (text) for (const m of session.core.text(text.slice(0, 4096))) session.send(m);
   } catch { toast('El navegador no dio acceso al portapapeles.', true); }
-  session.ime.focus();
+  session.focusInput();
 };
 $('btn-theme').onclick = () => {
   const light = document.documentElement.dataset.theme === 'light';

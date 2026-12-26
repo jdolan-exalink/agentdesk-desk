@@ -78,7 +78,7 @@ export class Board {
     // Igual que el escritorio: la capa del equipo queda visible mientras haya trazos.
     this.send({ WhiteboardToggle: { active: open || this.strokes.length > 0 } });
     this.fit();
-    if (!open) this.s.ime.focus();
+    if (!open) this.s.focusInput();
   }
 
   /** El canvas de la pizarra copia la posición y el tamaño de la imagen del equipo. */

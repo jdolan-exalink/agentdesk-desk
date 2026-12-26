@@ -42,6 +42,7 @@ si falta. En Windows usar Git Bash. Si está `wasm-opt` (binaryen) achica el `.w
 ```bash
 (cd apps/web/core && cargo test)                    # handshake, identidad, tiles
 node apps/web/e2e/smoke.mjs dist/web                # Chrome + equipo de prueba
+node apps/web/e2e/touch.mjs dist/web                # celular: teclado, gestos, equipo bloqueado
 cargo run --manifest-path apps/web/core/Cargo.toml --example fake_host -- dist/web 8787
 # y abrir http://127.0.0.1:8787/app/cliente/ (cualquier ID; contraseña "mala" = rechazo)
 ```

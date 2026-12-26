@@ -1,4 +1,5 @@
 use crate::h264::{MfH264Decoder, MfH264Encoder};
+use crate::recovery::is_blank_bgra;
 use crate::win::WindowsCapturer;
 use crate::{decode_frame_to_bgra, CaptureError, ScreenCapturer};
 use agentdesk_protocol::telemetry::{tlog, Stat};
@@ -795,6 +796,9 @@ fn unix_now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// Cuánto se espera una primera imagen que no esté vacía antes de mandar la negra.
+const BLANK_GRACE: Duration = Duration::from_secs(2);
+
 /// Shared Level 1 + 2 capture thread used by all host binaries (`desktop-gpui`, `quicksupport`,
 /// `agent-host`, and `desktop`): DXGI change-only BGRA capture, Hardware H.264 MFT (with
 /// automatic fallback to the software MFT and then HybridTiles delta encoding), delay-based
@@ -828,6 +832,10 @@ pub fn spawn_capture_worker(
         let mut last_codec_label = String::new();
         let mut bgra_buf: Vec<u8> = Vec::new();
         let mut last_dims: Option<(u32, u32)> = None;
+        // El último cuadro era completamente negro: puede ser la pantalla o una captura vacía
+        // (Windows bloqueado, monitor apagado). Se vuelve a mirar cada segundo.
+        let mut last_blank = false;
+        let mut last_snapshot = Instant::now();
         let mut seq = 0u64;
         let mut last_cursor: Option<(f32, f32, bool, agentdesk_protocol::CursorShape)> = None;
         let mut last_cursor_sent = Instant::now() - Duration::from_secs(1);
@@ -971,23 +979,36 @@ pub fn spawn_capture_worker(
             let updated_dims = match cap.capture_bgra_if_changed(wait_ms, &mut bgra_buf) {
                 Ok(Some(dims)) => {
                     last_dims = Some(dims);
+                    last_blank = is_blank_bgra(&bgra_buf);
                     refine_left = 3;
                     st_changed += 1;
                     Some(dims)
                 }
                 Ok(None) => {
-                    if last_dims.is_none() {
+                    let first = last_dims.is_none();
+                    let mut fresh = None;
+                    if first || (last_blank && last_snapshot.elapsed() >= Duration::from_secs(1)) {
+                        last_snapshot = Instant::now();
                         if let Ok(raw) = cap.capture_rgba() {
-                            bgra_buf = raw.rgba;
-                            for px in bgra_buf.chunks_exact_mut(4) {
-                                px.swap(0, 2);
+                            // Un cuadro vacío no sirve de primera imagen: se espera un poco a que
+                            // aparezca algo, y si la pantalla está de verdad en negro se manda.
+                            let blank = is_blank_bgra(&raw.rgba);
+                            if !blank || (first && worker_started.elapsed() >= BLANK_GRACE) {
+                                bgra_buf = raw.rgba;
+                                for px in bgra_buf.chunks_exact_mut(4) {
+                                    px.swap(0, 2);
+                                }
+                                last_blank = blank;
+                                fresh = Some((raw.width, raw.height));
                             }
-                            let dims = (raw.width, raw.height);
-                            last_dims = Some(dims);
-                            Some(dims)
-                        } else {
-                            None
                         }
+                    }
+                    if fresh.is_some() {
+                        last_dims = fresh;
+                        refine_left = 3;
+                        fresh
+                    } else if first {
+                        None
                     } else if force_kf || h264_force_next {
                         last_dims
                     } else if refine_left > 0
