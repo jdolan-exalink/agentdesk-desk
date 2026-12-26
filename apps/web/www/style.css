@@ -364,3 +364,38 @@ dialog p { margin: 0; }
 .board-palette .icon.on { background: var(--accent-soft); color: var(--primary); }
 .swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border); background: var(--c); margin: 0 2px; padding: 0; }
 .swatch.on { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* Aviso de pantalla negra o equipo bloqueado */
+.black-card { position: absolute; width: min(340px, calc(100% - 32px)); align-items: center; text-align: center; padding: 22px; gap: 10px; z-index: 3; box-shadow: var(--shadow-lg); }
+.black-card p { margin: 0 0 4px; }
+.black-card .btn { width: 100%; min-height: 44px; justify-content: center; }
+.black-card #black-close { position: absolute; top: 8px; right: 8px; }
+.black-icon { width: 26px; height: 26px; color: var(--primary); }
+
+/* Visor en celulares y tablets (touch.js) */
+.touch-only, .keybar, #cursor { display: none; }
+#viewer.touch { top: var(--vv-top, 0); bottom: auto; height: var(--vv-height, 100%); display: flex; flex-direction: column; overscroll-behavior: none; }
+#viewer.touch #stage { position: relative; inset: auto; flex: 1; min-height: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#viewer.touch #screen { flex: none; }
+#viewer.touch #ime { font-size: 16px; } /* menos hace que iOS acerque la página */
+#viewer.touch #cursor { display: block; position: absolute; left: 0; top: 0; width: 26px; height: 26px; fill: #fff; stroke: #000; stroke-width: 1.4; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+#viewer.touch .dock { position: static; transform: none; flex: none; justify-content: space-between; margin: 6px 10px calc(8px + env(safe-area-inset-bottom)); padding: 5px 8px; max-width: none; }
+#viewer.touch .dock > * { display: none; }
+#viewer.touch .dock > .touch-only, #viewer.touch .dock > #btn-more, #viewer.touch .dock > #btn-close { display: inline-flex; width: 46px; height: 44px; }
+#viewer.touch .dock svg { width: 21px; height: 21px; }
+#viewer.touch #btn-more { position: relative; }
+#viewer.touch #btn-more.unread::after { content: ''; position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
+#viewer.touch.typing .dock { display: none; }
+#viewer.touch.typing .keybar { display: flex; flex: none; gap: 5px; padding: 5px 6px; overflow-x: auto; background: var(--surface); border-top: 1px solid var(--border); scrollbar-width: none; }
+.keybar button { flex: none; min-width: 42px; height: 40px; padding: 0 9px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface-2); font-size: 14px; display: inline-flex; align-items: center; justify-content: center; }
+.keybar button.on { background: var(--primary); color: #fff; }
+.keybar [data-close-kb] { position: sticky; left: 0; background: var(--primary); color: #fff; }
+@media (pointer: coarse) {
+  .menu { max-height: calc(100vh - 16px); overflow: auto; }
+  .menu-item { min-height: 40px; flex: none; }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  #viewer.touch { flex-direction: row; }
+  #viewer.touch.typing { flex-direction: column; }
+  #viewer.touch .dock { flex-direction: column; margin: 8px max(8px, env(safe-area-inset-right)) 8px 6px; padding: 6px 4px; }
+}

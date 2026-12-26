@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod recording;
+pub(crate) mod recovery;
 pub mod h264;
 pub mod hostdiag;
 pub mod keep_awake;
@@ -489,7 +490,7 @@ pub mod win {
     /// Moves the calling thread to the input desktop only when it differs from the thread's
     /// current one. The handle needs DESKTOP_JOURNALPLAYBACK (all desktop rights, 0x1FF):
     /// with fewer rights SetThreadDesktop succeeds but every SendInput is silently dropped.
-    fn follow_input_desktop_for_injection() {
+    pub(crate) fn follow_input_desktop_for_injection() {
         let env = crate::hostdiag::host_environment();
         match env.input_desktop.as_deref() {
             Some(name) if !name.eq_ignore_ascii_case(&env.thread_desktop) => unsafe {
@@ -528,7 +529,6 @@ pub mod win {
         height: u32,
         origin_x: i32,
         origin_y: i32,
-        last_rgba: Vec<u8>,
     }
 
     impl DxgiState {
@@ -615,7 +615,6 @@ pub mod win {
                     height,
                     origin_x,
                     origin_y,
-                    last_rgba: vec![0u8; (width * height * 4) as usize],
                 })
             }
         }
@@ -696,20 +695,18 @@ pub mod win {
                 );
                 if let Err(e) = hr {
                     if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
-                        if !self.last_rgba.is_empty() {
-                            return Ok(RawFrame {
-                                width: self.width,
-                                height: self.height,
-                                rgba: self.last_rgba.clone(),
-                                backend: CaptureBackend::Dxgi,
-                            });
-                        }
                         return Err(CaptureError::WouldBlock);
                     }
                     if e.code() == DXGI_ERROR_ACCESS_LOST {
                         return Err(CaptureError::Backend("DXGI_ERROR_ACCESS_LOST".into()));
                     }
                     return Err(CaptureError::Backend(format!("AcquireNextFrame: {e}")));
+                }
+
+                // Solo se movió el puntero: la textura no trae una imagen nueva.
+                if frame_info.LastPresentTime == 0 && frame_info.TotalMetadataBufferSize == 0 {
+                    let _ = self.duplication.ReleaseFrame();
+                    return Err(CaptureError::WouldBlock);
                 }
 
                 let res = resource.ok_or_else(|| CaptureError::Backend("null resource".into()))?;
@@ -730,12 +727,10 @@ pub mod win {
                 let h = self.height as usize;
                 let src = std::slice::from_raw_parts(mapped.pData as *const u8, row_pitch * h);
 
-                if self.last_rgba.len() != w * h * 4 {
-                    self.last_rgba.resize(w * h * 4, 0);
-                }
+                let mut rgba = vec![0u8; w * h * 4];
                 for y in 0..h {
                     let row_src = &src[y * row_pitch..y * row_pitch + w * 4];
-                    let row_dst = &mut self.last_rgba[y * w * 4..(y + 1) * w * 4];
+                    let row_dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
                     for (px_s, px_d) in row_src.chunks_exact(4).zip(row_dst.chunks_exact_mut(4)) {
                         px_d[0] = px_s[2]; // R
                         px_d[1] = px_s[1]; // G
@@ -748,23 +743,22 @@ pub mod win {
                 Ok(RawFrame {
                     width: self.width,
                     height: self.height,
-                    rgba: self.last_rgba.clone(),
+                    rgba,
                     backend: CaptureBackend::Dxgi,
                 })
             }
         }
     }
 
-    fn capture_gdi() -> Result<RawFrame, CaptureError> {
+    /// Copia con GDI el rectángulo `(x, y, w, h)` del escritorio (un monitor).
+    fn capture_gdi((x, y, w, h): (i32, i32, u32, u32)) -> Result<RawFrame, CaptureError> {
         unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN).max(1) as u32;
-            let h = GetSystemMetrics(SM_CYSCREEN).max(1) as u32;
             let hdc_screen = GetDC(None);
             let hdc_mem = CreateCompatibleDC(hdc_screen);
             let hbmp = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
             let old = SelectObject(hdc_mem, hbmp);
 
-            let ok = BitBlt(hdc_mem, 0, 0, w as i32, h as i32, hdc_screen, 0, 0, SRCCOPY);
+            let ok = BitBlt(hdc_mem, 0, 0, w as i32, h as i32, hdc_screen, x, y, SRCCOPY);
             let mut rgba = vec![0u8; (w * h * 4) as usize];
 
             if ok.is_ok() {
@@ -812,16 +806,17 @@ pub mod win {
         }
     }
 
-    fn capture_gdi_bgra_into(out_bgra: &mut Vec<u8>) -> Result<(u32, u32), CaptureError> {
+    fn capture_gdi_bgra_into(
+        (x, y, w, h): (i32, i32, u32, u32),
+        out_bgra: &mut Vec<u8>,
+    ) -> Result<(u32, u32), CaptureError> {
         unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN).max(1) as u32;
-            let h = GetSystemMetrics(SM_CYSCREEN).max(1) as u32;
             let hdc_screen = GetDC(None);
             let hdc_mem = CreateCompatibleDC(hdc_screen);
             let hbmp = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
             let old = SelectObject(hdc_mem, hbmp);
 
-            let ok = BitBlt(hdc_mem, 0, 0, w as i32, h as i32, hdc_screen, 0, 0, SRCCOPY);
+            let ok = BitBlt(hdc_mem, 0, 0, w as i32, h as i32, hdc_screen, x, y, SRCCOPY);
             out_bgra.resize((w * h * 4) as usize, 0);
 
             if ok.is_ok() {
@@ -863,14 +858,23 @@ pub mod win {
         }
     }
 
+    use crate::recovery::Retry;
+    use std::time::{Duration, Instant};
+
     pub struct WindowsCapturer {
         dxgi: Option<DxgiState>,
+        /// Cuándo volver a probar DXGI después de perderlo (bloqueo, desbloqueo, UAC).
+        dxgi_retry: Retry,
         monitor_idx: usize,
         width: u32,
         height: u32,
         origin_x: i32,
         origin_y: i32,
         backend: CaptureBackend,
+    }
+
+    fn dxgi_retry() -> Retry {
+        Retry::new(Duration::from_millis(250), Duration::from_secs(10))
     }
 
     impl WindowsCapturer {
@@ -886,6 +890,7 @@ pub mod win {
                     tracing::info!(width = w, height = h, monitor_idx, "DXGI Desktop Duplication initialized");
                     Self {
                         dxgi: Some(dx),
+                        dxgi_retry: dxgi_retry(),
                         monitor_idx,
                         width: w,
                         height: h,
@@ -902,8 +907,11 @@ pub mod win {
                             GetSystemMetrics(SM_CYSCREEN).max(1) as u32,
                         )
                     };
+                    let mut retry = dxgi_retry();
+                    retry.failed(Instant::now());
                     Self {
                         dxgi: None,
+                        dxgi_retry: retry,
                         monitor_idx,
                         width: w,
                         height: h,
@@ -918,16 +926,50 @@ pub mod win {
         pub fn switch_monitor(&mut self, monitor_idx: usize) -> bool {
             if let Ok(dx) = DxgiState::new_for_monitor(monitor_idx) {
                 self.monitor_idx = monitor_idx;
-                self.width = dx.width;
-                self.height = dx.height;
-                self.origin_x = dx.origin_x;
-                self.origin_y = dx.origin_y;
-                self.dxgi = Some(dx);
-                self.backend = CaptureBackend::Dxgi;
+                self.use_dxgi(dx);
                 true
             } else {
                 false
             }
+        }
+
+        fn use_dxgi(&mut self, dx: DxgiState) {
+            self.width = dx.width;
+            self.height = dx.height;
+            self.origin_x = dx.origin_x;
+            self.origin_y = dx.origin_y;
+            self.dxgi = Some(dx);
+            self.dxgi_retry.recovered();
+            self.backend = CaptureBackend::Dxgi;
+        }
+
+        fn lose_dxgi(&mut self) {
+            self.dxgi = None;
+            self.dxgi_retry.failed(Instant::now());
+            self.backend = CaptureBackend::Gdi;
+        }
+
+        fn retry_dxgi(&mut self) {
+            if self.dxgi.is_some() || !self.dxgi_retry.due(Instant::now()) {
+                return;
+            }
+            match DxgiState::new_for_monitor(self.monitor_idx) {
+                Ok(dx) => {
+                    tracing::info!(monitor_idx = self.monitor_idx, "DXGI Desktop Duplication recovered");
+                    self.use_dxgi(dx);
+                }
+                Err(_) => self.dxgi_retry.failed(Instant::now()),
+            }
+        }
+
+        /// Monitor que se está capturando, en coordenadas del escritorio.
+        fn rect(&self) -> (i32, i32, u32, u32) {
+            if (self.origin_x, self.origin_y) == (0, 0) {
+                // El principal: su tamaño actual, por si cambió la resolución sin DXGI.
+                let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+                return (0, 0, w.max(1) as u32, h.max(1) as u32);
+            }
+            (self.origin_x, self.origin_y, self.width, self.height)
         }
 
         /// Level 1/2 fast capture: avoids pixel copying on unchanged DXGI frames and writes
@@ -938,28 +980,24 @@ pub mod win {
             out_bgra: &mut Vec<u8>,
         ) -> Result<Option<(u32, u32)>, CaptureError> {
             attach_input_desktop();
+            self.retry_dxgi();
             if let Some(dx) = &mut self.dxgi {
                 match dx.capture_bgra_if_changed(timeout_ms, out_bgra) {
                     Ok(res) => return Ok(res),
                     Err(e) => {
                         tracing::warn!(error = %e, "DXGI fast capture lost, retrying re-init");
                         if let Ok(mut fresh) = DxgiState::new_for_monitor(self.monitor_idx) {
-                            self.width = fresh.width;
-                            self.height = fresh.height;
-                            self.origin_x = fresh.origin_x;
-                            self.origin_y = fresh.origin_y;
                             let res = fresh.capture_bgra_if_changed(timeout_ms, out_bgra);
-                            self.dxgi = Some(fresh);
+                            self.use_dxgi(fresh);
                             if let Ok(opt) = res {
                                 return Ok(opt);
                             }
                         }
-                        self.dxgi = None;
-                        self.backend = CaptureBackend::Gdi;
+                        self.lose_dxgi();
                     }
                 }
             }
-            capture_gdi_bgra_into(out_bgra).map(Some)
+            capture_gdi_bgra_into(self.rect(), out_bgra).map(Some)
         }
 
         /// Reads the OS cursor position and standard system shape normalized to the active monitor.
@@ -1011,14 +1049,16 @@ pub mod win {
             if let Some(dx) = &mut self.dxgi {
                 match dx.capture(50) {
                     Ok(f) => return Ok(f),
+                    // Pantalla quieta: DXGI no entrega nada hasta que algo cambie; GDI copia lo
+                    // que hay ahora. DXGI sigue sirviendo para los próximos cuadros.
+                    Err(CaptureError::WouldBlock) => {}
                     Err(e) => {
                         tracing::warn!(error = %e, "DXGI capture lost/failed, switching to GDI fallback");
-                        self.dxgi = None;
-                        self.backend = CaptureBackend::Gdi;
+                        self.lose_dxgi();
                     }
                 }
             }
-            capture_gdi()
+            capture_gdi(self.rect())
         }
 
         fn dimensions(&self) -> (u32, u32) {
@@ -1958,6 +1998,10 @@ impl Default for RemoteInputInjector {
 impl RemoteInputInjector {
     pub fn new() -> Self {
         win::set_input_target_monitor(0);
+        // Con Windows bloqueado el escritorio activo es Winlogon: el servicio puede seguirlo, así
+        // que recién después de intentarlo se sabe si hay un problema para avisar.
+        #[cfg(windows)]
+        win::follow_input_desktop_for_injection();
         let env = hostdiag::host_environment();
         hostdiag::log(&format!(
             "session start v{} | {} | target_rect={:?}",

@@ -251,7 +251,7 @@ export class Files {
     $('viewer').classList.toggle('with-files', open);
     $('btn-files').classList.toggle('on', open);
     if (open && !this.loaded) { this.loaded = true; this.drives(); }
-    if (open) $('fs-list').focus(); else this.s.ime.focus();
+    if (open) $('fs-list').focus(); else this.s.focusInput();
   }
 
   async drives() {

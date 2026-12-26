@@ -6,7 +6,7 @@
 // teclas, con sus modificadores. Los modificadores se mandan recién cuando hacen falta,
 // así AltGr+Q (@) no llega al remoto como Ctrl+Alt+@.
 
-const VK = {
+export const VK = {
   Backspace: 0x08, Tab: 0x09, Enter: 0x0d, NumpadEnter: 0x0d, Pause: 0x13, CapsLock: 0x14,
   Escape: 0x1b, Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
   ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, PrintScreen: 0x2c,

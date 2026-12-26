@@ -3,6 +3,8 @@
 // información del equipo (CPU, RAM, discos, sesiones de Windows) y chat con la persona.
 
 import { openMenu } from './menu.js';
+import { TOUCH } from './touch.js';
+import { isLockNotice } from './black.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -24,7 +26,7 @@ export class Extras {
     $('chat-close').onclick = () => this.toggleChat(false);
     $('chat-form').onsubmit = (e) => { e.preventDefault(); this.sendChat(); };
     $('info-refresh').onclick = () => this.requestInfo();
-    $('btn-more').disabled = !session.control;
+    $('btn-more').disabled = !session.control && !TOUCH;
     $('btn-chat').disabled = false;
     this.badge();
   }
@@ -37,7 +39,8 @@ export class Extras {
 
   onMessage(m) {
     const [kind, v] = typeof m === 'string' ? [m, null] : Object.entries(m)[0];
-    if (kind === 'Chat') this.addChat(v.sender || 'Equipo', v.text, false);
+    if (kind === 'Chat' && isLockNotice(v.sender, v.text)) this.s.black.lockNotice();
+    else if (kind === 'Chat') this.addChat(v.sender || 'Equipo', v.text, false);
     else if (kind === 'HardwareResourcesSnapshot') {
       try { this.hw = JSON.parse(v.resources_json); } catch { this.hw = null; }
       this.renderInfo();
@@ -51,7 +54,7 @@ export class Extras {
   menu(anchor) {
     const r = anchor.getBoundingClientRect();
     const windows = !this.hw || /windows/i.test(this.hw.os_caption || 'windows');
-    openMenu(r.left, r.bottom + 6, [
+    const actions = [
       { icon: 'keys', label: 'Ctrl+Alt+Supr', onClick: () => this.s.send(this.s.core.special_key('Ctrl+Alt+Del')) },
       { icon: 'info', label: 'Información del equipo', onClick: () => this.openInfo() },
       { sep: true },
@@ -60,7 +63,36 @@ export class Extras {
       { icon: 'user', label: 'Cambiar de usuario', onClick: () => this.action('switch_user') },
       { sep: true },
       { icon: 'refresh', label: 'Reiniciar y volver a conectar', danger: true, onClick: () => this.confirm('Reiniciar el equipo', 'El equipo se reinicia en 5 segundos. Cuando vuelva, esta ventana se conecta sola.', 'Reiniciar', () => { this.action('reboot', { delay: 5 }); this.ui.onReboot(); }) },
-    ]);
+    ];
+    if (!TOUCH) return openMenu(r.left, r.bottom + 6, actions);
+    openMenu(r.right, r.top, [...this.touchItems(r), ...(this.s.control ? [{ sep: true }, ...actions] : [])]);
+  }
+
+  /** En el celular, lo que en la PC son botones de la barra. */
+  touchItems(r) {
+    const tap = (id) => () => $(id).click();
+    const quality = $('quality');
+    const names = this.s.monitorNames || [];
+    return [
+      ...(names.length > 1 ? names.map((n, i) => ({
+        icon: 'monitor', label: n, check: i === this.s.activeMonitor,
+        onClick: () => { this.s.activeMonitor = i; this.s.send(this.s.core.select_monitor(i)); },
+      })) : []),
+      names.length > 1 && { sep: true },
+      { icon: 'message', label: this.unread ? `Chat (${this.unread})` : 'Chat', onClick: tap('btn-chat') },
+      { icon: 'folder', label: 'Archivos del equipo', onClick: tap('btn-files') },
+      this.s.control && { icon: 'clip', label: 'Escribir el portapapeles', onClick: tap('btn-type') },
+      this.s.control && { icon: 'pencil', label: 'Pizarra', onClick: tap('btn-board') },
+      { icon: this.s.audio.muted ? 'volume-x' : 'volume', label: this.s.audio.muted ? 'Activar el sonido' : 'Silenciar', onClick: tap('btn-audio') },
+      {
+        icon: 'gauge', label: `Calidad: ${quality.selectedOptions[0].text}`,
+        onClick: () => openMenu(r.right, r.top, [...quality.options].map((o) => ({
+          icon: 'gauge', label: o.text, check: o.selected,
+          onClick: () => { quality.value = o.value; quality.dispatchEvent(new Event('change')); },
+        }))),
+      },
+      { icon: 'full', label: 'Pantalla completa', onClick: tap('btn-full') },
+    ];
   }
 
   confirm(title, text, ok, fn) {
@@ -70,7 +102,7 @@ export class Extras {
     $('confirm-ok').textContent = ok;
     $('confirm-ok').className = 'btn danger';
     dlg.showModal();
-    dlg.onclose = () => { if (dlg.returnValue === 'ok') fn(); this.s.ime.focus(); };
+    dlg.onclose = () => { if (dlg.returnValue === 'ok') fn(); this.s.focusInput(); };
   }
 
   // -------------------------------------------------------------- información
@@ -128,7 +160,7 @@ export class Extras {
     $('chat').hidden = !open;
     $('viewer').classList.toggle('with-chat', open);
     $('btn-chat').classList.toggle('on', open);
-    if (open) { this.unread = 0; this.badge(); $('chat-input').focus(); } else this.s.ime.focus();
+    if (open) { this.unread = 0; this.badge(); $('chat-input').focus(); } else this.s.focusInput();
   }
 
   sendChat() {
@@ -154,6 +186,7 @@ export class Extras {
     const b = $('chat-badge');
     b.hidden = !this.unread;
     b.textContent = this.unread > 9 ? '9+' : String(this.unread);
+    $('btn-more').classList.toggle('unread', this.unread > 0);
   }
 
   close() {
