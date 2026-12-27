@@ -22,6 +22,8 @@ enum Dialog {
     Edit { user: Entity<InputState>, pass: Entity<InputState> },
     /// La pantalla muestra a otro usuario: ¿escribir igual?
     OtherUser(String),
+    /// Windows no aceptó la contraseña: ofrece cambiarla.
+    Rejected,
 }
 
 #[derive(Default)]
@@ -31,6 +33,8 @@ pub(super) struct Logon {
     available: bool,
     saved_user: Option<String>,
     busy: Option<Instant>,
+    /// Se cambió lo guardado mientras se esperaba el resultado del intento anterior.
+    changed: bool,
     dialog: Option<Dialog>,
 }
 
@@ -125,8 +129,12 @@ impl RemoteSession {
                         LogonOutcome::NotLogon => "El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.",
                         LogonOutcome::NotAllowed => "En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.",
                         LogonOutcome::Busy => "Ya se está intentando entrar.",
+                        LogonOutcome::Rejected if self.logon.changed => "Esa era la contraseña anterior. Ya podés probar con la nueva.",
+                        // No se pisa lo que se está escribiendo para corregirla.
+                        LogonOutcome::Rejected if self.logon.dialog.is_some() => "Windows no abrió la sesión con la contraseña guardada.",
                         LogonOutcome::Rejected => {
-                            "Windows no abrió la sesión. Mirá qué dice la pantalla antes de probar de nuevo; si la contraseña cambió, actualizala en «Más»."
+                            self.logon.dialog = Some(Dialog::Rejected);
+                            return;
                         }
                     }
                     .into(),
@@ -142,6 +150,7 @@ impl RemoteSession {
         }
         self.logon.dialog = None;
         self.logon.busy = Some(Instant::now());
+        self.logon.changed = false;
         self.logon_request(Method::POST, "/use", None, cx, move |this, res, _| {
             let creds = res.and_then(|v| match (v["username"].as_str(), v["password"].as_str()) {
                 (Some(u), Some(p)) => Ok(LogonCredentials { username: u.into(), password: p.into(), force }),
@@ -194,7 +203,10 @@ impl RemoteSession {
         self.logon_request(Method::PUT, "", Some(body), cx, |this, res, cx| match res {
             Ok(v) => {
                 this.logon.saved_user = v["username"].as_str().map(str::to_string);
-                if this.logon.waiting() {
+                if this.logon.trying() {
+                    this.logon.changed = true;
+                    this.show_notice("Guardada. Cuando termine el intento anterior, tocá «Entrar».".into());
+                } else if this.logon.waiting() {
                     this.logon_sign_in(false, cx);
                 } else {
                     this.show_notice("Guardados en tu cuenta. El botón aparece cuando Windows pida la contraseña.".into());
@@ -235,7 +247,7 @@ impl RemoteSession {
             None => "Guardar usuario de Windows".to_string(),
         };
         Some(
-            div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
+            div().absolute().bottom(px(24.)).left_0().right_0().flex().items_center().justify_center().gap_2().child(
                 primary_btn("logon-go", Some(IconName::KeyRound), label, p)
                     .occlude()
                     .shadow_lg()
@@ -248,7 +260,18 @@ impl RemoteSession {
                             this.open_logon_editor(window, cx);
                         }
                     })),
-            ),
+            )
+            .when(saved, |d| {
+                d.child(
+                    ghost_btn("logon-edit", Some(IconName::Pencil), "Cambiar", p)
+                        .h(px(38.))
+                        .bg(rgb(p.panel))
+                        .occlude()
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_logon_editor(window, cx))),
+                )
+            }),
         )
     }
 
@@ -284,10 +307,17 @@ impl RemoteSession {
                         .child(div().flex_1())
                         .child(cancel)
                         .child(
-                            primary_btn("logon-save", None, if self.logon.waiting() { "Guardar y entrar" } else { "Guardar" }, p)
+                            primary_btn("logon-save", None, if self.logon.waiting() && !self.logon.trying() { "Guardar y entrar" } else { "Guardar" }, p)
                                 .on_click(cx.listener(|this, _, window, cx| this.save_logon(window, cx))),
                         ),
                 ),
+            Dialog::Rejected => card
+                .child(div().font_semibold().child("Windows no abrió la sesión"))
+                .child(note("Mirá qué dice la pantalla antes de probar de nuevo. Si guardaste mal la contraseña o cambió, corregila.".into()))
+                .child(div().flex().justify_end().gap_2().child(cancel).child(
+                    primary_btn("logon-fix", Some(IconName::Pencil), "Cambiar contraseña", p)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_logon_editor(window, cx))),
+                )),
             Dialog::OtherUser(shown) => {
                 let shown = if shown.is_empty() { "un usuario que no se pudo leer" } else { shown.as_str() };
                 let mine = self.logon.saved_user.as_deref().unwrap_or("otro usuario");

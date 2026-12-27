@@ -10,7 +10,6 @@ const FAILED = {
   not_logon: 'El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.',
   not_allowed: 'En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.',
   busy: 'Ya se está intentando entrar.',
-  rejected: 'Windows no abrió la sesión. Mirá qué dice la pantalla antes de probar de nuevo; si la contraseña cambió, actualizala en ⋮.',
 };
 // El equipo espera hasta 25 s a que Windows abra la sesión; pasado esto, la respuesta se perdió.
 const WAIT_MS = 40000;
@@ -25,6 +24,7 @@ export class Logon {
     this.available = false;
     this.busy = false;
     $('logon').onclick = () => (this.saved ? this.signIn() : this.edit());
+    $('logon-edit').onclick = () => this.edit();
     this.render();
     if (this.path) this.load();
   }
@@ -56,8 +56,9 @@ export class Logon {
   get waiting() { return Boolean(this.state && this.state.screen !== 'desktop' && this.state.can_type); }
 
   render() {
-    $('logon').hidden = !(this.available && this.waiting);
+    $('logon-bar').hidden = !(this.available && this.waiting);
     $('logon').disabled = this.busy;
+    $('logon-edit').hidden = !this.saved;
     $('logon-text').textContent = this.busy ? 'Entrando…' : this.saved ? `Entrar como ${this.saved.username}` : 'Guardar usuario de Windows';
   }
 
@@ -70,6 +71,7 @@ export class Logon {
 
   async signIn(force = false) {
     if (this.busy) return;
+    this.changed = false;
     this.setBusy(true);
     try {
       const { username, password } = await this.api(`${this.path}/use`, { method: 'POST' });
@@ -84,6 +86,14 @@ export class Logon {
   result({ outcome, user }) {
     this.setBusy(false);
     if (outcome === 'ok') return this.toast('Sesión de Windows iniciada.');
+    if (outcome === 'rejected') {
+      if (this.changed) return this.toast('Esa era la contraseña anterior. Ya podés probar con la nueva.');
+      // No se tapa lo que se está escribiendo para corregirla.
+      if ($('logon-dialog').open) return this.toast('Windows no abrió la sesión con la contraseña guardada.', true);
+      return this.confirm('Windows no abrió la sesión',
+        'Mirá qué dice la pantalla antes de probar de nuevo. Si guardaste mal la contraseña o cambió, corregila.',
+        'Cambiar contraseña', () => this.edit());
+    }
     if (outcome !== 'other_user') return this.toast(FAILED[outcome] || 'No se pudo entrar.', true);
     const mine = this.saved ? this.saved.username : 'el usuario guardado';
     this.confirm('La pantalla muestra a otro usuario',
@@ -99,7 +109,7 @@ export class Logon {
     $('logon-pass').placeholder = had ? '●●●●●●●● guardada' : '';
     $('logon-pass').required = !had;
     $('logon-forget').hidden = !had;
-    $('logon-ok').textContent = this.waiting ? 'Guardar y entrar' : 'Guardar';
+    $('logon-ok').textContent = this.waiting && !this.busy ? 'Guardar y entrar' : 'Guardar';
     dlg.returnValue = '';
     dlg.onclose = async () => {
       const username = $('logon-user').value.trim(), password = $('logon-pass').value;
@@ -111,7 +121,10 @@ export class Logon {
           this.toast('Usuario y contraseña de Windows borrados.');
         } else if (dlg.returnValue === 'ok') {
           this.saved = await this.api(this.path, { method: 'PUT', body: { username, password: password || null } });
-          if (this.waiting) this.signIn();
+          if (this.busy) {
+            this.changed = true;
+            this.toast('Guardada. Cuando termine el intento anterior, tocá «Entrar».');
+          } else if (this.waiting) this.signIn();
           else this.toast('Guardados en tu cuenta. El botón 🔑 aparece cuando Windows pida la contraseña.');
         }
       } catch (e) { this.toast(`No se guardó: ${e.message}`, true); }
@@ -124,7 +137,7 @@ export class Logon {
 
   close() {
     clearTimeout(this.timer);
-    $('logon').hidden = true;
+    $('logon-bar').hidden = true;
     if ($('logon-dialog').open) $('logon-dialog').close('cancel');
   }
 }
