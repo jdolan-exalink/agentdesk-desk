@@ -14,6 +14,10 @@ fn samples() -> Vec<(&'static str, DataPacket)> {
         ("clipboard", c(ControlMessage::ClipboardText { text: "hola ñ €".into() })),
         ("special", c(ControlMessage::SpecialKey { combo: "Ctrl+Alt+Del".into() })),
         ("session_action", c(ControlMessage::SessionAction { action: "fs2".into(), target_user: None, delay_secs: None })),
+        (
+            "session_action_json",
+            c(ControlMessage::SessionAction { action: "winlogon-signin".into(), target_user: Some(r#"{"username":"ñandú"}"#.into()), delay_secs: None }),
+        ),
         ("keyframe", c(ControlMessage::RequestKeyframe)),
         ("codec_auto", c(ControlMessage::VideoCodecPolicy { preference: VideoCodecPreference::Auto })),
         ("fs_drives", c(ControlMessage::FsRequest { req_id: 7, op: FsOp::Drives })),

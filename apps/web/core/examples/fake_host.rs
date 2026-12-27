@@ -260,6 +260,20 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
             json!({"session_id": "0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a55", "relay_path": SSH_TUNNEL, "viewer_relay_token": "tok", "public_code": "777 888 999"}).to_string(),
         ),
         ("POST", ["sessions", _, "terminate"]) => ok,
+        ("GET", ["devices", _, "windows-credential"]) => {
+            let c = &st["win"];
+            ("200 OK", if c.is_null() { Value::Null } else { json!({"username": c["username"]}) }.to_string())
+        }
+        ("PUT", ["devices", _, "windows-credential"]) => {
+            let pw = if req["password"].is_null() { st["win"]["password"].clone() } else { req["password"].clone() };
+            st["win"] = json!({"username": req["username"], "password": pw});
+            ("200 OK", json!({"username": req["username"]}).to_string())
+        }
+        ("POST", ["devices", _, "windows-credential", "use"]) => ("200 OK", st["win"].to_string()),
+        ("DELETE", ["devices", _, "windows-credential"]) => {
+            st["win"] = Value::Null;
+            ok
+        }
         ("GET", ["devices", _, "ssh-credentials"]) => {
             let list: Vec<Value> = st["ssh"].as_object().map(|m| m.iter().map(|(u, p)| json!({"username": u, "has_password": !p.is_null(), "last_used_at": null})).collect()).unwrap_or_default();
             ("200 OK", json!(list).to_string())
@@ -370,6 +384,17 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
         let text = "\u{26A0} Control remoto: el escritorio activo es «Winlogon» y AgentDesk está en «Default».".to_string();
         send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::Chat { sender: "AgentDesk".into(), text }));
     }
+    // FAKE_LOGON=1: Windows bloqueado con SRV01\vero en pantalla; entra con la contraseña "win-buena".
+    use agentdesk_protocol::winlogon::*;
+    let mut logon = LogonState {
+        screen: if std::env::var_os("FAKE_LOGON").is_some() { LogonScreen::Locked } else { LogonScreen::Desktop },
+        user: "SRV01\\vero".into(),
+        asks_user: false,
+        can_type: true,
+    };
+    let logon_msg = |action: &str, json: String| {
+        DataPacket::Control(ControlMessage::SessionAction { action: action.into(), target_user: Some(json), delay_secs: None })
+    };
     // Audio: un La (440 Hz) en IMA-ADPCM, o en Opus si el visor lo anuncia.
     let mut opus: Option<agentdesk_opus::Encoder> = None;
     // H.264 de prueba (FAKE_H264 = archivo Annex B con AUD): se usa si el visor pide Auto.
@@ -445,6 +470,25 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                         "rdp_disconnect_limit_min": null
                     });
                     send(&mut ws, &mut ch, DataPacket::Control(ControlMessage::HardwareResourcesSnapshot { resources_json: hw.to_string() }));
+                }
+                DataPacket::Control(ControlMessage::SessionAction { action, .. }) if action == WINLOGON_HELLO_ACTION && std::env::var_os("FAKE_LOCKED").is_none() => {
+                    println!("LOGON hello");
+                    send(&mut ws, &mut ch, logon_msg(WINLOGON_STATE_ACTION, serde_json::to_string(&logon).unwrap()));
+                }
+                DataPacket::Control(ControlMessage::SessionAction { action, target_user, .. }) if action == WINLOGON_SIGNIN_ACTION => {
+                    let c: LogonCredentials = serde_json::from_str(&target_user.unwrap()).unwrap();
+                    println!("LOGON signin {} {} force={}", c.username, c.password, c.force);
+                    let outcome = match plan_logon(&logon, &c.username, c.force) {
+                        Err(why) => why,
+                        Ok(_) if c.password == "win-buena" => LogonOutcome::Ok,
+                        Ok(_) => LogonOutcome::Rejected,
+                    };
+                    if outcome == LogonOutcome::Ok {
+                        logon.screen = LogonScreen::Desktop;
+                        send(&mut ws, &mut ch, logon_msg(WINLOGON_STATE_ACTION, serde_json::to_string(&logon).unwrap()));
+                    }
+                    let res = LogonResult { outcome, user: if outcome == LogonOutcome::OtherUser { logon.user.clone() } else { String::new() } };
+                    send(&mut ws, &mut ch, logon_msg(WINLOGON_RESULT_ACTION, serde_json::to_string(&res).unwrap()));
                 }
                 DataPacket::Control(c) => println!("CONTROL {c:?}"),
                 _ => {}

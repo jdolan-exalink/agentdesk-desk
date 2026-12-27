@@ -40,6 +40,7 @@ export class Extras {
   onMessage(m) {
     const [kind, v] = typeof m === 'string' ? [m, null] : Object.entries(m)[0];
     if (kind === 'Chat' && isLockNotice(v.sender, v.text)) this.s.black.lockNotice();
+    else if (kind === 'SessionAction') this.s.logon.onMessage(v.action, v.target_user);
     else if (kind === 'Chat') this.addChat(v.sender || 'Equipo', v.text, false);
     else if (kind === 'HardwareResourcesSnapshot') {
       try { this.hw = JSON.parse(v.resources_json); } catch { this.hw = null; }
@@ -57,6 +58,7 @@ export class Extras {
     const actions = [
       { icon: 'keys', label: 'Ctrl+Alt+Supr', onClick: () => this.s.send(this.s.core.special_key('Ctrl+Alt+Del')) },
       { icon: 'info', label: 'Información del equipo', onClick: () => this.openInfo() },
+      this.s.logon.available && windows && { icon: 'key', label: 'Usuario de Windows guardado…', onClick: () => this.s.logon.edit() },
       { sep: true },
       { icon: 'lock', label: 'Bloquear equipo remoto', onClick: () => { this.action('lock'); this.ui.toast('Equipo bloqueado.'); } },
       { icon: 'logout', label: windows ? 'Cerrar sesión de Windows' : 'Cerrar sesión', onClick: () => this.confirm('Cerrar sesión', 'Se cierra la sesión del usuario en el equipo remoto. Lo que no esté guardado se pierde.', 'Cerrar sesión', () => this.action('signout')) },

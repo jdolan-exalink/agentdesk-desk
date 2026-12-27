@@ -1,5 +1,6 @@
 pub mod perf;
 pub mod telemetry;
+pub mod winlogon;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

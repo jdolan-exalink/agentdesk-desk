@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.24 — 2026-12-26
+
+- 🔑 Entrar a Windows con un toque: si el equipo está bloqueado o pidiendo usuario, aparece el botón «Entrar como…» y AgentDesk escribe por vos el usuario y la contraseña que guardaste. Está en la app de escritorio, en Android y en el cliente web, para Windows y Windows Server.
+- Se guardan cifrados en tu cuenta, uno por equipo y solo para vos; la contraseña guardada nunca se muestra. Se cambian o borran con ✏ al lado del botón en Android, o desde «Usuario de Windows guardado…» en «Más» (escritorio) o ⋮ (web).
+- Nunca entra solo: cada toque es un único intento, para no bloquear la cuenta de Windows. Si la pantalla muestra a otro usuario, avisa antes de escribir.
+- Requiere que el equipo remoto se actualice a esta versión y tenga AgentDesk instalado como servicio, y conectarse desde Dispositivos.
+
 ## 0.4.23 — 2026-12-26
 
 - Cliente web en el celular: el teclado ya no se esconde mientras escribís; se abre y se cierra solo con su botón. Ahora también manda bien el borrado y el texto con autocompletado.

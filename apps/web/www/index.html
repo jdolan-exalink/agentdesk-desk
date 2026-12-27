@@ -240,6 +240,7 @@
       <button id="black-wake" class="btn primary" type="button"><svg><use href="#i-keys"/></svg>Despertar pantalla</button>
       <button id="black-reconnect" class="btn" type="button"><svg><use href="#i-refresh"/></svg>Reconectar</button>
     </div>
+    <button id="logon" class="btn primary logon" type="button" hidden><svg><use href="#i-key"/></svg><span id="logon-text"></span></button>
   </div>
   <div id="keybar" class="keybar" aria-label="Teclas especiales"></div>
   <nav id="dock" class="dock">
@@ -338,6 +339,22 @@
     <div class="row end">
       <button type="button" data-cancel class="btn">Cancelar</button>
       <button value="ok" class="btn primary"><svg><use href="#i-arrow"/></svg>Conectar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Usuario y contraseña de Windows para la pantalla de bloqueo o de inicio de sesión -->
+<dialog id="logon-dialog">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-key"/></svg><span>Usuario de Windows</span></h2>
+    <label>Usuario<input id="logon-user" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="256" placeholder="Administrador o DOMINIO\usuario" required></label>
+    <label>Contraseña de Windows<input id="logon-pass" type="password" autocomplete="off" maxlength="256"></label>
+    <small class="faint">Se guardan cifrados en tu cuenta, solo para este equipo.</small>
+    <div class="row end">
+      <button id="logon-forget" value="forget" formnovalidate class="btn danger">Borrar</button>
+      <span class="grow"></span>
+      <button type="button" data-cancel class="btn">Cancelar</button>
+      <button id="logon-ok" value="ok" class="btn primary">Guardar</button>
     </div>
   </form>
 </dialog>
