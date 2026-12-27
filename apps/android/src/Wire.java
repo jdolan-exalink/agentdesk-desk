@@ -145,6 +145,8 @@ final class Wire {
     static byte[] clipboard(String text){return Enc.ctrl(7).str(text).done();}
     static byte[] special(String combo){return Enc.ctrl(8).str(combo).done();}
     static byte[] sessionAction(String action){return Enc.ctrl(14).str(action).u8(0).u8(0).done();}
+    /** Acción con datos JSON (el equipo los lee de `target_user`). */
+    static byte[] sessionAction(String action,String json){return Enc.ctrl(14).str(action).u8(1).str(json).u8(0).done();}
     static byte[] keyframe(){return Enc.ctrl(17).done();}
     /** 0 = Auto (H.264 si el equipo puede), 2 = mosaicos. */
     static byte[] codec(int preference){return Enc.ctrl(24).u32(preference).done();}

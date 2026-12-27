@@ -231,10 +231,19 @@ fn interpret(packet: DataPacket) -> Result<Event, CoreError> {
             | ControlMessage::WhiteboardClear) => {
                 Event::Control { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? }
             }
+            // Pantalla de bloqueo o de inicio de sesión de Windows (logon.js).
+            msg @ ControlMessage::SessionAction { .. } if is_logon(&msg) => {
+                Event::Control { json: serde_json::to_string(&msg).map_err(|e| bad(&e.to_string()))? }
+            }
             _ => Event::Ignored,
         },
         _ => Event::Ignored,
     })
+}
+
+fn is_logon(msg: &ControlMessage) -> bool {
+    use agentdesk_protocol::winlogon::{WINLOGON_RESULT_ACTION, WINLOGON_STATE_ACTION};
+    matches!(msg, ControlMessage::SessionAction { action, .. } if action == WINLOGON_STATE_ACTION || action == WINLOGON_RESULT_ACTION)
 }
 
 /// Mensajes del explorador de archivos (v1: el visor web no contesta `FsHello`, así el
@@ -270,7 +279,7 @@ pub fn fs_packet(json: &str) -> Result<DataPacket, CoreError> {
 }
 
 /// Acciones del menú del visor que el equipo atiende (las mismas que manda el escritorio).
-pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot", "rdp_cleanup", "audio-opus"];
+pub const SESSION_ACTIONS: &[&str] = &["lock", "signout", "switch_user", "reboot", "rdp_cleanup", "audio-opus", "winlogon-hello", "winlogon-signin"];
 
 /// Otros controles que la PWA manda en JSON: chat, pedir recursos y acciones de sesión.
 pub fn control_packet(json: &str) -> Result<DataPacket, CoreError> {

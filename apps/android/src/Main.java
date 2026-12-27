@@ -500,6 +500,8 @@ public class Main extends Activity {
                 clipWatch(true);
             }
             add(bar,button("Salir",true,()->leave("Sesión cerrada.")),0);
+            if(input&&d!=null&&!token.isEmpty()&&!d.optString("id").isEmpty())
+                session.logon=new Logon(this,session,base,token,d.optString("id"),add(root,box(true),0));
             add(root,session.view,1);
             keys.setVisibility(View.GONE);add(root,keys,0);
             hint.setText(hintFor(input,session.screen.mouseMode));add(root,hint,0);
