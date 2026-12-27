@@ -129,7 +129,7 @@ impl RemoteSession {
                         LogonOutcome::NotLogon => "El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.",
                         LogonOutcome::NotAllowed => "En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.",
                         LogonOutcome::Busy => "Ya se está intentando entrar.",
-                        LogonOutcome::Rejected if self.logon.changed => "Esa era la contraseña anterior. Ya podés probar con la nueva.",
+                        LogonOutcome::Rejected if self.logon.changed => "Ya podés probar con la nueva contraseña.",
                         // No se pisa lo que se está escribiendo para corregirla.
                         LogonOutcome::Rejected if self.logon.dialog.is_some() => "Windows no abrió la sesión con la contraseña guardada.",
                         LogonOutcome::Rejected => {

@@ -87,7 +87,7 @@ export class Logon {
     this.setBusy(false);
     if (outcome === 'ok') return this.toast('Sesión de Windows iniciada.');
     if (outcome === 'rejected') {
-      if (this.changed) return this.toast('Esa era la contraseña anterior. Ya podés probar con la nueva.');
+      if (this.changed) return this.toast('Ya podés probar con la nueva contraseña.');
       // No se tapa lo que se está escribiendo para corregirla.
       if ($('logon-dialog').open) return this.toast('Windows no abrió la sesión con la contraseña guardada.', true);
       return this.confirm('Windows no abrió la sesión',

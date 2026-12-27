@@ -97,7 +97,7 @@ final class Logon {
                     .setNegativeButton("Cancelar",null).setPositiveButton("Escribir igual",(a,i)->{if(alive())signIn(true);}).show();
                 break;
             case "rejected":
-                if(changed){owner.notifyUser("Esa era la contraseña anterior. Ya podés probar con la nueva.");break;}
+                if(changed){owner.notifyUser("Ya podés probar con la nueva contraseña.");break;}
                 new AlertDialog.Builder(owner).setTitle("Windows no abrió la sesión")
                     .setMessage("Mirá qué dice la pantalla antes de probar de nuevo. Si la contraseña cambió, actualizala.")
                     .setNegativeButton("Cerrar",null).setPositiveButton("Cambiar contraseña",(a,i)->{if(alive())edit();}).show();
