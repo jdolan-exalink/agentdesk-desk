@@ -4,7 +4,7 @@
   "description": "Control remoto de AgentDesk desde el navegador",
   "id": "/app/cliente/",
   "start_url": "/app/cliente/",
-  "scope": "/app/cliente/",
+  "scope": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
   "background_color": "#07080B",
