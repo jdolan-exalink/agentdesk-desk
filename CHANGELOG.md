@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.25 — 2026-12-27
+
+- 🔑 Entrar a Windows: al lado de «Entrar como…» ahora está «Cambiar», para corregir el usuario o la contraseña guardados sin buscarlos en el menú. Funciona también mientras espera la respuesta de Windows.
+- Si Windows no acepta la contraseña, el aviso ofrece «Cambiar contraseña» ahí mismo.
+
 ## 0.4.24 — 2026-12-27
 
 - 🔑 Entrar a Windows con un toque: si el equipo está bloqueado o pidiendo usuario, aparece el botón «Entrar como…» y AgentDesk escribe por vos el usuario y la contraseña que guardaste. Está en la app de escritorio, en Android y en el cliente web, para Windows y Windows Server.

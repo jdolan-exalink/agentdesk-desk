@@ -478,6 +478,9 @@ fn host(stream: TcpStream, id: &DeviceIdentity) {
                 DataPacket::Control(ControlMessage::SessionAction { action, target_user, .. }) if action == WINLOGON_SIGNIN_ACTION => {
                     let c: LogonCredentials = serde_json::from_str(&target_user.unwrap()).unwrap();
                     println!("LOGON signin {} {} force={}", c.username, c.password, c.force);
+                    if c.password == "win-lenta" {
+                        std::thread::sleep(Duration::from_secs(4)); // Windows tarda en contestar
+                    }
                     let outcome = match plan_logon(&logon, &c.username, c.force) {
                         Err(why) => why,
                         Ok(_) if c.password == "win-buena" => LogonOutcome::Ok,

@@ -243,7 +243,10 @@
       <button id="black-wake" class="btn primary" type="button"><svg><use href="#i-keys"/></svg>Despertar pantalla</button>
       <button id="black-reconnect" class="btn" type="button"><svg><use href="#i-refresh"/></svg>Reconectar</button>
     </div>
-    <button id="logon" class="btn primary logon" type="button" hidden><svg><use href="#i-key"/></svg><span id="logon-text"></span></button>
+    <div id="logon-bar" class="logon" hidden>
+      <button id="logon" class="btn primary" type="button"><svg><use href="#i-key"/></svg><span id="logon-text"></span></button>
+      <button id="logon-edit" class="btn" type="button" title="Cambiar usuario o contraseña" aria-label="Cambiar usuario o contraseña de Windows"><svg><use href="#i-pencil"/></svg></button>
+    </div>
   </div>
   <div id="keybar" class="keybar" aria-label="Teclas especiales"></div>
   <nav id="dock" class="dock">

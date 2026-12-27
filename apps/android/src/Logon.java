@@ -25,13 +25,15 @@ final class Logon {
     private String saved;
     private String screenUser="";
     private boolean available,waiting,busy;
+    /** Se cambió lo guardado mientras se esperaba el resultado del intento anterior. */
+    private boolean changed;
     private final Runnable timeout;
 
     Logon(Main m,Remote s,String host,String bearer,String device,LinearLayout row){
         owner=m;session=s;this.host=host;this.bearer=bearer;this.row=row;
         path="devices/"+UUID.fromString(device)+"/windows-credential";
         enter=m.add(row,m.button("",true,()->{if(saved==null)edit();else signIn(false);}),1);
-        edit=m.add(row,m.button("✏",false,this::edit),0);edit.setContentDescription("Cambiar el usuario de Windows guardado");
+        edit=m.add(row,m.button("✏ Cambiar",false,this::edit),0);edit.setContentDescription("Cambiar el usuario de Windows guardado");
         timeout=()->{if(alive()&&busy){busy=false;render();owner.notifyUser("El equipo no contestó. Mirá la pantalla antes de probar de nuevo.");}};
         render();
         // Con un servidor viejo o sin permiso no se ofrece.
@@ -55,7 +57,7 @@ final class Logon {
 
     private void render(){
         row.setVisibility(available&&waiting?View.VISIBLE:View.GONE);
-        enter.setEnabled(!busy);edit.setEnabled(!busy);
+        enter.setEnabled(!busy);
         edit.setVisibility(saved==null?View.GONE:View.VISIBLE);
         enter.setText(busy?"Entrando…":saved==null?"🔑 Guardar usuario de Windows":"🔑 Entrar como "+saved);
     }
@@ -74,7 +76,7 @@ final class Logon {
 
     private void signIn(boolean force){
         if(busy)return;
-        busy=true;render();
+        busy=true;changed=false;render();
         session.screen.postDelayed(timeout,WAIT_MS);
         background(()->{
             JSONObject c=new JSONObject(owner.api(host,path+"/use",bearer,new JSONObject()));
@@ -95,6 +97,7 @@ final class Logon {
                     .setNegativeButton("Cancelar",null).setPositiveButton("Escribir igual",(a,i)->{if(alive())signIn(true);}).show();
                 break;
             case "rejected":
+                if(changed){owner.notifyUser("Ya podés probar con la nueva contraseña.");break;}
                 new AlertDialog.Builder(owner).setTitle("Windows no abrió la sesión")
                     .setMessage("Mirá qué dice la pantalla antes de probar de nuevo. Si la contraseña cambió, actualizala.")
                     .setNegativeButton("Cerrar",null).setPositiveButton("Cambiar contraseña",(a,i)->{if(alive())edit();}).show();
@@ -113,7 +116,7 @@ final class Logon {
         EditText password=owner.add(l,owner.input(saved!=null?"●●●●●●●● guardada":"Contraseña de Windows",true),0);
         owner.gap(l,8);owner.add(l,owner.text("Se guardan cifrados en tu cuenta, solo para este equipo.",13,Main.MUTED,false),0);
         if(saved!=null){owner.gap(l,8);CheckBox forget=owner.add(l,new CheckBox(owner),0);forget.setText("Borrar lo guardado");
-            owner.dialog("🔑 Usuario de Windows",l,waiting?"Guardar y entrar":"Guardar",()->{if(forget.isChecked())forget();else save(user,password);});
+            owner.dialog("🔑 Usuario de Windows",l,waiting&&!busy?"Guardar y entrar":"Guardar",()->{if(forget.isChecked())forget();else save(user,password);});
         }else owner.dialog("🔑 Usuario de Windows",l,"Guardar y entrar",()->save(user,password));
     }
     private void save(EditText user,EditText password){
@@ -123,7 +126,7 @@ final class Logon {
             JSONObject body=new JSONObject().put("username",name);
             if(!secret.isEmpty())body.put("password",secret);
             String stored=username(owner.api(host,path,bearer,body,"PUT"));
-            return ()->{saved=stored;if(waiting)signIn(false);};
+            return ()->{saved=stored;if(busy){changed=true;Toast.makeText(owner,"Guardada. Cuando termine el intento anterior, tocá «Entrar».",Toast.LENGTH_LONG).show();}else if(waiting)signIn(false);};
         },why->owner.notifyUser("No se guardó. "+why));
     }
     private void forget(){
