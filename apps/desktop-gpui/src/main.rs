@@ -44,6 +44,7 @@ mod shell;
 mod sso_ui;
 mod ssh;
 mod sftp_files;
+mod ssh_persist;
 mod ssh_signals;
 mod ssh_term;
 mod theme;
@@ -2889,6 +2890,8 @@ impl Client {
                 launch.open_files = true;
             }
         }
+        // De quién es la sesión que queda abierta en el servidor (ver `ssh_persist`).
+        launch.persist.owner = self.auth.as_ref().map(|a| a.user.id.to_string()).unwrap_or_default();
         let primary = cx
             .windows()
             .into_iter()
@@ -8462,6 +8465,10 @@ fn main() {
                 on_password_ok: None,
                 direct_addr: None,
                 persist_key: None,
+                persist: ssh_persist::Persist {
+                    owner: std::env::var("AGENTDESK_SSH_DEMO_OWNER").unwrap_or_default(),
+                    adopt: false,
+                },
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
@@ -8971,8 +8978,26 @@ impl Client {
                 })
                 .collect();
         }
+        // Recientes de ejemplo de todos los tipos, distintas del historial por ID: Inicio y
+        // Dispositivos (AGENTDESK_DEMO_PAGE=recents) tienen que mostrar esta misma lista.
+        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| v == "home" || v == "recents") {
+            use crate::config::{RecentConn, RecentTarget};
+            let now = crate::config::now_unix();
+            let dev = |n: &str| self.devices.iter().find(|d| d.hostname == n).map(|d| d.id).unwrap_or_default();
+            self.cfg.recent = [
+                (RecentTarget::Device { device_id: dev("ADM2") }, "ADM2"),
+                (RecentTarget::Ssh { id: Uuid::from_u128(901) }, "VPS producción"),
+                (RecentTarget::Device { device_id: dev("SERVER01") }, "SERVER01"),
+                (RecentTarget::Rdp { id: Uuid::from_u128(911) }, "Servidor de archivos"),
+                (RecentTarget::Code { code: "731204558".into() }, "NOTEBOOK-CLIENTE"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (target, label))| RecentConn { target, label: label.into(), at: now - 1500 * (i as i64 + 1) })
+            .collect();
+        }
         // Conexiones SSH directas de ejemplo (la demo usa su propio LOCALAPPDATA).
-        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops", "folders", "ctxdev", "ctxlook", "ctxdirect", "listfolders"].contains(&v.as_str())) {
+        if std::env::var("AGENTDESK_DEMO_PAGE").is_ok_and(|v| ["home", "recents", "dssh", "dsshtree", "drdp", "addhub", "drawer", "ai", "notifpop", "sshprops", "folders", "ctxdev", "ctxlook", "ctxdirect", "listfolders"].contains(&v.as_str())) {
             self.cfg.direct_ssh = vec![
                 crate::config::DirectSsh { id: Uuid::from_u128(901), name: "VPS producción".into(), host: "203.0.113.10".into(), port: 22, user: "root".into(), services: Vec::new(), group: None },
                 crate::config::DirectSsh { id: Uuid::from_u128(902), name: "Router borde".into(), host: "10.1.1.1".into(), port: 2222, user: String::new(), services: Vec::new(), group: None },

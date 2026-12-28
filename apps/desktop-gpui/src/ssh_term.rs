@@ -64,6 +64,8 @@ pub struct SshLaunch {
     /// Sesión persistente (tmux en el servidor): con la misma clave se vuelve al mismo lugar
     /// después de un corte o de reiniciar el cliente. `None` = una nueva.
     pub persist_key: Option<String>,
+    /// De quién es la sesión persistente y si se vuelve a las que quedaron abiertas.
+    pub persist: crate::ssh_persist::Persist,
     /// Cliente principal (para leer proxys configurados y abrir/reutilizar túneles compartidos).
     pub client: Option<WeakEntity<crate::Client>>,
     /// Servicios iniciales cargados antes de abrir la pestaña (para SSH directo sin leer `Client` en `new`).
@@ -97,10 +99,14 @@ fn tmux_session(key: &str) -> String {
 /// corriendo. tmux queda «invisible»: sin barra, sin tecla prefijo, sin pantalla alternativa
 /// (el historial queda en la terminal de AgentDesk y la rueda funciona). Sin tmux, el shell
 /// de siempre con un aviso. Corre en `sh` para no depender del shell del usuario (fish, csh).
-fn persistent_shell_cmd(key: &str) -> String {
+///
+/// La sesión queda marcada con `owner` (usuario de AgentDesk) si todavía no tenía dueño.
+fn persistent_shell_cmd(key: &str, owner: &str) -> String {
     let n = tmux_session(key);
+    let o = crate::ssh_persist::safe_owner(owner);
+    let var = crate::ssh_persist::OWNER_VAR;
     format!(
-        "exec sh -c 'N={n}; set -f; \
+        "exec sh -c 'N={n}; O={o}; set -f; \
 if command -v tmux >/dev/null 2>&1; then \
 T=\"tmux -u -L agentdesk -f /dev/null\"; \
 $T has-session -t $N 2>/dev/null || $T new-session -d -s $N 2>/dev/null; \
@@ -109,6 +115,7 @@ for o in \"status off\" \"prefix None\" \"prefix2 None\" \"history-limit 20000\"
 \"allow-passthrough on\" \"focus-events on\" \"set-titles on\" \"set-titles-string #T\" \"bell-action any\" \"visual-bell off\"; do $T set -g $o >/dev/null 2>&1; done; \
 $T set -s escape-time 0 >/dev/null 2>&1; \
 $T show -g terminal-overrides 2>/dev/null | grep -q smcup@ || $T set -ga terminal-overrides \",xterm*:smcup@:rmcup@\" >/dev/null 2>&1; \
+if [ -n \"$O\" ]; then $T show-environment -t $N {var} >/dev/null 2>&1 || $T set-environment -t $N {var} $O >/dev/null 2>&1; fi; \
 exec $T attach -d -t $N; \
 fi; fi; \
 echo \"[AgentDesk] Este servidor no tiene tmux: si se corta la conexion, lo que estaba corriendo se pierde. Instala tmux para sesiones persistentes.\"; \
@@ -126,14 +133,17 @@ enum Cmd {
     Data(u32, Vec<u8>),
     /// Nuevo tamaño (todas las subpestañas comparten el área).
     Resize(u16, u16),
-    /// Cortar; `true` además termina la sesión persistente del servidor.
-    Close(bool),
+    /// Cortar y terminar las sesiones persistentes con estas claves; las demás quedan abiertas
+    /// en el servidor.
+    Close(Vec<String>),
+    /// Qué está corriendo en las sesiones persistentes con estas claves.
+    Probe(Vec<String>, tokio::sync::oneshot::Sender<Option<crate::ssh_persist::Running>>),
     /// Abrir un canal con el subsistema SFTP en esta conexión (para el explorador de archivos).
     OpenSftp(tokio::sync::oneshot::Sender<Result<crate::sftp_files::SftpStream, String>>),
     /// Otra consola en la misma conexión (subpestaña) con su propia sesión de tmux.
     OpenPane(u32, String),
-    /// Cerrar la subpestaña `id` y terminar su sesión de tmux.
-    ClosePane(u32),
+    /// Cerrar la subpestaña `id`; `true` además termina su sesión de tmux.
+    ClosePane(u32, bool),
     /// Subir un archivo al servidor (`nombre`, contenido); responde la ruta completa.
     Upload(String, Vec<u8>, tokio::sync::oneshot::Sender<Result<String, String>>),
 }
@@ -141,6 +151,8 @@ enum Cmd {
 enum Ev {
     Status(String),
     Connected,
+    /// Había sesiones de este usuario abiertas en el servidor: la pestaña vuelve a ellas.
+    Adopted(Vec<(u32, String)>),
     Data(u32, Vec<u8>),
     /// La consola `id` terminó sola (se escribió `exit`) o no se pudo abrir.
     PaneEnded(u32, Option<String>),
@@ -280,6 +292,21 @@ enum Phase {
     Ended(String),
 }
 
+/// Qué se está cerrando: la pestaña entera o una consola (subpestaña).
+#[derive(Clone, Copy, PartialEq)]
+enum CloseWhat {
+    Tab,
+    Pane(u32),
+}
+
+/// Cierre en curso: primero se mira si hay algo corriendo y, si hay, se pregunta.
+#[derive(Clone)]
+enum CloseAsk {
+    Checking(CloseWhat),
+    /// `busy`: consolas con algo corriendo (id y programas). `None` = el servidor no contestó.
+    Ask(CloseWhat, Option<Vec<(u32, String)>>),
+}
+
 pub struct SshTerm {
     launch: SshLaunch,
     phase: Phase,
@@ -299,6 +326,8 @@ pub struct SshTerm {
     uploading: usize,
     /// Hubo un aviso: la ventana de pestañas pide atención (parpadea en la barra de tareas).
     want_attention: bool,
+    /// Se pidió cerrar y falta saber (o decidir) qué hacer con lo que está corriendo.
+    close_ask: Option<CloseAsk>,
     /// El canal real hacia la sesión SSH (se crea al conectar).
     live_tx: Option<mpsc::UnboundedSender<Cmd>>,
     cols: usize,
@@ -366,6 +395,8 @@ impl SshTerm {
             .filter(|k| !k.is_empty())
             .collect();
         if keys.is_empty() {
+            // Pestaña nueva: si este usuario dejó algo abierto en el servidor, vuelve a eso.
+            launch.persist.adopt = launch.command.is_none() && !launch.persist.owner.is_empty();
             keys.push(new_persist_key());
         }
         launch.persist_key = keys.first().cloned();
@@ -393,6 +424,7 @@ impl SshTerm {
             toast: None,
             uploading: 0,
             want_attention: false,
+            close_ask: None,
             live_tx: None,
             cols: 100,
             rows: 30,
@@ -1147,16 +1179,204 @@ impl SshTerm {
         rows.hash(&mut hasher);
         Some((hasher.finish(), BG, rows))
     }
-    /// Cierra la pestaña. `end_remote` también termina la sesión persistente del servidor
-    /// (cerrar a propósito); sin eso queda viva para volver (p. ej. al reiniciar el cliente).
-    pub fn finish_with(&mut self, end_remote: bool) {
+    /// Cierra la pestaña y termina en el servidor las sesiones persistentes `kill`; las demás
+    /// quedan abiertas para volver.
+    fn finish_with(&mut self, kill: Vec<String>) {
         if let Some(tx) = &self.live_tx {
-            let _ = tx.send(Cmd::Close(end_remote));
+            let _ = tx.send(Cmd::Close(kill));
         }
+        self.close_ask = None;
         self.closed = true;
     }
+    /// Cierra la pestaña y termina todas sus sesiones, sin preguntar.
     pub fn finish(&mut self) {
-        self.finish_with(true);
+        if self.closed {
+            return;
+        }
+        self.finish_with(self.panes.iter().map(|p| p.key.clone()).collect());
+    }
+
+    /// ¿Conectada y con sesiones que pueden quedar abiertas en el servidor?
+    fn can_probe(&self) -> bool {
+        self.phase == Phase::Live && self.reconnecting.is_none() && self.live_tx.is_some() && self.launch.command.is_none()
+    }
+
+    /// Cerrar la pestaña: si no hay nada corriendo se cierra sola (y termina la sesión del
+    /// servidor); si hay algo, pregunta si dejarlo abierto. Devuelve `true` si ya se cerró.
+    pub fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.closed {
+            return true;
+        }
+        if self.can_probe() {
+            self.check_close(CloseWhat::Tab, cx);
+            return false;
+        }
+        if self.launch.command.is_some() {
+            self.finish();
+        } else {
+            // Sin conexión no se puede saber qué quedó corriendo: no se toca, y la próxima vez
+            // se vuelve a esa sesión.
+            self.finish_with(Vec::new());
+        }
+        true
+    }
+
+    /// Se pidió cerrar y todavía se está revisando o preguntando.
+    pub fn is_closing(&self) -> bool {
+        self.close_ask.is_some() && self.can_probe()
+    }
+
+    /// Está mostrando la pregunta de cierre.
+    pub fn is_asking(&self) -> bool {
+        self.is_closing() && matches!(self.close_ask, Some(CloseAsk::Ask(..)))
+    }
+
+    pub fn cancel_close(&mut self, cx: &mut Context<Self>) {
+        self.close_ask = None;
+        self.want_focus = true;
+        cx.notify();
+    }
+
+    /// Pregunta al servidor qué hay corriendo en lo que se quiere cerrar.
+    fn check_close(&mut self, what: CloseWhat, cx: &mut Context<Self>) {
+        if self.close_ask.is_some() {
+            return;
+        }
+        let Some(tx) = self.live_tx.clone() else { return };
+        let keys = self.panes.iter().filter(|p| what == CloseWhat::Tab || what == CloseWhat::Pane(p.id)).map(|p| p.key.clone()).collect();
+        self.close_ask = Some(CloseAsk::Checking(what));
+        self.show_toast("Revisando si hay algo corriendo…", false, cx);
+        let (rtx, rrx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Cmd::Probe(keys, rtx));
+        let wait = crate::host::runtime().spawn(async move { tokio::time::timeout(Duration::from_secs(4), rrx).await });
+        cx.spawn(async move |this, cx| {
+            // Sin respuesta (demora, corte o respuesta incompleta) = no se sabe: se pregunta.
+            let running = wait.await.ok().and_then(|r| r.ok()).and_then(|r| r.ok()).flatten();
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.close_ask, Some(CloseAsk::Checking(w)) if w == what) {
+                    this.on_probe(what, running, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_probe(&mut self, what: CloseWhat, running: Option<crate::ssh_persist::Running>, cx: &mut Context<Self>) {
+        self.toast = None;
+        if !self.can_probe() {
+            // Se cortó mientras se revisaba: la sesión del servidor no se toca.
+            match what {
+                CloseWhat::Tab => self.finish_with(Vec::new()),
+                CloseWhat::Pane(_) => self.close_ask = None,
+            }
+            cx.notify();
+            return;
+        }
+        let busy = running.map(|r| {
+            self.panes
+                .iter()
+                .filter(|p| what == CloseWhat::Tab || what == CloseWhat::Pane(p.id))
+                .filter_map(|p| r.get(&tmux_session(&p.key)).filter(|v| !v.is_empty()).map(|v| (p.id, v.join(", "))))
+                .collect::<Vec<_>>()
+        });
+        if busy.as_ref().is_some_and(|b| b.is_empty()) {
+            self.resolve_close(what, &[], cx);
+            return;
+        }
+        self.close_ask = Some(CloseAsk::Ask(what, busy));
+        self.want_focus = true;
+        cx.notify();
+    }
+
+    /// Respuesta a la pregunta: dejar abierto lo que está corriendo, o terminar todo.
+    fn answer_close(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(CloseAsk::Ask(what, busy)) = self.close_ask.take() else { return };
+        let keep: Vec<u32> = match (keep, busy) {
+            (false, _) => Vec::new(),
+            // Las consolas sin nada corriendo se cierran igual.
+            (true, Some(b)) => b.into_iter().map(|(id, _)| id).collect(),
+            (true, None) => self.panes.iter().map(|p| p.id).collect(),
+        };
+        self.resolve_close(what, &keep, cx);
+    }
+
+    /// Cierra; las consolas `keep` siguen abiertas en el servidor y las demás terminan.
+    fn resolve_close(&mut self, what: CloseWhat, keep: &[u32], cx: &mut Context<Self>) {
+        self.close_ask = None;
+        match what {
+            CloseWhat::Tab => {
+                let kill = self.panes.iter().filter(|p| !keep.contains(&p.id)).map(|p| p.key.clone()).collect();
+                self.finish_with(kill);
+            }
+            CloseWhat::Pane(id) => self.drop_pane(id, !keep.contains(&id), cx),
+        }
+        cx.notify();
+    }
+
+    /// La pregunta al cerrar con algo corriendo.
+    fn render_close_ask(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.is_asking() {
+            return None;
+        }
+        let Some(CloseAsk::Ask(what, busy)) = &self.close_ask else { return None };
+        let user = &self.launch.user;
+        let host = &self.launch.hostname;
+        let mut list = div().flex().flex_col().gap(px(4.));
+        for (id, progs) in busy.iter().flatten() {
+            let n = self.panes.iter().position(|x| x.id == *id).unwrap_or(0) + 1;
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(Icon::new(IconName::SquareTerminal).size(px(13.)).text_color(rgb(p.accent)))
+                    .when(self.panes.len() > 1, |d| d.child(div().flex_none().text_color(rgb(p.muted)).child(format!("Consola {n}"))))
+                    .child(div().min_w_0().truncate().font_family(MONO).child(progs.clone())),
+            );
+        }
+        let title = if busy.is_some() { "Hay algo corriendo. ¿Dejás la sesión abierta?" } else { "¿Dejás la sesión abierta?" };
+        let mut text = String::new();
+        if busy.is_none() {
+            text.push_str("El servidor no contestó si hay algo corriendo. ");
+        }
+        text.push_str(&format!("Si la dejás abierta, sigue en {host} y la próxima vez que te conectes como {user} volvés al mismo lugar."));
+        if *what == CloseWhat::Tab && busy.as_ref().is_some_and(|b| b.len() < self.panes.len()) {
+            text.push_str(" Las consolas sin nada corriendo se cierran.");
+        }
+        Some(
+            div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x090B0ECC)).child(
+                floating(p)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .w(px(480.))
+                    .p(px(20.))
+                    .text_color(rgb(p.text))
+                    .child(div().text_sm().font_semibold().child(title))
+                    .child(list)
+                    .child(div().text_xs().text_color(rgb(p.muted)).child(text))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                ghost_btn("ssh-close-cancel", None, "Cancelar", p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_close(cx))),
+                            )
+                            .child(
+                                ghost_btn("ssh-close-kill", Some(IconName::X), "Terminar y cerrar", p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer_close(false, cx))),
+                            )
+                            .child(
+                                primary_btn("ssh-close-keep", Some(IconName::Unlink), "Dejar abierta", p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer_close(true, cx))),
+                            ),
+                    ),
+            ),
+        )
     }
 
     /// Lo necesario para volver a abrir esta pestaña al reiniciar el cliente.
@@ -1170,10 +1390,11 @@ impl SshTerm {
         }
         // Las claves de todas las subpestañas, separadas por coma (la primera es la principal).
         let key = self.panes.iter().map(|p| p.key.as_str()).collect::<Vec<_>>().join(",");
+        let owner = self.launch.persist.owner.clone();
         Some(if self.launch.direct_addr.is_some() {
-            crate::session_restore::SavedTab::DirectSsh { entry_id: self.launch.device_id, user: self.launch.user.clone(), persist_key: key }
+            crate::session_restore::SavedTab::DirectSsh { entry_id: self.launch.device_id, user: self.launch.user.clone(), persist_key: key, owner }
         } else {
-            crate::session_restore::SavedTab::Ssh { device_id: self.launch.device_id, user: self.launch.user.clone(), persist_key: key }
+            crate::session_restore::SavedTab::Ssh { device_id: self.launch.device_id, user: self.launch.user.clone(), persist_key: key, owner }
         })
     }
 
@@ -1289,6 +1510,7 @@ impl SshTerm {
                                 this.retries = 0;
                                 this.reconnecting = None;
                                 this.was_live = true;
+                                this.launch.persist.adopt = false;
                                 this.phase = Phase::Live;
                                 this.live_since.get_or_insert_with(Instant::now);
                                 this.bar_seen = Instant::now();
@@ -1297,6 +1519,16 @@ impl SshTerm {
                                 if std::mem::take(&mut this.launch.open_files) {
                                     this.open_files(cx);
                                 }
+                            }
+                            Ev::Adopted(list) => {
+                                this.adopt(list);
+                                let n = this.panes.len();
+                                let msg = if n == 1 {
+                                    "Volviste a la sesión que habías dejado abierta".to_string()
+                                } else {
+                                    format!("Volviste a las {n} consolas que habías dejado abiertas")
+                                };
+                                this.show_toast(&msg, false, cx);
                             }
                             Ev::Data(id, d) => {
                                 this.rx_bytes += d.len() as u64;
@@ -1705,14 +1937,34 @@ impl SshTerm {
         self.select_pane(self.panes.len() - 1, cx);
     }
 
-    /// Cierra la subpestaña `idx` (y su sesión de tmux). La última no: se cierra la pestaña.
+    /// La pestaña pasa a mostrar las sesiones que este usuario había dejado abiertas.
+    fn adopt(&mut self, list: Vec<(u32, String)>) {
+        self.panes = list.into_iter().map(|(id, k)| Pane::new(id, k, self.cmd_tx.clone(), self.cols, self.rows)).collect();
+        self.next_pane = self.panes.iter().map(|p| p.id + 1).max().unwrap_or(0);
+        self.active = 0;
+        self.launch.persist_key = self.panes.first().map(|p| p.key.clone());
+    }
+
+    /// Cierra la subpestaña `idx`; si tiene algo corriendo, antes pregunta si dejarla abierta
+    /// en el servidor. La última no: se cierra la pestaña.
     fn close_pane(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 || idx >= self.panes.len() {
             return;
         }
-        let p = self.panes.remove(idx);
+        let id = self.panes[idx].id;
+        if self.can_probe() {
+            self.check_close(CloseWhat::Pane(id), cx);
+        } else {
+            self.drop_pane(id, true, cx);
+        }
+    }
+
+    /// Saca la subpestaña `id`; `kill` termina también su sesión de tmux.
+    fn drop_pane(&mut self, id: u32, kill: bool, cx: &mut Context<Self>) {
+        let Some(idx) = self.panes.iter().position(|p| p.id == id).filter(|_| self.panes.len() > 1) else { return };
+        self.panes.remove(idx);
         if let Some(tx) = &self.live_tx {
-            let _ = tx.send(Cmd::ClosePane(p.id));
+            let _ = tx.send(Cmd::ClosePane(id, kill));
         }
         if idx < self.active || self.active >= self.panes.len() {
             self.active = self.active.saturating_sub(1).min(self.panes.len() - 1);
@@ -1848,6 +2100,16 @@ impl SshTerm {
         }
         let k = &ev.keystroke;
         let m = &k.modifiers;
+        if self.is_asking() {
+            // La pregunta de cierre está a la vista: nada de esto va al servidor.
+            match k.key.as_str() {
+                "enter" => self.answer_close(true, cx),
+                "escape" => self.cancel_close(cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
         if m.control && m.shift {
             match k.key.as_str() {
                 "c" => {
@@ -2276,10 +2538,18 @@ async fn run_ssh(
         }));
     }
     // 3) Una consola (canal con pty y tmux) por subpestaña, todas en esta conexión.
+    let mut panes = panes;
+    if l.persist.adopt {
+        let found = kept_sessions(&session, &l.persist.owner).await;
+        if !found.is_empty() {
+            panes = found.into_iter().take(8).enumerate().map(|(i, k)| (i as u32, k)).collect();
+            let _ = ev.send(Ev::Adopted(panes.clone()));
+        }
+    }
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<(u32, bool)>();
     let mut open: std::collections::HashMap<u32, (String, mpsc::UnboundedSender<PaneCmd>)> = Default::default();
     for (id, key) in panes {
-        let ch = open_pane_channel(&session, &key, l.command.as_deref(), cols, rows).await?;
+        let ch = open_pane_channel(&session, &key, &l.persist.owner, l.command.as_deref(), cols, rows).await?;
         open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
     }
     let _ = ev.send(Ev::Connected);
@@ -2327,7 +2597,7 @@ async fn run_ssh(
                     .await;
                     let _ = reply.send(r);
                 }
-                Some(Cmd::OpenPane(id, key)) => match open_pane_channel(&session, &key, l.command.as_deref(), cur_cols, cur_rows).await {
+                Some(Cmd::OpenPane(id, key)) => match open_pane_channel(&session, &key, &l.persist.owner, l.command.as_deref(), cur_cols, cur_rows).await {
                     Ok(ch) => {
                         open.insert(id, (key, spawn_pane(id, ch, ev.clone(), done_tx.clone())));
                     }
@@ -2335,10 +2605,22 @@ async fn run_ssh(
                         let _ = ev.send(Ev::PaneEnded(id, Some(format!("No se pudo abrir otra consola: {e}"))));
                     }
                 },
-                Some(Cmd::ClosePane(id)) => {
+                Some(Cmd::Probe(keys, reply)) => match session.channel_open_session().await {
+                    Ok(pc) => {
+                        let names: Vec<String> = keys.iter().map(|k| tmux_session(k)).collect();
+                        tokio::spawn(async move {
+                            let out = exec_output(pc, crate::ssh_persist::probe_cmd(&names)).await;
+                            let _ = reply.send(out.and_then(|o| crate::ssh_persist::parse_probe(&o)));
+                        });
+                    }
+                    Err(_) => {
+                        let _ = reply.send(None);
+                    }
+                },
+                Some(Cmd::ClosePane(id, kill)) => {
                     if let Some((key, t)) = open.remove(&id) {
                         let _ = t.send(PaneCmd::Close);
-                        if l.command.is_none() {
+                        if kill && l.command.is_none() {
                             kill_pane_session(&session, &key).await;
                         }
                     }
@@ -2356,7 +2638,7 @@ async fn run_ssh(
                 Some(Cmd::Close(kill)) => {
                     for (key, t) in open.values() {
                         let _ = t.send(PaneCmd::Close);
-                        if kill && l.command.is_none() {
+                        if kill.contains(key) && l.command.is_none() {
                             kill_pane_session(&session, key).await;
                         }
                     }
@@ -2395,6 +2677,7 @@ enum PaneCmd {
 async fn open_pane_channel(
     session: &russh::client::Handle<Handler>,
     key: &str,
+    owner: &str,
     command: Option<&str>,
     cols: u32,
     rows: u32,
@@ -2406,7 +2689,7 @@ async fn open_pane_channel(
     } else if key.is_empty() {
         ch.request_shell(false).await?;
     } else {
-        ch.exec(false, persistent_shell_cmd(key)).await?;
+        ch.exec(false, persistent_shell_cmd(key, owner)).await?;
     }
     Ok(ch)
 }
@@ -2450,6 +2733,34 @@ fn spawn_pane(
         let _ = done.send((id, ok));
     });
     tx
+}
+
+/// Corre un comando corto en otro canal y devuelve su salida; `None` si falló o tardó.
+async fn exec_output(mut ch: russh::Channel<russh::client::Msg>, cmd: String) -> Option<String> {
+    ch.exec(true, cmd).await.ok()?;
+    let mut out = Vec::new();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while let Some(m) = ch.wait().await {
+            match m {
+                russh::ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                russh::ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Sesiones que `owner` dejó abiertas en esta cuenta del servidor y que no se están viendo en
+/// ninguna pestaña (de esta PC o de otra).
+async fn kept_sessions(session: &russh::client::Handle<Handler>, owner: &str) -> Vec<String> {
+    let Ok(ch) = session.channel_open_session().await else { return Vec::new() };
+    let out = exec_output(ch, crate::ssh_persist::list_cmd(owner)).await.unwrap_or_default();
+    // Una pestaña de acá que se está reconectando tampoco está «viendo» su sesión: es de ella.
+    let mine = crate::session_restore::open_persist_keys();
+    crate::ssh_persist::parse_list(&out).into_iter().filter(|k| !mine.contains(k)).collect()
 }
 
 /// Termina la sesión de tmux de una consola (cerrar a propósito).
@@ -2809,7 +3120,9 @@ impl Render for SshTerm {
             })
             .child(
                 crate::session_info::end_btn("ssh-end", "Desconectar", bp).on_click(cx.listener(|this, _, _, cx| {
-                    this.finish();
+                    this.ssh_pop = None;
+                    this.services_open = false;
+                    this.request_close(cx);
                     cx.notify();
                 })),
             );
@@ -3213,6 +3526,7 @@ impl Render for SshTerm {
         let strip = (self.phase == Phase::Live).then(|| self.render_panes_strip(p, cx));
         let bar_pop = self.render_bar_pop(cx);
         let live = self.phase == Phase::Live;
+        let close_ask = self.render_close_ask(p, cx);
 
         div()
             .id("ssh-term")
@@ -3244,6 +3558,7 @@ impl Render for SshTerm {
             .when_some(proxies_pop, |d, pop| d.child(pop))
             .when_some(bar_pop, |d, pop| d.child(pop))
             .when_some(self.copilot.clone(), |d, c| d.child(c))
+            .when_some(close_ask, |d, a| d.child(a))
     }
 }
 
@@ -3276,6 +3591,7 @@ mod tests {
                 on_password_ok: None,
                 direct_addr: None,
                 persist_key: None,
+                persist: Default::default(),
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
@@ -3303,7 +3619,7 @@ mod tests {
                         }
                     }
                     Ev::Closed(e) | Ev::Lost(e) | Ev::AuthFailed(e) | Ev::Fatal(e) | Ev::NeedDevicePassword(e) => panic!("{e}"),
-                    Ev::Status(_) | Ev::PaneEnded(..) => {}
+                    Ev::Status(_) | Ev::PaneEnded(..) | Ev::Adopted(_) => {}
                 }
                 let text: String = term
                     .grid()
@@ -3315,7 +3631,7 @@ mod tests {
                 }
             }
             assert!(connected);
-            tx.send(Cmd::Close(true)).unwrap();
+            tx.send(Cmd::Close(Vec::new())).unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
         });
     }
@@ -3327,10 +3643,14 @@ mod tests {
         cmd: &str,
         want: &str,
     ) -> (mpsc::UnboundedSender<Cmd>, tokio::task::JoinHandle<Result<(), SshErr>>) {
-        let l = SshLaunch {
+        persistent_round_as(key, "", cmd, want).await
+    }
+
+    fn demo_launch(key: &str, owner: &str) -> SshLaunch {
+        SshLaunch {
             device_id: Uuid::nil(),
             hostname: "demo".into(),
-                tab_label: String::new(),
+            tab_label: String::new(),
             public_code: "DEMO".into(),
             user: "juan".into(),
             device_password: None,
@@ -3345,13 +3665,23 @@ mod tests {
             on_password_ok: None,
             direct_addr: None,
             persist_key: Some(key.into()),
+            persist: crate::ssh_persist::Persist { owner: owner.into(), adopt: false },
             client: None,
             initial_services: Vec::new(),
             open_files: false,
             command: None,
             sftp_command: None,
             pve_guest: None,
-        };
+        }
+    }
+
+    async fn persistent_round_as(
+        key: &str,
+        owner: &str,
+        cmd: &str,
+        want: &str,
+    ) -> (mpsc::UnboundedSender<Cmd>, tokio::task::JoinHandle<Result<(), SshErr>>) {
+        let l = demo_launch(key, owner);
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, key.to_string())], 80, 24, rx, etx));
@@ -3394,7 +3724,7 @@ mod tests {
             task.abort();
             tokio::time::sleep(Duration::from_millis(800)).await;
             let (tx, task) = persistent_round(&key, "echo vuelta_$MARCA\r", "vuelta_persiste_42").await;
-            tx.send(Cmd::Close(true)).unwrap();
+            tx.send(Cmd::Close(vec![key.clone()])).unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
             let out = std::process::Command::new("sh")
                 .arg("-c")
@@ -3406,6 +3736,76 @@ mod tests {
         });
     }
 
+
+    /// Dejar abierta y volver: la sesión en uso se detecta, sin matarla queda en el servidor, la
+    /// encuentra solo su dueño (otro usuario de AgentDesk o de Linux, no) y nunca si alguien la
+    /// está viendo. Mismo sshd con tmux, y otro usuario de Linux `ana` con la misma contraseña.
+    #[::core::prelude::v1::test]
+    #[ignore]
+    fn ssh_keep_open_and_adopt_by_owner() {
+        async fn connect(user: &str) -> russh::client::Handle<Handler> {
+            let mut s = russh::client::connect(
+                Arc::new(russh::client::Config::default()),
+                "127.0.0.1:2222",
+                Handler { known: None, seen: Arc::new(Mutex::new(None)) },
+            )
+            .await
+            .unwrap();
+            assert!(s.authenticate_password(user, "test1234").await.unwrap().success());
+            s
+        }
+        async fn probe(tx: &mpsc::UnboundedSender<Cmd>, key: &str) -> Option<Vec<String>> {
+            let (rtx, rrx) = tokio::sync::oneshot::channel();
+            tx.send(Cmd::Probe(vec![key.into()], rtx)).unwrap();
+            rrx.await.unwrap().expect("sin respuesta").remove(&tmux_session(key))
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let key = new_persist_key();
+            let (owner, other) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+            let (juan, ana) = (connect("juan").await, connect("ana").await);
+            let (tx, task) = persistent_round_as(&key, &owner, "echo listo_$((1+1))\r", "listo_2").await;
+            assert_eq!(probe(&tx, &key).await, Some(vec![]), "el shell solo no es algo corriendo");
+            assert_eq!(probe(&tx, "noexiste").await, None);
+            tx.send(Cmd::Data(0, b"MARCA=sigue_$((40+2)); sleep 987\r".to_vec())).unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(probe(&tx, &key).await, Some(vec!["sleep 987".to_string()]));
+            assert!(kept_sessions(&juan, &owner).await.is_empty(), "alguien la está viendo");
+
+            // Dejarla abierta.
+            tx.send(Cmd::Close(Vec::new())).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!(kept_sessions(&juan, &owner).await, vec![key.clone()]);
+            assert!(kept_sessions(&juan, &other).await.is_empty(), "la ve otro usuario de AgentDesk");
+            assert!(kept_sessions(&juan, "").await.is_empty());
+            assert!(kept_sessions(&ana, &owner).await.is_empty(), "la ve otro usuario de Linux");
+
+            // Una pestaña nueva (otra clave) vuelve a ella, con lo que estaba corriendo.
+            let mut l = demo_launch(&new_persist_key(), &owner);
+            l.persist.adopt = true;
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (etx, mut erx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, new_persist_key())], 80, 24, rx, etx));
+            let mut adopted = None;
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), erx.recv()).await.expect("timeout").expect("canal") {
+                    Ev::Adopted(v) => adopted = Some(v),
+                    Ev::Connected => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(adopted, Some(vec![(0, key.clone())]));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(probe(&tx, &key).await, Some(vec!["sleep 987".to_string()]));
+
+            // Terminar: no queda nada para volver.
+            tx.send(Cmd::Close(vec![key.clone()])).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(kept_sessions(&juan, &owner).await.is_empty());
+        });
+    }
 
     /// Subpestañas, subida de archivos y avisos por la misma conexión (mismo sshd con tmux):
     /// otra consola con su tmux, `Upload` guarda en ~/.agentdesk/pegadas con permiso 600, la
@@ -3435,6 +3835,7 @@ mod tests {
                 on_password_ok: None,
                 direct_addr: None,
                 persist_key: None,
+                persist: Default::default(),
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,
@@ -3506,7 +3907,7 @@ mod tests {
             });
 
             // Cerrar la subpestaña termina su tmux; la otra sigue.
-            tx.send(Cmd::ClosePane(1)).unwrap();
+            tx.send(Cmd::ClosePane(1, true)).unwrap();
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let has = |k: &str| {
                 std::process::Command::new("sh")
@@ -3518,7 +3919,7 @@ mod tests {
             };
             assert!(!has(&k1), "la sesión de tmux de la subpestaña sigue viva");
             assert!(has(&k0), "la consola principal se cerró");
-            tx.send(Cmd::Close(true)).unwrap();
+            tx.send(Cmd::Close(vec![k0.clone()])).unwrap();
             let _ = tokio::time::timeout(Duration::from_secs(8), task).await;
             assert!(!has(&k0));
         });
