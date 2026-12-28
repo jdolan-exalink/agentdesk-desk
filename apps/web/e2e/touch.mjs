@@ -295,11 +295,60 @@ async function logon({ page, log }) {
   check(!(await page.content()).includes('win-buena'), 'se puede borrar y la contraseña no queda en la página');
 }
 
+/** «Entrar solo al conectar»: entra al llegar, una vez por conexión, y se pausa si Windows no abre. */
+async function alone({ page, log }) {
+  const count = (t) => log().split('\n').filter((l) => l.startsWith(t)).length;
+  const toast = (t) => until(async () => (await page.textContent('#toast')).includes(t), `aviso «${t}»`);
+  const connect = async () => {
+    await page.reload();
+    await page.waitForSelector('#pw-dialog[open]');
+    await page.fill('#pw-input', 'buena');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.agentdeskSession && window.agentdeskSession.hasImage, null, { timeout: 15000 });
+  };
+  const save = async (pass, option) => {
+    await page.locator('#logon-edit:visible, #logon:visible').last().tap();
+    await page.fill('#logon-user', 'vero');
+    if (pass) await page.fill('#logon-pass', pass);
+    await page.locator('#logon-auto').setChecked(option);
+    await page.locator('#logon-ok').tap();
+  };
+  await page.waitForSelector('#logon:not([hidden])');
+  await page.locator('#logon').tap();
+  check(!(await page.isChecked('#logon-auto')), 'entrar solo viene apagado');
+  if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'entrar-solo.png') });
+  await page.locator('#logon-dialog [data-cancel]').tap();
+  await save('win-vieja', true);
+  await page.waitForSelector('#confirm-dialog[open]');
+  await page.locator('#confirm-dialog button[value=cancel]').tap();
+  check(count('LOGON use auto=false') === 1, 'guardar y entrar cuenta como un toque');
+
+  await connect();
+  await page.waitForSelector('#confirm-dialog[open]');
+  check(count('LOGON use auto=true') === 1 && (await page.textContent('#confirm-text')).includes('en pausa'), 'entra solo al conectar; si Windows no abre, avisa que queda en pausa');
+  await page.locator('#confirm-dialog button[value=cancel]').tap();
+  await connect();
+  await toast('Entrar solo está en pausa');
+  await sleep(800);
+  check(count('LOGON signin') === 2 && count('LOGON rearm') === 0, 'en pausa no vuelve a probar la contraseña vieja');
+
+  await save('win-buena', true);
+  await toast('Sesión de Windows iniciada');
+  await connect();
+  await toast('Sesión de Windows iniciada');
+  await until(() => count('LOGON rearm') === 1, 'habilitar la próxima');
+  check(count('LOGON use auto=true') === 2, 'con la contraseña corregida entra solo');
+  await page.evaluate(() => window.agentdeskSession.logon.onMessage('winlogon-state', JSON.stringify({ screen: 'locked', user: 'SRV01\\vero', asks_user: false, can_type: true })));
+  await page.waitForSelector('#logon:not([hidden])');
+  await sleep(500);
+  check(count('LOGON signin') === 4, 'si se bloquea durante la sesión no vuelve a entrar solo');
+}
+
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
 let failed = 0;
 const port = 9000 + Math.floor(Math.random() * 900);
 // Escenarios independientes, en paralelo.
-await Promise.all([['teclado', {}, keyboard], ['gestos', {}, gestures], ['bloqueado', { FAKE_LOCKED: '1' }, locked], ['entrar', { FAKE_LOGON: '1' }, logon]].map(([name, env, run], i) =>
+await Promise.all([['teclado', {}, keyboard], ['gestos', {}, gestures], ['bloqueado', { FAKE_LOCKED: '1' }, locked], ['entrar', { FAKE_LOGON: '1' }, logon], ['entrar solo', { FAKE_LOGON: '1' }, alone]].map(([name, env, run], i) =>
   scenario(browser, port + i, env, run).catch((e) => { failed++; console.error(`✗ [${name}]`, e.message); })));
 await browser.close();
 process.exitCode = failed ? 1 : 0;

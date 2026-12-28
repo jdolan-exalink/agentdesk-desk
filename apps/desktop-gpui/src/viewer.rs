@@ -1747,7 +1747,7 @@ impl RemoteSession {
                     self.remote_cursor = Some((x, y, visible, shape));
                 }
                 TunnelEvent::RecordAnswer(action) => self.on_record_answer(&action),
-                TunnelEvent::Logon(action, json) => self.on_logon_message(&action, &json),
+                TunnelEvent::Logon(action, json) => self.on_logon_message(&action, &json, cx),
                 TunnelEvent::Switch(action) => match (action.as_str(), self.switched.as_mut()) {
                     (agentdesk_protocol::SWITCH_READY_ACTION, _) => self.switch_ready = true,
                     (agentdesk_protocol::SWITCH_OK_ACTION, Some(sw)) => {
