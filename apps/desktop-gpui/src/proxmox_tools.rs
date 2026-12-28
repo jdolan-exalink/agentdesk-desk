@@ -64,7 +64,7 @@ impl Client {
         let Some(cmd) = proxmox::node_shell_cmd(&inv, &e.user, &node) else { return };
         let sftp = proxmox::node_sftp_cmd(&inv, &e.user, &node).flatten();
         let label = format!("{node} · {}", e.title());
-        self.open_pve_shell(id, node.clone(), label, cmd, sftp, files, cx);
+        self.open_pve_shell(id, node.clone(), label, cmd, sftp, files, None, cx);
     }
 
     /// Archivos de un contenedor (sftp-server adentro, por `pct exec`).
@@ -74,7 +74,7 @@ impl Client {
         let Some(g) = inv.guests.iter().find(|g| g.vmid == vmid).cloned() else { return };
         let (Some(term), Some(sftp)) = (proxmox::terminal_cmd(&inv, &e.user, &g), proxmox::lxc_sftp_cmd(&inv, &e.user, &g)) else { return };
         let title = if g.name.is_empty() { format!("LXC {vmid}") } else { g.name.clone() };
-        self.open_pve_shell(id, title.clone(), format!("{title} · {vmid}"), Some(term), Some(sftp), true, cx);
+        self.open_pve_shell(id, title.clone(), format!("{title} · {vmid}"), Some(term), Some(sftp), true, Some(vmid), cx);
     }
 
     fn pve_node_power(&mut self, id: Uuid, node: String, what: &'static str, cx: &mut Context<Self>) {
@@ -105,7 +105,7 @@ impl Client {
             cx.notify();
             return;
         };
-        self.open_pve_shell(id, title.clone(), title, Some(cmd), None, false, cx);
+        self.open_pve_shell(id, title.clone(), title, Some(cmd), None, false, None, cx);
     }
 
     pub fn render_pve_node_menu(
@@ -364,6 +364,7 @@ impl Client {
                 open_files: false,
                 command: None,
                 sftp_command: None,
+                pve_guest: None,
             };
             self.open_ssh_tab(launch, cx);
         }

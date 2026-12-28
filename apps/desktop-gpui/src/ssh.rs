@@ -361,6 +361,7 @@ impl Client {
             open_files: false,
             command: None,
             sftp_command: None,
+            pve_guest: None,
         };
         // El diálogo se cierra ya y la contraseña de la cuenta no queda en memoria del formulario.
         self.ssh_prompt = None;
@@ -470,6 +471,7 @@ impl Client {
             open_files: false,
             command: None,
             sftp_command: None,
+            pve_guest: None,
         };
         if user.is_empty() {
             self.open_ssh_tab(launch, cx);
@@ -608,6 +610,7 @@ impl Client {
             open_files: false,
             command: None,
             sftp_command: None,
+            pve_guest: None,
         };
         self.open_ssh_tab(launch, cx);
     }
