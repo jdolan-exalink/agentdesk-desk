@@ -105,4 +105,28 @@ impl Client {
             RecentTarget::Rdp { id } => self.open_direct_rdp(id, cx),
         }
     }
+
+    /// «Solo ver» en una reciente. SSH y RDP directos no tienen ese modo: no hace nada.
+    pub fn view_recent(&mut self, target: RecentTarget, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            RecentTarget::Device { device_id } => self.start_managed_session(device_id, None, false, label, cx),
+            RecentTarget::Code { code } => self.initiate_connect_by_id(code, false, Some(window), cx),
+            RecentTarget::Ssh { .. } | RecentTarget::Rdp { .. } => {}
+        }
+    }
+
+    /// «Archivos» en una reciente. RDP directo no tiene explorador propio: no hace nada.
+    pub fn open_recent_files(&mut self, target: RecentTarget, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            RecentTarget::Device { device_id } => {
+                self.start_managed_session_with_panel(device_id, None, true, label, Some("files"), cx)
+            }
+            RecentTarget::Code { code } => {
+                self.pending_viewer_panel = Some("files");
+                self.initiate_connect_by_id(code, true, Some(window), cx);
+            }
+            RecentTarget::Ssh { id } => self.open_direct_ssh_files(id, cx),
+            RecentTarget::Rdp { .. } => {}
+        }
+    }
 }
