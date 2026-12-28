@@ -359,6 +359,7 @@ impl Client {
                 on_password_ok: None,
                 direct_addr: Some(addr),
                 persist_key: None,
+                persist: Default::default(),
                 client: Some(cx.entity().downgrade()),
                 initial_services: Vec::new(),
                 open_files: false,

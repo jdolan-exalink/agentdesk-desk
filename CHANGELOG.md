@@ -4,9 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.4.28 — sin publicar
+## 0.4.28 — 2026-12-28
 
 - Inicio: «Recientes» muestra las mismas últimas conexiones que Dispositivos, también las SSH y RDP. Antes solo contaba las hechas escribiendo un ID, así que quedaba con conexiones viejas.
+- Terminal SSH: al desconectar, si hay algo corriendo AgentDesk te muestra qué es y pregunta si dejás la sesión abierta en el servidor. Si no hay nada corriendo, se cierra sola. Vale para la pestaña, para cada consola y para la ventana entera.
+- Al volver a conectarte al mismo servidor con el mismo usuario, volvés a la sesión que dejaste abierta, con todas sus consolas, también desde otra PC con tu cuenta de AgentDesk.
+- Cada uno ve solo lo suyo: no se ofrecen las sesiones de otro usuario de Linux ni las de otro técnico que entre con la misma cuenta (por ejemplo, root).
+- Si se corta la conexión y cerrás la pestaña, la sesión queda en el servidor y volvés a ella la próxima vez. El servidor necesita tener tmux instalado, como hasta ahora.
 
 ## 0.4.27 — 2026-12-28
 

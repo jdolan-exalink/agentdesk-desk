@@ -44,6 +44,7 @@ mod shell;
 mod sso_ui;
 mod ssh;
 mod sftp_files;
+mod ssh_persist;
 mod ssh_signals;
 mod ssh_term;
 mod theme;
@@ -2889,6 +2890,8 @@ impl Client {
                 launch.open_files = true;
             }
         }
+        // De quién es la sesión que queda abierta en el servidor (ver `ssh_persist`).
+        launch.persist.owner = self.auth.as_ref().map(|a| a.user.id.to_string()).unwrap_or_default();
         let primary = cx
             .windows()
             .into_iter()
@@ -8462,6 +8465,10 @@ fn main() {
                 on_password_ok: None,
                 direct_addr: None,
                 persist_key: None,
+                persist: ssh_persist::Persist {
+                    owner: std::env::var("AGENTDESK_SSH_DEMO_OWNER").unwrap_or_default(),
+                    adopt: false,
+                },
                 client: None,
                 initial_services: Vec::new(),
                 open_files: false,

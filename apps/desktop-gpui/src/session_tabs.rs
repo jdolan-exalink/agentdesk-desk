@@ -171,6 +171,8 @@ pub struct SessionTabs {
     last_attention: usize,
     /// Última vez que se anotaron las pestañas para reabrirlas al reiniciar.
     last_saved: std::time::Instant,
+    /// Se pidió cerrar la ventana y alguna terminal todavía pregunta qué hacer.
+    closing: bool,
     /// Ventana nativa (Windows), para registrar una miniatura por pestaña en la barra.
     #[cfg(windows)]
     hwnd: Option<isize>,
@@ -206,6 +208,7 @@ impl SessionTabs {
             last_title: String::new(),
             last_attention: 0,
             last_saved: std::time::Instant::now() - Duration::from_secs(10),
+            closing: false,
             #[cfg(windows)]
             hwnd: crate::taskbar_tabs::hwnd_of(window),
             #[cfg(windows)]
@@ -322,6 +325,50 @@ impl SessionTabs {
         }
     }
 
+    /// Cerrar la ventana. `true` = ya se puede; `false` = las terminales SSH están viendo si
+    /// tienen algo corriendo (y preguntan): [`Self::drive_closing`] sigue desde ahí.
+    fn request_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut done = true;
+        for t in self.tabs.clone() {
+            if let Tab::Ssh(s) = t {
+                done &= s.update(cx, |s, cx| s.request_close(cx));
+            }
+        }
+        if done {
+            self.finish_all(cx);
+        }
+        self.closing = !done;
+        done
+    }
+
+    /// Cierre de la ventana en curso: muestra la terminal que pregunta y, cuando no queda
+    /// ninguna, termina las demás conexiones. Cancelar una pregunta cancela el cierre.
+    fn drive_closing(&mut self, cx: &mut Context<Self>) {
+        let ssh: Vec<(usize, Entity<SshTerm>)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| match t {
+                Tab::Ssh(s) => Some((i, s.clone())),
+                _ => None,
+            })
+            .collect();
+        if ssh.is_empty() {
+            self.closing = false;
+            self.finish_all(cx);
+        } else if ssh.iter().any(|(_, s)| !s.read(cx).is_closing()) {
+            self.closing = false;
+            for (_, s) in ssh {
+                s.update(cx, |s, cx| s.cancel_close(cx));
+            }
+        } else if !ssh.iter().any(|(i, s)| *i == self.active && s.read(cx).is_asking()) {
+            if let Some((i, _)) = ssh.iter().find(|(_, s)| s.read(cx).is_asking()) {
+                self.active = *i;
+                cx.notify();
+            }
+        }
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let front = window.is_window_active();
         let mut attention = 0;
@@ -356,6 +403,9 @@ impl SessionTabs {
         if self.tabs.len() != before {
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             cx.notify();
+        }
+        if self.closing {
+            self.drive_closing(cx);
         }
         if self.tabs.is_empty() {
             crate::session_restore::report(cx.entity_id().as_u64(), Vec::new());
@@ -495,6 +545,13 @@ impl SessionTabs {
                     cx.notify();
                 }
             }
+            // Terminal SSH: si hay algo corriendo pregunta si dejarlo abierto en el servidor.
+            Tab::Ssh(s) => {
+                if !s.update(cx, |s, cx| s.request_close(cx)) {
+                    self.active = idx;
+                    cx.notify();
+                }
+            }
             t => t.finish(cx),
         }
     }
@@ -550,14 +607,18 @@ pub fn open_session_window(
             let _ = crate::apply_win32_window_branding(window, &title);
             let tabs = (make.take().expect("una sola vez"))(window, cx);
             let host = cx.new(|cx| SessionTabs::new(tabs, primary, window, cx));
-            // Cerrar la ventana con la X termina todas sus conexiones.
+            // Cerrar la ventana con la X termina todas sus conexiones; las terminales SSH con
+            // algo corriendo preguntan antes.
             let weak = host.downgrade();
             window.on_window_should_close(cx, move |_, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.finish_all(cx);
-                    this.unpublish(cx);
-                });
-                true
+                weak.update(cx, |this, cx| {
+                    let done = this.request_close_window(cx);
+                    if done {
+                        this.unpublish(cx);
+                    }
+                    done
+                })
+                .unwrap_or(true)
             });
             host
         },
