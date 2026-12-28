@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.28 — sin publicar
+
+- Inicio: «Recientes» muestra las mismas últimas conexiones que Dispositivos, también las SSH y RDP. Antes solo contaba las hechas escribiendo un ID, así que quedaba con conexiones viejas.
+
 ## 0.4.27 — 2026-12-28
 
 - 🔑 Entrar a Windows: corregido en los equipos que muestran «Presiona Ctrl+Alt+Supr para desbloquear», como los Windows Server. Antes el botón se quedaba en esa pantalla y avisaba que la contraseña estaba mal. Requiere que el equipo remoto se actualice a esta versión.

@@ -1416,7 +1416,8 @@ impl Client {
         // --- Recientes y Sesiones activas, lado a lado para que entren en la
         // ventana por defecto sin barra de desplazamiento ---
         let now = now_unix();
-        let history: Vec<_> = self.cfg.connection_history.iter().take(4).cloned().collect();
+        // La misma lista que «Recientes» de Dispositivos (equipos, ID sueltos, SSH y RDP).
+        let recents = self.recent_items();
         let mut recent_col = div()
             .flex_1()
             .min_w_0()
@@ -1439,7 +1440,7 @@ impl Client {
                         ),
                     ),
             );
-        if history.is_empty() {
+        if recents.is_empty() {
             recent_col = recent_col.child(
                 card(p)
                     .px_4()
@@ -1450,18 +1451,27 @@ impl Client {
             );
         } else {
             let mut list = card(p).flex().flex_col().p(px(4.));
-            for (idx, h) in history.into_iter().enumerate() {
-                let norm = normalize_conn_code(&h.connection_id);
-                let dev = self.devices.iter().find(|d| normalize_conn_code(&d.public_code) == norm).cloned();
-                let online = dev.as_ref().is_some_and(|d| d.status.to_lowercase().contains("online"));
-                let icon = dev
-                    .as_ref()
-                    .map(|d| crate::os_icons::device_os_icon(&d.icon_kind, &d.os_name, &d.kind))
-                    .unwrap_or_else(|| crate::os_icons::device_os_icon("", "windows", "desktop"));
-                let trust = h.is_trust_valid(now);
+            for (idx, r, v) in recents {
+                use crate::config::RecentTarget;
+                let icon = match (&r.target, &v.device) {
+                    (_, Some(d)) => crate::os_icons::device_os_icon(&d.icon_kind, &d.os_name, &d.kind),
+                    (RecentTarget::Ssh { .. }, _) => Icon::new(IconName::SquareTerminal),
+                    (RecentTarget::Rdp { .. }, _) => crate::os_icons::os_logo("windows"),
+                    _ => crate::os_icons::device_os_icon("", "windows", "desktop"),
+                };
+                let dot_col = match v.online {
+                    Some(true) => p.success,
+                    Some(false) => p.faint,
+                    None => p.border,
+                };
+                // Un servidor Linux abre SSH: no tiene «Solo ver». RDP directo solo se controla.
+                let linux_server =
+                    v.device.as_ref().is_some_and(|d| d.kind == "server" && !d.os_name.to_ascii_lowercase().starts_with("windows"));
+                let can_view = !linux_server && matches!(r.target, RecentTarget::Device { .. } | RecentTarget::Code { .. });
+                let can_files = !matches!(r.target, RecentTarget::Rdp { .. });
+                let (t_open, t_ctl, t_view, t_files) = (r.target.clone(), r.target.clone(), r.target.clone(), r.target);
+                let (l_open, l_ctl, l_view, l_files) = (v.label.clone(), v.label.clone(), v.label.clone(), v.label.clone());
                 let gname = SharedString::from(format!("tile-{idx}"));
-                let cid_v = h.connection_id.clone();
-                let cid_f = h.connection_id.clone();
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("recent-tile-{idx}")))
@@ -1476,7 +1486,7 @@ impl Client {
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(p.raised)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.reconnect_from_history(idx, Some(window), cx);
+                            this.open_recent(t_open.clone(), l_open.clone(), window, cx);
                         }))
                         .child(os_tile(icon, 32., false, p))
                         .child(
@@ -1486,7 +1496,7 @@ impl Client {
                                 .flex()
                                 .flex_col()
                                 .gap(px(1.))
-                                .child(div().text_sm().font_semibold().truncate().child(h.hostname.clone()))
+                                .child(div().text_sm().font_semibold().truncate().child(v.label.clone()))
                                 .child(
                                     div()
                                         .flex()
@@ -1494,13 +1504,9 @@ impl Client {
                                         .gap(px(6.))
                                         .text_xs()
                                         .text_color(rgb(p.muted))
-                                        .child(dot(if online { p.success } else { p.faint }))
-                                        .child(div().font_family(MONO).child(group_id(&h.connection_id)))
-                                        .child(div().truncate().text_color(rgb(p.faint)).child(if trust {
-                                            "· reconexión rápida".to_string()
-                                        } else {
-                                            format!("· {}", fmt_elapsed(now - h.last_connected_unix))
-                                        })),
+                                        .child(dot(dot_col))
+                                        .child(div().font_family(MONO).child(v.detail.clone()))
+                                        .child(div().truncate().text_color(rgb(p.faint)).child(format!("· {}", fmt_elapsed(now - v.at)))),
                                 ),
                         )
                         .child(
@@ -1519,24 +1525,23 @@ impl Client {
                                     icon_btn_sm(SharedString::from(format!("rt-ctl-{idx}")), IconName::MousePointer2, "Controlar", false, p)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.reconnect_from_history(idx, Some(window), cx);
+                                            this.open_recent(t_ctl.clone(), l_ctl.clone(), window, cx);
                                         })),
                                 )
-                                .child(
+                                .children(can_view.then(|| {
                                     icon_btn_sm(SharedString::from(format!("rt-view-{idx}")), IconName::Eye, "Solo ver", false, p)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.initiate_connect_by_id(cid_v.clone(), false, Some(window), cx);
-                                        })),
-                                )
-                                .child(
+                                            this.view_recent(t_view.clone(), l_view.clone(), window, cx);
+                                        }))
+                                }))
+                                .children(can_files.then(|| {
                                     icon_btn_sm(SharedString::from(format!("rt-files-{idx}")), IconName::FolderUp, "Archivos", false, p)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.pending_viewer_panel = Some("files");
-                                            this.initiate_connect_by_id(cid_f.clone(), true, Some(window), cx);
-                                        })),
-                                ),
+                                            this.open_recent_files(t_files.clone(), l_files.clone(), window, cx);
+                                        }))
+                                })),
                         ),
                 );
             }
