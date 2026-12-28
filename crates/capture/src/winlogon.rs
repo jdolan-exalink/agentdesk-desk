@@ -21,23 +21,22 @@ fn packet(action: &str, json: String) -> DataPacket {
     })
 }
 
+/// Manda Ctrl+Alt+Supr. Windows ignora el que no viene de un servicio, y sin avisar: si el host
+/// corre en el ayudante de sesión, se lo tiene que pedir al servicio.
+pub type SecureAttention = fn() -> Result<(), String>;
+
 pub struct LogonHost {
+    secure_attention: SecureAttention,
     tx: UnboundedSender<DataPacket>,
     rx: UnboundedReceiver<DataPacket>,
     watching: bool,
     busy: Arc<AtomicBool>,
 }
 
-impl Default for LogonHost {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl LogonHost {
-    pub fn new() -> Self {
+    pub fn new(secure_attention: SecureAttention) -> Self {
         let (tx, rx) = unbounded_channel();
-        Self { tx, rx, watching: false, busy: Arc::new(AtomicBool::new(false)) }
+        Self { secure_attention, tx, rx, watching: false, busy: Arc::new(AtomicBool::new(false)) }
     }
 
     /// Lo que hay que mandarle al visor (nada hasta que saluda).
@@ -63,9 +62,10 @@ impl LogonHost {
                     return reply(&self.tx, LogonOutcome::Busy, String::new());
                 }
                 let (tx, busy) = (self.tx.clone(), self.busy.clone());
+                let secure_attention = self.secure_attention;
                 // Hilo propio: se queda pegado al escritorio de Winlogon mientras escribe.
                 std::thread::spawn(move || {
-                    let outcome = sign_in(&creds);
+                    let outcome = sign_in(&creds, secure_attention);
                     let user = if outcome == LogonOutcome::OtherUser { current().user } else { String::new() };
                     crate::hostdiag::log(&format!("windows sign-in requested by the viewer: {outcome:?}"));
                     busy.store(false, Ordering::Release);
@@ -108,7 +108,7 @@ pub fn current() -> LogonState {
 }
 
 #[cfg(not(windows))]
-fn sign_in(_creds: &LogonCredentials) -> LogonOutcome {
+fn sign_in(_creds: &LogonCredentials, _secure_attention: SecureAttention) -> LogonOutcome {
     LogonOutcome::NotLogon
 }
 
@@ -239,7 +239,7 @@ mod imp {
         pause(80);
     }
 
-    pub(super) fn sign_in(creds: &LogonCredentials) -> LogonOutcome {
+    pub(super) fn sign_in(creds: &LogonCredentials, secure_attention: SecureAttention) -> LogonOutcome {
         if let Err(why) = plan_logon(&current(), &creds.username, creds.force) {
             return why;
         }
@@ -247,8 +247,11 @@ mod imp {
         // Espacio, que también cierra un aviso de «contraseña incorrecta» que haya quedado. Si
         // el campo ya tenía el foco, `fill` borra ese espacio.
         if reg_dword(POLICIES, w!("DisableCAD")) != Some(1) {
-            crate::win::send_sas();
-            pause(1200);
+            if let Err(e) = secure_attention() {
+                crate::hostdiag::log(&format!("windows sign-in: Ctrl+Alt+Del not sent: {e}"));
+                return LogonOutcome::NoSecureAttention;
+            }
+            pause(2000);
         }
         press(VK_SPACE);
         pause(1200);
@@ -289,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn avisa_el_estado_solo_a_quien_saluda_con_control() {
-        let mut h = LogonHost::new();
+        let mut h = LogonHost::new(|| Ok(()));
         h.handle(WINLOGON_HELLO_ACTION, None, false, false);
         assert!(!h.watching);
         h.handle(WINLOGON_HELLO_ACTION, None, true, true);
@@ -300,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn sin_permiso_no_intenta() {
-        let mut h = LogonHost::new();
+        let mut h = LogonHost::new(|| Ok(()));
         h.handle(WINLOGON_SIGNIN_ACTION, Some(r#"{"username":"a","password":"secreta"}"#), true, false);
         let (a, json) = action(h.recv().await.unwrap());
         assert_eq!(a, WINLOGON_RESULT_ACTION);

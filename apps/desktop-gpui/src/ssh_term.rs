@@ -76,6 +76,9 @@ pub struct SshLaunch {
     /// Comando que habla SFTP por su entrada/salida (p. ej. `sftp-server` dentro de un
     /// contenedor o en otro nodo). Sin él, el explorador usa el subsistema SFTP del servidor.
     pub sftp_command: Option<String>,
+    /// VM o contenedor de Proxmox de esta terminal (`entrada`, `vmid`): sus servicios web se
+    /// guardan en esta PC y se abren por el nodo hacia la IP del invitado.
+    pub pve_guest: Option<(Uuid, u32)>,
 }
 
 /// Clave nueva para la sesión persistente de una pestaña.
@@ -444,13 +447,16 @@ impl SshTerm {
             // Si hay una llave SSH en el equipo, probar directo sin pedir contraseña.
             s.start(None, cx);
         }
-        if s.launch.client.is_some() && s.launch.direct_addr.is_none() {
+        if s.launch.client.is_some() && (s.launch.direct_addr.is_none() || s.launch.pve_guest.is_some()) {
             s.load_services(cx);
         }
         s
     }
 
     fn service_target_key(&self) -> String {
+        if let Some((e, v)) = self.launch.pve_guest {
+            return crate::proxmox_services::tunnel_key(e, v);
+        }
         if self.launch.direct_addr.is_some() {
             format!("ssh:{}", self.launch.device_id)
         } else {
@@ -474,6 +480,22 @@ impl SshTerm {
     }
 
     fn load_services(&mut self, cx: &mut Context<Self>) {
+        // VM/contenedor de Proxmox: sus servicios están guardados en esta PC.
+        if let Some((e, v)) = self.launch.pve_guest {
+            let Some(client) = self.launch.client.clone() else { return };
+            self.services_loading = true;
+            // Diferido: esto se llama mientras la ventana principal se está actualizando.
+            cx.spawn(async move |this, cx| {
+                let list = cx.update(|cx| client.upgrade().map(|c| c.read(cx).pve_guest_services(e, v)).unwrap_or_default());
+                let _ = this.update(cx, |this, cx| {
+                    this.services = list;
+                    this.services_loading = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         if self.launch.direct_addr.is_some() {
             let Some(client) = self.launch.client.clone() else { return };
             let id = self.launch.device_id;
@@ -560,6 +582,7 @@ impl SshTerm {
                 cx.notify();
             });
         });
+        let pve_guest = self.launch.pve_guest;
         let is_direct = self.launch.direct_addr.is_some();
         let did = self.launch.device_id;
         let host = self.launch.hostname.clone();
@@ -570,7 +593,9 @@ impl SshTerm {
             let _ = cx.update(|cx| {
                 let Some(client) = client_weak.upgrade() else { return };
                 client.update(cx, |c, cx| {
-                    if is_direct {
+                    if let Some((e, v)) = pve_guest {
+                        c.quick_launch_pve_service(e, v, host, item, on_done, cx);
+                    } else if is_direct {
                         c.quick_launch_direct_ssh_service(did, host, item, user, pw, on_done, cx);
                     } else {
                         c.quick_launch_device_service(did, host, item, dev_pw, on_done, cx);
@@ -751,6 +776,7 @@ impl SshTerm {
             }
         }
 
+        let is_pve = self.launch.pve_guest.is_some();
         let target_pw = target.clone();
         let client_pw = client_weak.clone();
         let client_cfg = client_weak;
@@ -818,7 +844,8 @@ impl SshTerm {
                     },
                 )),
             )
-            .child(
+            // «Probar puerto» va por el equipo o el SSH guardado: no aplica a una VM de Proxmox.
+            .when(!is_pve, |d| d.child(
                 ghost_btn("ssh-proxies-cfg", Some(IconName::Settings2), "Probar puerto / configurar…", p).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.services_open = false;
@@ -833,7 +860,7 @@ impl SshTerm {
                         cx.notify();
                     }),
                 ),
-            );
+            ));
 
         Some(div().absolute().top(px(self.pop_top())).left_0().right_0().flex().justify_center().child(card))
     }
@@ -1008,6 +1035,35 @@ impl SshTerm {
         }
         form.busy = true;
         form.status.clear();
+        // VM/contenedor de Proxmox: se guarda en esta PC, en la VM (no en el nodo).
+        if let Some((e, v)) = self.launch.pve_guest {
+            let (name, scheme, host, port, path) = form.values(cx);
+            let res = crate::service_proxy::normalize_service_inputs(&name, &scheme, &host, &port, &path).and_then(
+                |(name, scheme, remote_host, remote_port, path)| {
+                    let entry = crate::config::LocalServiceEntry { id: Uuid::new_v4(), name, scheme, remote_host, remote_port, path };
+                    let item = crate::service_proxy::ServiceItem::from(&entry);
+                    let client = self.launch.client.as_ref().and_then(|w| w.upgrade()).ok_or_else(|| "No se encontró la ventana principal de AgentDesk.".to_string())?;
+                    client.update(cx, |c, cx| c.save_pve_service(e, v, entry, cx))?;
+                    Ok(item)
+                },
+            );
+            match res {
+                Ok(svc) => {
+                    self.add_svc = None;
+                    self.ssh_pop = None;
+                    self.services.push(svc.clone());
+                    self.launch_proxy_service(svc, cx);
+                }
+                Err(err) => {
+                    if let Some(f) = self.add_svc.as_mut() {
+                        f.busy = false;
+                        f.status = err;
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         let target = self.service_popup_target();
         let task = crate::session_info::save_new_service(
             &target,
@@ -3225,6 +3281,7 @@ mod tests {
                 open_files: false,
                 command: None,
                 sftp_command: None,
+                pve_guest: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3293,6 +3350,7 @@ mod tests {
             open_files: false,
             command: None,
             sftp_command: None,
+            pve_guest: None,
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (etx, mut erx) = mpsc::unbounded_channel();
@@ -3382,6 +3440,7 @@ mod tests {
                 open_files: false,
                 command: None,
                 sftp_command: None,
+                pve_guest: None,
             };
             let (tx, rx) = mpsc::unbounded_channel();
             let (etx, mut erx) = mpsc::unbounded_channel();

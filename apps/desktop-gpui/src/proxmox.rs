@@ -258,6 +258,9 @@ pub struct PveGuestPin {
     /// Carpeta de la libreta (`Uuid::nil()` = «Mis Dispositivos»). `None`: solo en «Proxmox».
     #[serde(default)]
     pub group: Option<uuid::Uuid>,
+    /// Servicios web/TCP del invitado (se abren por el nodo hacia la IP de la VM).
+    #[serde(default)]
+    pub services: Vec<crate::config::LocalServiceEntry>,
 }
 
 /// Tipo de invitado.
@@ -548,6 +551,46 @@ pub fn node_sftp_cmd(inv: &PveInventory, user: &str, node: &str) -> Option<Optio
         return Some(None);
     }
     on_node(inv, user, node, &format!("sh -c {}", shell_quote(SFTP_SERVER)), false).map(Some)
+}
+
+/// Puente hacia `host:puerto` visto desde adentro del contenedor (sirve aunque el
+/// programa escuche solo en 127.0.0.1): usa lo que haya en el contenedor.
+pub const LXC_RELAY: &str = r#"if command -v socat >/dev/null 2>&1; then exec socat - "TCP:$H:$P"; fi
+if command -v python3 >/dev/null 2>&1; then exec python3 -c '
+import os,socket,sys,threading
+s=socket.create_connection((sys.argv[1],int(sys.argv[2])))
+def up():
+    while True:
+        d=os.read(0,65536)
+        if not d: break
+        s.sendall(d)
+    try: s.shutdown(socket.SHUT_WR)
+    except Exception: pass
+threading.Thread(target=up,daemon=True).start()
+while True:
+    d=s.recv(65536)
+    if not d: break
+    os.write(1,d)
+' "$H" "$P"; fi
+if command -v bash >/dev/null 2>&1; then exec bash -c 'exec 3<>"/dev/tcp/$0/$1" || exit 1; cat <&3 & cat >&3; wait' "$H" "$P"; fi
+if command -v nc >/dev/null 2>&1; then exec nc "$H" "$P"; fi
+echo 'no hay socat, python3, bash ni nc en el contenedor' >&2; exit 127"#;
+
+/// ¿El contenedor tiene con qué armar el puente? (imprime algo si sí).
+pub fn lxc_relay_check_cmd(inv: &PveInventory, user: &str, g: &PveGuest) -> Option<String> {
+    (g.kind == GuestKind::Lxc).then_some(())?;
+    let probe = "command -v socat || command -v python3 || command -v bash || command -v nc || true";
+    on_guest_node(inv, user, g, &format!("pct exec {} -- sh -c {}", g.vmid, shell_quote(probe)), false)
+}
+
+/// Comando que deja una conexión a `host:port` (dentro del contenedor) en su entrada/salida.
+pub fn lxc_relay_cmd(inv: &PveInventory, user: &str, g: &PveGuest, host: &str, port: u16) -> Option<String> {
+    (g.kind == GuestKind::Lxc).then_some(())?;
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_')) {
+        return None;
+    }
+    let script = format!("H={host}; P={port}\n{LXC_RELAY}");
+    on_guest_node(inv, user, g, &format!("pct exec {} -- sh -c {}", g.vmid, shell_quote(&script)), false)
 }
 
 /// Archivos de un contenedor: `sftp-server` adentro con `pct exec` (corre como root del

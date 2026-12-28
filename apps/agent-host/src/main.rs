@@ -1065,7 +1065,14 @@ async fn run_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Pantalla de bloqueo o de inicio de sesión de Windows, para el visor que preguntó.
-    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new();
+    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new(|| {
+        #[cfg(windows)]
+        {
+            agentdesk_capture::win::ensure_software_sas_policy();
+            agentdesk_capture::win::send_secure_attention(false);
+        }
+        Ok(())
+    });
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut pending_print_jobs: std::collections::VecDeque<(Uuid, Option<String>)> =
         std::collections::VecDeque::new();

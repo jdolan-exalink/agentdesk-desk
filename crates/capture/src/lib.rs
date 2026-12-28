@@ -1348,7 +1348,7 @@ pub mod win {
     /// Ctrl+Alt+Supr de verdad (Secure Attention Sequence). Solo funciona desde un proceso
     /// SYSTEM (el ayudante de sesión que lanza el servicio) y con la directiva
     /// SoftwareSASGeneration, que se habilita acá para los servicios si no estaba.
-    pub(crate) fn send_sas() -> bool {
+    fn send_sas() -> bool {
         use windows::core::{s, w};
         use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
         if !is_running_as_system() {

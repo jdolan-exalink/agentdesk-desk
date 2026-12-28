@@ -881,6 +881,14 @@ struct PendingHostUpload {
     data: Vec<u8>,
 }
 
+/// Le pide el Ctrl+Alt+Supr al servicio y espera a que lo mande.
+fn service_ctrl_alt_del() -> Result<(), String> {
+    match crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::SecureAttention)?.error {
+        None => Ok(()),
+        Some(e) => Err(e),
+    }
+}
+
 /// Ctrl+Alt+Supr real. Windows solo acepta el generado por software si viene de un
 /// servicio: se le pide al servicio de AgentDesk (que corre en la sesión 0) y, si no está o
 /// es una versión vieja, se intenta acá (ayudante SYSTEM) y si no, Administrador de tareas.
@@ -888,12 +896,8 @@ fn send_ctrl_alt_del() {
     std::thread::spawn(|| {
         #[cfg(windows)]
         if crate::winsvc::service_installed() {
-            match crate::winsvc::pipe_call(&crate::winsvc::PipeRequest::SecureAttention) {
-                Ok(st) if st.error.is_none() => return,
-                Ok(st) => agentdesk_protocol::telemetry::tlog(
-                    "host",
-                    format!("Ctrl+Alt+Supr por el servicio: {}", st.error.unwrap_or_default()),
-                ),
+            match service_ctrl_alt_del() {
+                Ok(()) => return,
                 Err(e) => agentdesk_protocol::telemetry::tlog("host", format!("Ctrl+Alt+Supr por el servicio: {e}")),
             }
         }
@@ -999,7 +1003,7 @@ pub(crate) async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Pantalla de bloqueo o de inicio de sesión de Windows, para el visor que preguntó.
-    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new();
+    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new(service_ctrl_alt_del);
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Arrastrar del remoto al local: la consulta al Explorador corre aparte (puede lanzar un
     // proceso con el usuario de la sesión) y la respuesta vuelve por acá.
