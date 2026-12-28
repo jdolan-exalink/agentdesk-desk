@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.26 — 2026-12-27
+
+- 🔑 Entrar a Windows: corregido en los equipos que muestran «Presiona Ctrl+Alt+Supr para desbloquear», como los Windows Server. Antes el botón se quedaba en esa pantalla y avisaba que la contraseña estaba mal. Requiere que el equipo remoto se actualice a esta versión.
+- Si Windows no acepta el Ctrl+Alt+Supr, el aviso lo dice y no se escribe la contraseña.
+
 ## 0.4.25 — 2026-12-27
 
 - 🔑 Entrar a Windows: al lado de «Entrar como…» ahora está «Cambiar», para corregir el usuario o la contraseña guardados sin buscarlos en el menú. Funciona también mientras espera la respuesta de Windows.

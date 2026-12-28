@@ -760,7 +760,7 @@ async fn run_incoming_host_session(
     // whiteboard all stopped, and the viewer polls it every 10 s.
     let (hw_tx, mut hw_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     // Pantalla de bloqueo o de inicio de sesión de Windows, para el visor que preguntó.
-    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new();
+    let mut winlogon = agentdesk_capture::winlogon::LogonHost::new(|| Err("QuickSupport no corre como servicio".into()));
     let hw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Arrastrar del remoto al local: la consulta al Explorador corre aparte.
     let (drag_tx, mut drag_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
