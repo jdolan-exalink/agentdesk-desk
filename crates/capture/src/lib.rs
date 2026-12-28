@@ -859,13 +859,26 @@ pub mod win {
         }
     }
 
-    use crate::recovery::Retry;
+    use crate::recovery::{frame_hash, Retry, SilentWatch};
+    use agentdesk_protocol::telemetry::tlog;
     use std::time::{Duration, Instant};
 
     pub struct WindowsCapturer {
         dxgi: Option<DxgiState>,
         /// Cuándo volver a probar DXGI después de perderlo (bloqueo, desbloqueo, UAC).
         dxgi_retry: Retry,
+        /// DXGI dice «no cambió nada» mientras la pantalla cambia: se pasa a GDI un rato.
+        silent: SilentWatch,
+        silent_retry: Retry,
+        dxgi_since: Instant,
+        /// Veces que DXGI se perdió y se volvió a crear al instante, para el registro.
+        reinits: u32,
+        reinits_logged: Instant,
+        /// Huella de la última copia de GDI: si no cambió, no hay cuadro nuevo que mandar.
+        gdi_hash: Option<u64>,
+        probe_buf: Vec<u8>,
+        #[cfg(test)]
+        mute_dxgi: bool,
         monitor_idx: usize,
         width: u32,
         height: u32,
@@ -877,6 +890,15 @@ pub mod win {
     fn dxgi_retry() -> Retry {
         Retry::new(Duration::from_millis(250), Duration::from_secs(10))
     }
+
+    /// Una captura muda casi siempre se arregla creándola de nuevo; si vuelve a callarse, cada
+    /// vez se espera más.
+    fn silent_retry() -> Retry {
+        Retry::new(Duration::from_secs(2), Duration::from_secs(300))
+    }
+
+    /// Con DXGI andando bien este rato, una mudez nueva vuelve a empezar con la espera corta.
+    const DXGI_HEALTHY: Duration = Duration::from_secs(600);
 
     impl WindowsCapturer {
         pub fn new() -> Self {
@@ -892,6 +914,15 @@ pub mod win {
                     Self {
                         dxgi: Some(dx),
                         dxgi_retry: dxgi_retry(),
+                        silent: SilentWatch::default(),
+                        silent_retry: silent_retry(),
+                        dxgi_since: Instant::now(),
+                        reinits: 0,
+                        reinits_logged: Instant::now(),
+                        gdi_hash: None,
+                        probe_buf: Vec::new(),
+                        #[cfg(test)]
+                        mute_dxgi: false,
                         monitor_idx,
                         width: w,
                         height: h,
@@ -913,6 +944,15 @@ pub mod win {
                     Self {
                         dxgi: None,
                         dxgi_retry: retry,
+                        silent: SilentWatch::default(),
+                        silent_retry: silent_retry(),
+                        dxgi_since: Instant::now(),
+                        reinits: 0,
+                        reinits_logged: Instant::now(),
+                        gdi_hash: None,
+                        probe_buf: Vec::new(),
+                        #[cfg(test)]
+                        mute_dxgi: false,
                         monitor_idx,
                         width: w,
                         height: h,
@@ -941,6 +981,9 @@ pub mod win {
             self.origin_y = dx.origin_y;
             self.dxgi = Some(dx);
             self.dxgi_retry.recovered();
+            self.silent.reset(Instant::now());
+            self.dxgi_since = Instant::now();
+            self.gdi_hash = None;
             self.backend = CaptureBackend::Dxgi;
         }
 
@@ -951,7 +994,10 @@ pub mod win {
         }
 
         fn retry_dxgi(&mut self) {
-            if self.dxgi.is_some() || !self.dxgi_retry.due(Instant::now()) {
+            let now = Instant::now();
+            // `silent_retry` solo frena si la última pérdida fue por mudez.
+            let muted = self.silent_retry.pending() && !self.silent_retry.due(now);
+            if self.dxgi.is_some() || muted || !self.dxgi_retry.due(now) {
                 return;
             }
             match DxgiState::new_for_monitor(self.monitor_idx) {
@@ -960,6 +1006,40 @@ pub mod win {
                     self.use_dxgi(dx);
                 }
                 Err(_) => self.dxgi_retry.failed(Instant::now()),
+            }
+        }
+
+        /// DXGI dijo que no cambió nada: cada tanto se comprueba con GDI que sea cierto.
+        fn dxgi_went_silent(&mut self) -> bool {
+            let now = Instant::now();
+            if self.silent.probe_due(now) {
+                let mut buf = std::mem::take(&mut self.probe_buf);
+                if capture_gdi_bgra_into(self.rect(), &mut buf).is_ok() {
+                    self.silent.probed(Instant::now(), frame_hash(&buf));
+                }
+                self.probe_buf = buf;
+            }
+            if !self.silent.is_silent(now) {
+                return false;
+            }
+            if self.dxgi_since.elapsed() >= DXGI_HEALTHY {
+                self.silent_retry.recovered();
+            }
+            self.silent_retry.failed(now);
+            tlog("host", format!(
+                "capture: DXGI said nothing changed while the screen did ({:.0} s after it started, {} re-inits); using GDI",
+                self.dxgi_since.elapsed().as_secs_f32(),
+                self.reinits
+            ));
+            self.lose_dxgi();
+            true
+        }
+
+        fn note_reinit(&mut self, error: &CaptureError) {
+            self.reinits += 1;
+            if self.reinits == 1 || self.reinits_logged.elapsed() >= Duration::from_secs(30) {
+                self.reinits_logged = Instant::now();
+                tlog("host", format!("capture: DXGI lost ({error}), re-init #{}", self.reinits));
             }
         }
 
@@ -983,22 +1063,43 @@ pub mod win {
             attach_input_desktop();
             self.retry_dxgi();
             if let Some(dx) = &mut self.dxgi {
-                match dx.capture_bgra_if_changed(timeout_ms, out_bgra) {
-                    Ok(res) => return Ok(res),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "DXGI fast capture lost, retrying re-init");
-                        if let Ok(mut fresh) = DxgiState::new_for_monitor(self.monitor_idx) {
-                            let res = fresh.capture_bgra_if_changed(timeout_ms, out_bgra);
-                            self.use_dxgi(fresh);
-                            if let Ok(opt) = res {
-                                return Ok(opt);
-                            }
-                        }
-                        self.lose_dxgi();
+                let mut res = dx.capture_bgra_if_changed(timeout_ms, out_bgra);
+                if let Err(e) = &res {
+                    tracing::warn!(error = %e, "DXGI fast capture lost, retrying re-init");
+                    self.note_reinit(e);
+                    if let Ok(mut fresh) = DxgiState::new_for_monitor(self.monitor_idx) {
+                        res = fresh.capture_bgra_if_changed(timeout_ms, out_bgra);
+                        // Sin `use_dxgi`: si se pierde en cada vuelta, la vigilancia tiene que
+                        // seguir contando.
+                        self.width = fresh.width;
+                        self.height = fresh.height;
+                        self.origin_x = fresh.origin_x;
+                        self.origin_y = fresh.origin_y;
+                        self.dxgi = Some(fresh);
                     }
                 }
+                #[cfg(test)]
+                if self.mute_dxgi && res.is_ok() {
+                    res = Ok(None);
+                }
+                match res {
+                    Ok(Some(dims)) => {
+                        self.silent.reset(Instant::now());
+                        return Ok(Some(dims));
+                    }
+                    Ok(None) if !self.dxgi_went_silent() => return Ok(None),
+                    Ok(None) => {}
+                    Err(_) => self.lose_dxgi(),
+                }
             }
-            capture_gdi_bgra_into(self.rect(), out_bgra).map(Some)
+            let dims = capture_gdi_bgra_into(self.rect(), out_bgra)?;
+            let hash = frame_hash(out_bgra);
+            if self.gdi_hash.replace(hash) == Some(hash) {
+                // GDI copia siempre; igual a la anterior es «no cambió nada».
+                std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+                return Ok(None);
+            }
+            Ok(Some(dims))
         }
 
         /// Reads the OS cursor position and standard system shape normalized to the active monitor.
@@ -1044,9 +1145,54 @@ pub mod win {
         }
     }
 
+    #[cfg(test)]
+    mod silent_tests {
+        use super::*;
+
+        /// Con DXGI mudo y algo moviéndose en la pantalla, la imagen tiene que volver sola.
+        /// Necesita un escritorio con algo que cambie: `cargo test -p agentdesk-capture --lib
+        /// muted_dxgi -- --ignored --nocapture`.
+        #[test]
+        #[ignore = "necesita un escritorio que esté cambiando"]
+        fn muted_dxgi_recovers_through_gdi() {
+            let mut cap = WindowsCapturer::new();
+            assert!(cap.dxgi.is_some(), "este equipo no tiene DXGI");
+            cap.mute_dxgi = true;
+            let mut buf = Vec::new();
+            let start = Instant::now();
+            let mut first = None;
+            let mut frames = 0;
+            while start.elapsed() < Duration::from_secs(4) {
+                if let Ok(Some(_)) = cap.capture_bgra_if_changed(16, &mut buf) {
+                    first.get_or_insert_with(|| start.elapsed());
+                    frames += 1;
+                }
+            }
+            println!("primer cuadro a los {first:?}, {frames} cuadros en 4 s");
+            assert!(first.is_some_and(|t| t < Duration::from_secs(3)), "{first:?}");
+        }
+
+        /// En un escritorio que anda bien la vigilancia no saca a DXGI.
+        #[test]
+        #[ignore = "necesita un escritorio que esté cambiando"]
+        fn healthy_dxgi_is_kept() {
+            let mut cap = WindowsCapturer::new();
+            assert!(cap.dxgi.is_some(), "este equipo no tiene DXGI");
+            let mut buf = Vec::new();
+            let start = Instant::now();
+            let mut frames = 0;
+            while start.elapsed() < Duration::from_secs(15) {
+                frames += matches!(cap.capture_bgra_if_changed(16, &mut buf), Ok(Some(_))) as u32;
+                assert!(cap.dxgi.is_some(), "a los {:?}", start.elapsed());
+            }
+            println!("{frames} cuadros en 15 s, siempre con DXGI");
+        }
+    }
+
     impl ScreenCapturer for WindowsCapturer {
         fn capture_rgba(&mut self) -> Result<RawFrame, CaptureError> {
             attach_input_desktop();
+            self.gdi_hash = None;
             if let Some(dx) = &mut self.dxgi {
                 match dx.capture(50) {
                     Ok(f) => return Ok(f),

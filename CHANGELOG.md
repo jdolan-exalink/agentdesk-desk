@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Próxima versión
+
+- Imagen congelada en equipos Windows: si la captura rápida de pantalla deja de avisar los cambios (pasó en un Windows Server después de iniciar sesión con el visor conectado), AgentDesk lo nota en un par de segundos y sigue por otro camino, sin tener que reconectarse. Requiere que el equipo remoto se actualice a esta versión.
+
 ## 0.4.28 — 2026-12-28
 
 - Inicio: «Recientes» muestra las mismas últimas conexiones que Dispositivos, también las SSH y RDP. Antes solo contaba las hechas escribiendo un ID, así que quedaba con conexiones viejas.
