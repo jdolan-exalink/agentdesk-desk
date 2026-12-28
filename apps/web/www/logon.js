@@ -9,6 +9,7 @@ const $ = (id) => document.getElementById(id);
 const FAILED = {
   not_logon: 'El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.',
   not_allowed: 'En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.',
+  no_secure_attention: 'Windows pide Ctrl+Alt+Supr y no lo aceptó por software: no se escribió nada. Puede bloquearlo una directiva del dominio.',
   busy: 'Ya se está intentando entrar.',
 };
 // El equipo espera hasta 25 s a que Windows abra la sesión; pasado esto, la respuesta se perdió.

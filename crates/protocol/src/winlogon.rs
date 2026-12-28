@@ -62,6 +62,8 @@ pub enum LogonOutcome {
     NotLogon,
     /// AgentDesk no corre como servicio o la sesión es solo para ver; no se escribió nada.
     NotAllowed,
+    /// Windows pide Ctrl+Alt+Supr y no se le pudo mandar; no se escribió nada.
+    NoSecureAttention,
     /// Ya hay un intento en curso.
     Busy,
     /// Se escribió, pero Windows sigue pidiendo la contraseña.

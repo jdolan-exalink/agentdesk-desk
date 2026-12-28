@@ -128,6 +128,9 @@ impl RemoteSession {
                         }
                         LogonOutcome::NotLogon => "El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.",
                         LogonOutcome::NotAllowed => "En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.",
+                        LogonOutcome::NoSecureAttention => {
+                            "Windows pide Ctrl+Alt+Supr y no lo aceptó por software: no se escribió nada. Puede bloquearlo una directiva del dominio."
+                        }
                         LogonOutcome::Busy => "Ya se está intentando entrar.",
                         LogonOutcome::Rejected if self.logon.changed => "Ya podés probar con la nueva contraseña.",
                         // No se pisa lo que se está escribiendo para corregirla.
