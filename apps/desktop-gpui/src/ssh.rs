@@ -973,6 +973,11 @@ impl Client {
             cx.notify();
             return;
         }
+        if let Some(s) = self.saved_as(&cid) {
+            self.agent_install_status = s.message();
+            cx.notify();
+            return;
+        }
         let gid = self.agent_install_group;
         let base = self.base_url(cx);
         let tok = auth.token.clone();

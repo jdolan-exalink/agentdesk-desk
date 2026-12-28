@@ -525,9 +525,39 @@ export class Devices {
       ['alias', 'Nombre (opcional)', ''],
     ], 'Agregar');
     if (!f || !f.connection_id.trim()) return;
+    const dup = this.savedAs(f.connection_id);
+    if (dup) {
+      const see = await this.confirm('Ese ID ya está agendado', `Está como «${this.name(dup)}» en «${this.folderName(dup)}».`, 'Ver equipo', false);
+      if (see) this.reveal(dup);
+      return;
+    }
     return this.run(() => this.api('devices/assign', {
       method: 'POST', body: { connection_id: f.connection_id.trim(), group_id: gid, alias: f.alias.trim() || null, owner_email: null },
     }), 'Equipo agregado.');
+  }
+
+  /** Equipo de la lista con ese ID (se escriba con o sin espacios), o undefined. */
+  savedAs(code) {
+    const norm = (s) => String(s || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+    const id = norm(code);
+    return id ? this.devices.find((d) => norm(d.public_code) === id) : undefined;
+  }
+
+  /** Carpeta donde se ve el equipo; una que la cuenta no ve no se nombra. */
+  folderName(d) { return (this.groups.find((g) => g.id === d.group_id) || { name: 'Mis Dispositivos' }).name; }
+
+  /** Abre la carpeta del equipo y lo deja seleccionado a la vista. */
+  reveal(d) {
+    $('device-filter').value = '';
+    const g = this.groups.find((x) => x.id === d.group_id);
+    this.collapsed.delete('root');
+    this.collapsed.delete(g ? g.id : 'mine');
+    this.saveCollapsed();
+    this.render();
+    this.select(d.id);
+    // El mismo equipo puede estar también en Recientes: se muestra el de su carpeta.
+    const row = $('tree-rows').querySelector(`.trow.dev[data-id="${CSS.escape(d.id)}"][data-folder="${CSS.escape(g ? g.id : 'mine')}"]`);
+    if (row) row.scrollIntoView({ block: 'nearest' });
   }
 
   async remove(d) {

@@ -2281,6 +2281,13 @@ impl Client {
             } else {
                 self.groups.get(group_idx - 1).map(|g| g.name.clone()).unwrap_or_else(|| "?".into())
             };
+            let target = group_idx.checked_sub(1).and_then(|i| self.groups.get(i)).map(|g| g.id);
+            let saved = if self.assign_email.read(cx).value().trim().is_empty() {
+                self.saved_as(&self.assign_conn_id.read(cx).value())
+            } else {
+                None
+            };
+            let notice = saved.map(|s| self.render_saved_notice(s, target, p, cx));
             list = list.child(
                 div().px(px(20.)).pb_3().child(
                     card(p)
@@ -2297,6 +2304,8 @@ impl Client {
                                 .child(Input::new(&self.assign_email).flex_1())
                                 .child(Input::new(&self.assign_alias).flex_1()),
                         )
+                        .children(notice)
+                        .children(self.render_add_error(p))
                         .child(
                             div()
                                 .flex()

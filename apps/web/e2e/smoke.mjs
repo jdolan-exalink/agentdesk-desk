@@ -167,6 +167,19 @@ try {
   await page.waitForSelector('.trow.dev:has-text("mac-diseño") .fav');
   check(true, 'favoritos con estrella');
 
+  // Agregar un ID que ya está en la lista avisa el nombre y la carpeta, y no manda el pedido.
+  const dupCode = await page.evaluate(async () => (await (await fetch('/api/v1/devices')).json()).find((d) => d.id.endsWith('9a12')).public_code);
+  await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
+  await menuItem('Agregar ordenador').click();
+  await page.fill('#form-dialog [name=connection_id]', dupCode.replace(/\s/g, ''));
+  await page.click('#form-ok');
+  await page.waitForSelector('#confirm-dialog[open]');
+  const dupText = await page.textContent('#confirm-text');
+  check(dupText.includes('Servidor de prueba') && dupText.includes('«Clientes»'), `ID ya agendado: «${dupText}»`);
+  await page.click('#confirm-ok');
+  await page.waitForSelector('.trow.dev.sel[data-id$="9a12"]');
+  check(true, 'Ver equipo lo deja seleccionado');
+
   await page.click('#dv-new-group');
   await page.fill('#form-dialog [name=name]', 'Sucursal');
   await page.click('#form-ok');
