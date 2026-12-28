@@ -103,6 +103,7 @@ final class Logon {
                     .setNegativeButton("Cerrar",null).setPositiveButton("Cambiar contraseña",(a,i)->{if(alive())edit();}).show();
                 break;
             case "not_logon":owner.notifyUser("El equipo ya no está en la pantalla de inicio de sesión: no se escribió nada.");break;
+            case "no_secure_attention":owner.notifyUser("Windows pide Ctrl+Alt+Supr y no lo aceptó por software: no se escribió nada. Puede bloquearlo una directiva del dominio.");break;
             case "busy":owner.notifyUser("Ya se está intentando entrar.");break;
             default:owner.notifyUser("En este momento AgentDesk no puede escribir en esa pantalla: no se escribió nada.");
         }
