@@ -166,6 +166,11 @@ fn state() -> &'static Mutex<Value> {
     })
 }
 
+/// Lo que el servidor cuenta del usuario de Windows guardado: nunca la contraseña.
+fn win_dto(c: &Value) -> Value {
+    json!({"username": c["username"], "auto_sign_in": c["auto"] == true, "auto_paused": c["paused"] == true})
+}
+
 fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
     let mut st = state().lock().unwrap();
     let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -262,14 +267,32 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
         ("POST", ["sessions", _, "terminate"]) => ok,
         ("GET", ["devices", _, "windows-credential"]) => {
             let c = &st["win"];
-            ("200 OK", if c.is_null() { Value::Null } else { json!({"username": c["username"]}) }.to_string())
+            ("200 OK", if c.is_null() { Value::Null } else { win_dto(c) }.to_string())
         }
         ("PUT", ["devices", _, "windows-credential"]) => {
             let pw = if req["password"].is_null() { st["win"]["password"].clone() } else { req["password"].clone() };
-            st["win"] = json!({"username": req["username"], "password": pw});
-            ("200 OK", json!({"username": req["username"]}).to_string())
+            let auto = req["auto_sign_in"].as_bool().or(st["win"]["auto"].as_bool()).unwrap_or(false);
+            let paused = req["password"].is_null() && st["win"]["paused"] == true;
+            st["win"] = json!({"username": req["username"], "password": pw, "auto": auto, "paused": paused});
+            ("200 OK", win_dto(&st["win"]).to_string())
         }
-        ("POST", ["devices", _, "windows-credential", "use"]) => ("200 OK", st["win"].to_string()),
+        ("POST", ["devices", _, "windows-credential", "use"]) => {
+            let auto = req["auto"] == true;
+            println!("LOGON use auto={auto}");
+            if auto && (st["win"]["auto"] != true || st["win"]["paused"] == true) {
+                ("409 Conflict", json!({"error": "en pausa"}).to_string())
+            } else {
+                if auto {
+                    st["win"]["paused"] = json!(true);
+                }
+                ("200 OK", json!({"username": st["win"]["username"], "password": st["win"]["password"]}).to_string())
+            }
+        }
+        ("POST", ["devices", _, "windows-credential", "rearm"]) => {
+            println!("LOGON rearm");
+            st["win"]["paused"] = json!(false);
+            ok
+        }
         ("DELETE", ["devices", _, "windows-credential"]) => {
             st["win"] = Value::Null;
             ok
