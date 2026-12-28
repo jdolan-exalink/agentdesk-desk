@@ -285,17 +285,24 @@ fn run_quiet(program: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-/// Solo SYSTEM y Administradores (dueño: Administradores).
+/// Solo SYSTEM y Administradores (dueño: Administradores). Con `recursive`, `path` es una
+/// carpeta: los usuarios la pueden leer, y lo que ya tiene adentro hereda sus permisos.
 fn lock_down(path: &Path, recursive: bool) {
     let p = path.to_string_lossy().to_string();
     let mut a = vec![p.as_str(), "/inheritance:r", "/grant:r"];
     if recursive {
-        a.extend(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/T"]);
+        // Sin /T: en un archivo, un permiso (OI)(CI) no vale y `/inheritance:r` lo dejaba sin
+        // ninguno. Al reinstalar, ni el instalador ni el servicio podían leer sus datos.
+        a.extend(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"]);
     } else {
         a.extend(["*S-1-5-18:F", "*S-1-5-32-544:F"]);
     }
     run_quiet("icacls.exe", &a);
+    // El dueño puede cambiar los permisos aunque el archivo haya quedado sin ninguno.
     run_quiet("icacls.exe", &[p.as_str(), "/setowner", "*S-1-5-32-544", if recursive { "/T" } else { "/C" }]);
+    if recursive {
+        run_quiet("icacls.exe", &[&format!("{p}\\*"), "/reset", "/T", "/C"]);
+    }
 }
 
 fn stop_service(mgr: &ServiceManager, name: &str, delete: bool) {
@@ -360,6 +367,10 @@ pub(crate) fn do_install(args: &[String]) -> Result<String, String> {
     let data = data_dir();
     std::fs::create_dir_all(data.join("logs")).map_err(|e| e.to_string())?;
     lock_down(&data, true);
+    // La identidad no la leen los usuarios, aunque la carpeta sí.
+    if service_identity_path().exists() {
+        lock_down(&service_identity_path(), false);
+    }
     let mut cfg = ServiceConfig::load().unwrap_or_default();
     if let Some(s) = arg_value(args, "--server").filter(|s| !s.trim().is_empty()) {
         cfg.server_url = crate::config::normalize_server_url(&s);
@@ -683,4 +694,42 @@ pub fn setup_double_click() -> bool {
         let _ = std::process::Command::new(installed_exe()).creation_flags(DETACHED_PROCESS).spawn();
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reinstalar encima: la carpeta ya tiene archivos y el servicio los tiene que poder leer.
+    #[test]
+    fn lock_down_keeps_existing_files_readable() {
+        let dir = std::env::temp_dir().join(format!("agentdesk-acl-{}", Uuid::new_v4()));
+        let files = [dir.join("service.json"), dir.join("device_identity.dpapi"), dir.join("logs").join("service.log")];
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        // Como los dejaban las versiones hasta la 0.4.28: sin ningún permiso.
+        for f in &files {
+            run_quiet("icacls.exe", &[&f.to_string_lossy(), "/inheritance:r"]);
+        }
+        lock_down(&dir, true);
+        lock_down(&dir, true);
+        let acls: Vec<String> = files
+            .iter()
+            .map(|f| {
+                let out = std::process::Command::new("icacls.exe").arg(f).output().unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            })
+            .collect();
+        let read: Vec<_> = files.iter().map(|f| std::fs::read(f).map_err(|e| e.to_string())).collect();
+        run_quiet("icacls.exe", &[&dir.to_string_lossy(), "/reset", "/T", "/C"]);
+        run_quiet("icacls.exe", &[&dir.to_string_lossy(), "/reset", "/T", "/C"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        for ((f, acl), r) in files.iter().zip(&acls).zip(&read) {
+            // SYSTEM y Administradores: control total.
+            assert_eq!(acl.matches("(F)").count(), 2, "{}: {acl}", f.display());
+            assert_eq!(r.as_deref(), Ok(b"x".as_slice()), "{}", f.display());
+        }
+    }
 }
