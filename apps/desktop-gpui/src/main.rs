@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agenda_dup;
 mod agenda_ui;
 mod ai_config;
 mod ai_context_ui;
@@ -586,6 +587,10 @@ pub struct Client {
     pub assign_email: Entity<InputState>,
     pub assign_alias: Entity<InputState>,
     pub assign_group_idx: usize,
+    /// Pedido de «Agregar equipo» en curso (el diálogo sigue abierto hasta la respuesta).
+    pub assign_busy: bool,
+    /// Error del último intento de agregar un equipo o contacto; se ve en el mismo diálogo.
+    pub add_error: String,
     pub enroll_cmd_out: String,
 
     // Agenda / Groups
@@ -1007,6 +1012,8 @@ impl Client {
             assign_email: mk(window, cx, "Email usuario registrado (opcional)", "", false),
             assign_alias: mk(window, cx, "Alias agenda (opcional)", "", false),
             assign_group_idx: 0,
+            assign_busy: false,
+            add_error: String::new(),
             enroll_cmd_out: String::new(),
             only_favorites: false,
             agenda_alias_in: mk(window, cx, "Alias / PC", "", false),
@@ -3331,11 +3338,18 @@ impl Client {
         let Some(auth) = &self.auth else { return };
         let cid = self.assign_conn_id.read(cx).value().trim().to_string();
         if cid.is_empty() {
-            self.group_action_msg = "Ingresá un ID de conexión válido.".into();
+            self.add_error = "Escribí el ID del equipo.".into();
             cx.notify();
             return;
         }
         let email = self.assign_email.read(cx).value().trim().to_string();
+        self.add_error.clear();
+        // Ya agendado: el diálogo muestra el aviso (`render_saved_notice`). Con un email se
+        // está cambiando el dueño de un equipo existente, no agendándolo.
+        if self.assign_busy || (email.is_empty() && self.saved_as(&cid).is_some()) {
+            cx.notify();
+            return;
+        }
         let alias = self.assign_alias.read(cx).value().trim().to_string();
         let gid = if self.assign_group_idx > 0 {
             self.groups.get(self.assign_group_idx - 1).map(|g| g.id)
@@ -3344,15 +3358,10 @@ impl Client {
         };
         let base = self.base_url(cx);
         let tok = auth.token.clone();
-        self.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (9 dígitos)"));
-        self.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
-        self.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias (opcional)"));
-        self.add_computer_modal_group = None;
-        if let Some(g) = gid {
-            self.expanded_groups.insert(g);
-        }
+        self.assign_busy = true;
+        cx.notify();
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
@@ -3379,16 +3388,24 @@ impl Client {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                this.assign_busy = false;
                 match res {
                     Ok(_) => {
+                        this.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (9 dígitos)"));
+                        this.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
+                        this.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias (opcional)"));
+                        this.add_computer_modal_group = None;
+                        if let Some(g) = gid {
+                            this.expanded_groups.insert(g);
+                        }
                         this.server_status = "Ordenador agregado al grupo".into();
                         this.group_action_msg = "Ordenador agregado correctamente.".into();
                         this.refresh_all(cx);
                     }
                     Err(e) => {
-                        this.server_status = format!("Error asignando equipo: {e}");
-                        this.group_action_msg = format!("Error: {e}");
+                        this.server_status = format!("No se agregó el equipo: {e}");
+                        this.add_error = e;
                     }
                 }
                 cx.notify();
@@ -3485,6 +3502,7 @@ impl Client {
         self.grp_ctx_menu = None;
         self.dev_ctx_menu = None;
         self.group_action_msg.clear();
+        self.add_error.clear();
         self.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (ej: 123 456 789)"));
         self.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
         self.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias en el grupo (opcional)"));
@@ -3504,6 +3522,7 @@ impl Client {
         self.grp_ctx_menu = None;
         self.dev_ctx_menu = None;
         self.group_action_msg.clear();
+        self.add_error.clear();
         self.agenda_alias_in = cx.new(|cx| InputState::new(window, cx).placeholder("Alias / Nombre del contacto o PC"));
         self.agenda_company_in = cx.new(|cx| InputState::new(window, cx).placeholder("Empresa (opcional)"));
         self.agenda_contact_in = cx.new(|cx| InputState::new(window, cx).placeholder("Persona / Email / Teléfono"));
@@ -3520,7 +3539,12 @@ impl Client {
         let Some(auth) = &self.auth else { return };
         let alias = self.agenda_alias_in.read(cx).value().trim().to_string();
         if alias.is_empty() {
-            self.group_action_msg = "Ingresá un alias o nombre para el contacto.".into();
+            self.add_error = "Ingresá un alias o nombre para el contacto.".into();
+            cx.notify();
+            return;
+        }
+        self.add_error.clear();
+        if self.contact_device_saved().is_some() {
             cx.notify();
             return;
         }
@@ -7872,6 +7896,8 @@ impl Client {
         let grp_label = target_gid
             .and_then(|id| self.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
             .unwrap_or_else(|| "Mis dispositivos gestionados (Sin grupo)".into());
+        let saved = self.saved_as(&self.assign_conn_id.read(cx).value());
+        let notice = saved.map(|s| self.render_saved_notice(s, target_gid, p, cx));
         let candidates: Vec<_> = self
             .devices
             .iter()
@@ -7918,6 +7944,8 @@ impl Client {
                         )
                         .child(Input::new(&self.assign_conn_id))
                         .child(Input::new(&self.assign_alias))
+                        .children(notice)
+                        .children(self.render_add_error(p))
                         .child(
                             div()
                                 .flex()
@@ -7932,7 +7960,7 @@ impl Client {
                                         })),
                                 )
                                 .child(
-                                    action_button("Agregar por ID", "addc-submit", p)
+                                    action_button(if self.assign_busy { "Agregando…" } else { "Agregar por ID" }, "addc-submit", p)
                                         .id("addc-submit")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.assign_device(window, cx);
@@ -7993,6 +8021,8 @@ impl Client {
             .and_then(|i| self.devices.get(i))
             .map(|d| format!("{} ({})", d.hostname, d.public_code))
             .unwrap_or_else(|| "Sin equipo vinculado".into());
+        let target_gid = self.new_agenda_group_idx.checked_sub(1).and_then(|i| self.groups.get(i)).map(|g| g.id);
+        let notice = self.contact_device_saved().map(|s| self.render_saved_notice(s, target_gid, p, cx));
 
         Some(
             div()
@@ -8041,6 +8071,8 @@ impl Client {
                                         })),
                                 ),
                         )
+                        .children(notice)
+                        .children(self.render_add_error(p))
                         .child(
                             div()
                                 .flex()
@@ -9008,6 +9040,11 @@ impl Client {
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {
+            // «Agregar equipo» con un ID que ya está en la libreta (ISLA2, en «My computers»).
+            "adddup" => {
+                self.add_computer_modal_group = Some(Some(Uuid::from_u128(1)));
+                self.assign_group_idx = 1;
+            }
             // Agregar compacto.
             "addhub" => self.add_hub = Some(Some(Uuid::from_u128(1))),
             // Dispositivos en lista con el detalle flotando encima.
