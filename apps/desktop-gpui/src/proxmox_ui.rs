@@ -438,7 +438,7 @@ impl Client {
         );
     }
 
-    fn pve_find(&self, id: Uuid, vmid: u32) -> Option<(ProxmoxEntry, PveInventory, PveGuest)> {
+    pub(crate) fn pve_find(&self, id: Uuid, vmid: u32) -> Option<(ProxmoxEntry, PveInventory, PveGuest)> {
         let e = self.cfg.proxmox.iter().find(|e| e.id == id)?.clone();
         let inv = self.pve.state.get(&id)?.inv.clone()?;
         let g = inv.guests.iter().find(|g| g.vmid == vmid)?.clone();
@@ -496,7 +496,7 @@ impl Client {
         let Some((e, inv, g)) = self.pve_find(id, vmid) else { return };
         let Some(command) = proxmox::terminal_cmd(&inv, &e.user, &g) else { return };
         let title = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { g.name.clone() };
-        self.open_pve_shell(id, title.clone(), format!("{title} · {}", g.vmid), Some(command), None, false, cx);
+        self.open_pve_shell(id, title.clone(), format!("{title} · {}", g.vmid), Some(command), None, false, Some(g.vmid), cx);
     }
 
     /// Abre una pestaña de terminal en el cluster por el camino que anda: `command` = lo que
@@ -509,6 +509,7 @@ impl Client {
         command: Option<String>,
         sftp: Option<String>,
         open_files: bool,
+        guest: Option<u32>,
         cx: &mut Context<Self>,
     ) {
         if !self.ensure_logged_in_for_outgoing(cx) {
@@ -553,6 +554,7 @@ impl Client {
             open_files,
             command,
             sftp_command: sftp,
+            pve_guest: guest.map(|v| (id, v)),
         };
         self.open_ssh_tab(launch, cx);
     }

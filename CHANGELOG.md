@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.27 — 2026-12-28
+
+- Proxmox: desde la terminal de un contenedor o VM, el botón 🌐+ ahora guarda el servicio web y lo abre. Antes mostraba «Esta conexión SSH ya no está guardada».
+- En un contenedor, «localhost» se abre desde adentro del contenedor, así anda aunque el programa escuche solo en 127.0.0.1 (como opencode). Usa socat, python3, bash o nc del contenedor; si no hay ninguno, va por la IP del contenedor.
+- En una VM, «localhost» va a la IP de la VM (hace falta el qemu-guest-agent para conocerla) y el programa tiene que escuchar en esa IP, no solo en 127.0.0.1.
+- Los servicios de cada VM se guardan en esta PC y aparecen la próxima vez que abrís su terminal.
+
 ## 0.4.26 — 2026-12-27
 
 - 🔑 Entrar a Windows: corregido en los equipos que muestran «Presiona Ctrl+Alt+Supr para desbloquear», como los Windows Server. Antes el botón se quedaba en esa pantalla y avisaba que la contraseña estaba mal. Requiere que el equipo remoto se actualice a esta versión.

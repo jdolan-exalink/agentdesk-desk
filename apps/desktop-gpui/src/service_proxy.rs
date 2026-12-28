@@ -310,7 +310,7 @@ pub fn open_web_popup(url: &str, cx: &mut App) {
     cx.open_url(url);
 }
 
-fn open_tunnel_target(scheme: &str, url: &str, cx: &mut App) -> Option<String> {
+pub(crate) fn open_tunnel_target(scheme: &str, url: &str, cx: &mut App) -> Option<String> {
     if scheme.eq_ignore_ascii_case("tcp") {
         cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
         Some(format!("Túnel TCP listo en {url} (copiado al portapapeles)"))
@@ -483,7 +483,7 @@ pub fn active_tunnels_for_key(target_key: &str) -> Vec<(Uuid, String, u16, Strin
 }
 
 impl Client {
-    fn sync_tunnel_snapshot(&self) {
+    pub(crate) fn sync_tunnel_snapshot(&self) {
         let snap: Vec<TunnelSnapshot> = self
             .active_tunnels
             .iter()
@@ -690,7 +690,7 @@ impl Client {
         cx.notify();
     }
 
-    fn try_reopen_existing_tunnel(
+    pub(crate) fn try_reopen_existing_tunnel(
         &self,
         target_key: &str,
         remote_host: &str,

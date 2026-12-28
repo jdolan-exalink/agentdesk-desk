@@ -88,17 +88,17 @@ impl Client {
     }
 
     /// La marca de la VM, creándola con los datos del inventario si todavía no existe.
-    fn pve_pin_mut(&mut self, entry: Uuid, vmid: u32) -> Option<&mut PveGuestPin> {
+    pub(crate) fn pve_pin_mut(&mut self, entry: Uuid, vmid: u32) -> Option<&mut PveGuestPin> {
         if !self.cfg.pve_pins.iter().any(|x| pin_matches(x, entry, vmid)) {
             let g = self.pve.state.get(&entry)?.inv.as_ref()?.guests.iter().find(|g| g.vmid == vmid)?.clone();
-            self.cfg.pve_pins.push(PveGuestPin { entry, vmid, name: g.name, kind: g.kind, favorite: false, group: None });
+            self.cfg.pve_pins.push(PveGuestPin { entry, vmid, name: g.name, kind: g.kind, favorite: false, group: None, services: Vec::new() });
         }
         self.cfg.pve_pins.iter_mut().find(|x| pin_matches(x, entry, vmid))
     }
 
-    /// Se guardan solo las que siguen siendo favoritas o están en una carpeta.
-    fn save_pve_pins(&mut self, cx: &mut Context<Self>) {
-        self.cfg.pve_pins.retain(|x| x.favorite || x.group.is_some());
+    /// Se guardan solo las que siguen siendo favoritas, están en una carpeta o tienen servicios.
+    pub(crate) fn save_pve_pins(&mut self, cx: &mut Context<Self>) {
+        self.cfg.pve_pins.retain(|x| x.favorite || x.group.is_some() || !x.services.is_empty());
         let _ = self.cfg.save(&self.config_path);
         cx.notify();
     }
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn pins_se_guardan_y_filtran() {
-        let pin = PveGuestPin { entry: uuid::Uuid::nil(), vmid: 101, name: "web".into(), kind: GuestKind::Lxc, favorite: true, group: None };
+        let pin = PveGuestPin { entry: uuid::Uuid::nil(), vmid: 101, name: "web".into(), kind: GuestKind::Lxc, favorite: true, group: None, services: Vec::new() };
         let j = serde_json::to_string(&pin).unwrap();
         assert!(j.contains("\"kind\":\"lxc\""), "{j}");
         let back: PveGuestPin = serde_json::from_str(&j).unwrap();
