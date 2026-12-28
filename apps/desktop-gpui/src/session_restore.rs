@@ -15,9 +15,22 @@ use uuid::Uuid;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SavedTab {
     /// Terminal SSH por el agente de AgentDesk (servidor Linux).
-    Ssh { device_id: Uuid, user: String, persist_key: String },
+    Ssh {
+        device_id: Uuid,
+        user: String,
+        persist_key: String,
+        /// Usuario de AgentDesk que la abrió: a otro no se le reabre.
+        #[serde(default)]
+        owner: String,
+    },
     /// SSH directo guardado (host:puerto, sin agente).
-    DirectSsh { entry_id: Uuid, user: String, persist_key: String },
+    DirectSsh {
+        entry_id: Uuid,
+        user: String,
+        persist_key: String,
+        #[serde(default)]
+        owner: String,
+    },
     /// RDP directo guardado (Escritorio remoto integrado, sin agente).
     DirectRdp { entry_id: Uuid },
     /// Escritorio remoto: equipo gestionado (`device_id`) o por ID de conexión.
@@ -52,6 +65,19 @@ pub fn open_tab_count() -> usize {
         .ok()
         .and_then(|g| g.as_ref().map(|st| st.windows.values().map(Vec::len).sum()))
         .unwrap_or(0)
+}
+
+/// Claves de las sesiones persistentes que ya tienen pestaña en este cliente.
+pub fn open_persist_keys() -> std::collections::HashSet<String> {
+    let g = STATE.lock().unwrap();
+    g.iter()
+        .flat_map(|st| st.windows.values().flatten())
+        .filter_map(|t| match t {
+            SavedTab::Ssh { persist_key, .. } | SavedTab::DirectSsh { persist_key, .. } => Some(persist_key),
+            _ => None,
+        })
+        .flat_map(|k| k.split(',').map(str::to_string))
+        .collect()
 }
 
 /// Lo que quedó abierto la última vez (y lo borra: se reabre una sola vez).
@@ -108,13 +134,17 @@ mod tests {
     #[test]
     fn saved_tab_roundtrip() {
         let v = vec![
-            SavedTab::Ssh { device_id: Uuid::nil(), user: "root".into(), persist_key: "abc".into() },
+            SavedTab::Ssh { device_id: Uuid::nil(), user: "root".into(), persist_key: "abc".into(), owner: "o".into() },
             SavedTab::Remote { device_id: None, connection_id: "123456789".into(), allow_control: true },
         ];
         let t = serde_json::to_string(&v).unwrap();
         assert!(t.contains("\"kind\":\"ssh\""));
         let back: Vec<SavedTab> = serde_json::from_str(&t).unwrap();
         assert_eq!(back, v);
+        // Archivos de versiones anteriores: sin dueño.
+        let old = r#"[{"kind":"ssh","device_id":"00000000-0000-0000-0000-000000000000","user":"root","persist_key":"a"}]"#;
+        let back: Vec<SavedTab> = serde_json::from_str(old).unwrap();
+        assert!(matches!(&back[0], SavedTab::Ssh { owner, .. } if owner.is_empty()));
     }
 }
 
@@ -130,11 +160,15 @@ impl crate::Client {
         if list.is_empty() {
             return;
         }
+        let me = self.auth.as_ref().map(|a| a.user.id.to_string()).unwrap_or_default();
         let mut n = 0;
         self.restoring_sessions = true;
         for t in list {
             match t {
-                SavedTab::Ssh { device_id, user, persist_key } => {
+                // Entró otro usuario de AgentDesk en esta PC: esas terminales no son suyas. Siguen
+                // abiertas en el servidor y su dueño vuelve a ellas al conectarse.
+                SavedTab::Ssh { ref owner, .. } | SavedTab::DirectSsh { ref owner, .. } if !owner.is_empty() && *owner != me => {}
+                SavedTab::Ssh { device_id, user, persist_key, .. } => {
                     if self.open_agent_ssh(device_id, user, Some(persist_key), cx) {
                         n += 1;
                     }
