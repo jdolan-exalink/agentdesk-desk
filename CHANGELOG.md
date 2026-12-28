@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.27 — 2026-12-28
+
+- 🔑 Entrar a Windows solo: en «Usuario de Windows» hay una opción nueva, «Entrar solo al conectar». Si al conectarte Windows está pidiendo la contraseña, AgentDesk entra con la que guardaste, sin tocar nada. Viene apagada y se elige por equipo.
+- Hace un solo intento por conexión. Si Windows no abre la sesión, queda en pausa hasta que entres con 🔑 o cambies la contraseña, para no bloquear la cuenta. Si bloqueás el equipo durante la sesión, no vuelve a entrar solo.
+
 ## 0.4.26 — 2026-12-27
 
 - 🔑 Entrar a Windows: corregido en los equipos que muestran «Presiona Ctrl+Alt+Supr para desbloquear», como los Windows Server. Antes el botón se quedaba en esa pantalla y avisaba que la contraseña estaba mal. Requiere que el equipo remoto se actualice a esta versión.
