@@ -4,6 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Sin publicar
+
+- Terminal SSH: la rueda del mouse ahora sube y baja la conversación en opencode, y funciona en los demás programas que usan el mouse (htop, por ejemplo). Antes AgentDesk movía su propio historial y el programa no se enteraba. Con Shift + rueda se sigue viendo el historial de la consola.
+
 ## 0.4.29 — 2026-12-29
 
 - Agregar equipo: si el ID ya está agendado, AgentDesk te avisa con qué nombre y en qué grupo está, apenas lo escribís. Desde el aviso podés ver el equipo o moverlo al grupo que elegiste. También en la consola web.
