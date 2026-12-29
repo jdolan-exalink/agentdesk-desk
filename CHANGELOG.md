@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Sin publicar
+
+- Eliminar un grupo, un contacto o una conexión reciente ahora pide confirmación, igual que ya pasaba con los equipos.
+- Un grupo con equipos adentro no se puede eliminar: AgentDesk te dice cuántos tiene para que los muevas o los elimines primero. Cuentan también las conexiones SSH y RDP directas guardadas en esa carpeta. También en la consola web.
+
 ## 0.4.29 — 2026-12-29
 
 - Agregar equipo: si el ID ya está agendado, AgentDesk te avisa con qué nombre y en qué grupo está, apenas lo escribís. Desde el aviso podés ver el equipo o moverlo al grupo que elegiste. También en la consola web.
