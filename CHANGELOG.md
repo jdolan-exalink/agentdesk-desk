@@ -4,10 +4,10 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## Próxima versión
+## 0.4.29 — sin publicar
 
-- Instalador de Windows: volver a instalar encima ya no deja el equipo en «Asignando…» y sin conexión.
-- Ajustes → General y Windows: «Reparar este equipo» rehace el servicio y conserva el ID. Si no alcanza, «Empezar con un ID nuevo» lo registra de nuevo; después hay que agendarlo otra vez.
+- Agregar equipo: si el ID ya está agendado, AgentDesk te avisa con qué nombre y en qué grupo está, apenas lo escribís. Desde el aviso podés ver el equipo o moverlo al grupo que elegiste. También en la consola web.
+- Si no se puede agregar un equipo, el motivo se ve en la misma ventana. Antes la ventana se cerraba y el error se perdía.
 
 ## 0.4.28 — 2026-12-28
 
