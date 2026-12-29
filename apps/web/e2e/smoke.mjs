@@ -180,6 +180,15 @@ try {
   await page.waitForSelector('.trow.dev.sel[data-id$="9a12"]');
   check(true, 'Ver equipo lo deja seleccionado');
 
+  // Un grupo con equipos no se puede eliminar: avisa y no manda el pedido.
+  await page.click('.trow.folder[data-folder="g2"]', { button: 'right' });
+  await menuItem('Eliminar grupo').click();
+  await page.waitForSelector('#confirm-dialog[open]');
+  const fullText = await page.textContent('#confirm-dialog');
+  check(fullText.includes('No se puede eliminar «Clientes»') && !(await page.isVisible('#confirm-cancel')), 'grupo con equipos: avisa que no se puede eliminar');
+  await page.click('#confirm-ok');
+  check(await page.isVisible('.trow.folder[data-folder="g2"]'), 'el grupo con equipos sigue en el árbol');
+
   await page.click('#dv-new-group');
   await page.fill('#form-dialog [name=name]', 'Sucursal');
   await page.click('#form-ok');
@@ -211,6 +220,7 @@ try {
   await page.click('#share-dialog button[value=close]');
   await page.click('.trow.folder:has-text("Sucursal Norte")', { button: 'right' });
   await menuItem('Eliminar grupo').click();
+  check(await page.isVisible('#confirm-cancel'), 'eliminar un grupo vacío pide confirmación');
   await page.click('#confirm-ok');
   await mut('MUT DELETE groups/g1');
   await page.waitForSelector('.trow.folder >> text=Sucursal Norte', { state: 'detached' });

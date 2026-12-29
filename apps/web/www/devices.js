@@ -513,10 +513,15 @@ export class Devices {
   }
 
   async deleteGroup(g) {
-    if (!await this.confirm(`¿Eliminar el grupo «${g.name}»?`, 'Sus equipos pasan a Mis Dispositivos. No se borra ningún equipo.', 'Eliminar grupo')) return;
-    delete this.folderColors[g.id];
-    store.set('groupColors', this.folderColors);
-    return this.run(() => this.api(`groups/${g.id}`, { method: 'DELETE' }), 'Grupo eliminado.');
+    // El servidor también lo rechaza: puede haber equipos que esta cuenta no ve.
+    const n = this.devices.filter((d) => d.group_id === g.id).length;
+    if (n) return this.notice(`No se puede eliminar «${g.name}»`, `Tiene ${n === 1 ? '1 equipo' : `${n} equipos`}. Movelos a otro grupo o eliminalos primero.`);
+    if (!await this.confirm(`¿Eliminar el grupo «${g.name}»?`, 'No tiene equipos adentro. Deja de verlo también quien lo tenga compartido.', 'Eliminar grupo')) return;
+    return this.run(async () => {
+      await this.api(`groups/${g.id}`, { method: 'DELETE' });
+      delete this.folderColors[g.id];
+      store.set('groupColors', this.folderColors);
+    }, 'Grupo eliminado.');
   }
 
   async assign(gid) {
@@ -695,6 +700,12 @@ export class Devices {
         resolve(out);
       };
     });
+  }
+
+  /** Aviso con un solo botón, en el mismo diálogo que `confirm`. */
+  async notice(title, text) {
+    $('confirm-cancel').hidden = true;
+    try { await this.confirm(title, text, 'Entendido', false); } finally { $('confirm-cancel').hidden = false; }
   }
 
   confirm(title, text, okLabel, danger = true) {
