@@ -189,11 +189,13 @@ impl Client {
             || self.dev_ctx_menu.is_some()
             || self.grp_ctx_menu.is_some()
             || self.direct_delete_confirm.is_some()
+            || self.delete_ask.is_some()
         {
             self.add_hub = None;
             self.dev_ctx_menu = None;
             self.grp_ctx_menu = None;
             self.direct_delete_confirm = None;
+            self.delete_ask = None;
             self.ai_cfg_open = false;
             self.palette_open = false;
             self.plus_menu_open = false;

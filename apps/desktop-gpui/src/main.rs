@@ -8,6 +8,7 @@ mod ai_copilot;
 mod calendar_ui;
 mod client_type;
 mod config;
+mod delete_ask;
 mod device_menu;
 mod consent_ui;
 mod direct_ssh;
@@ -895,6 +896,8 @@ pub struct Client {
     pub delete_confirm: Option<(Uuid, String)>,
     /// Conexión directa por borrar (pide confirmación).
     pub direct_delete_confirm: Option<(crate::client_type::ClientType, Uuid)>,
+    /// Grupo o contacto por borrar, o el aviso de por qué no se puede (ver `delete_ask`).
+    pub delete_ask: Option<delete_ask::DeleteAsk>,
     /// Conexión directa marcada en la libreta (clic simple).
     pub selected_direct: Option<Uuid>,
     pub devices_filter: shell::DevFilter,
@@ -1257,6 +1260,7 @@ impl Client {
             wol_watch: None,
             delete_confirm: None,
             direct_delete_confirm: None,
+            delete_ask: None,
             selected_direct: None,
             devices_filter: shell::DevFilter::All,
             drawer_tab: "general",
@@ -4147,33 +4151,6 @@ impl Client {
         .detach();
     }
 
-    pub fn delete_group(&mut self, gid: Uuid, cx: &mut Context<Self>) {
-        let Some(auth) = &self.auth else { return };
-        let base = self.base_url(cx);
-        let tok = auth.token.clone();
-        if self.oc_selection == Some(OcSelection::Group(gid)) {
-            self.oc_selection = None;
-        }
-        cx.spawn(async move |this, cx| {
-            let _ = cx
-                .background_executor()
-                .spawn(async move {
-                    let _ = reqwest::blocking::Client::new()
-                        .delete(format!("{base}/api/v1/groups/{gid}"))
-                        .bearer_auth(tok)
-                        .send();
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.group_action_msg = "Grupo eliminado.".into();
-                this.load_agenda_groups(cx);
-                this.load_devices(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub fn share_group(&mut self, gid: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = &self.auth else { return };
         let email = self.share_email_in.read(cx).value().trim().to_string();
@@ -6251,6 +6228,7 @@ impl Render for Client {
         let local_pw_pop = self.render_local_pw_dialog(p, cx);
         let delete_pop = self.render_delete_confirm(p, cx);
         let direct_delete_pop = self.render_direct_delete_confirm(p, cx);
+        let delete_ask_pop = self.render_delete_ask(p, cx);
         let edit_pop = self.render_edit_device_dialog(p, cx);
         let group_modal_pop = self.render_group_modal(p, cx);
         let share_group_pop = self.render_share_group_modal(p, cx);
@@ -6363,6 +6341,7 @@ impl Render for Client {
             .when_some(local_pw_pop, |this, pop| this.child(pop.occlude()))
             .when_some(delete_pop, |this, pop| this.child(pop.occlude()))
             .when_some(direct_delete_pop, |this, pop| this.child(pop.occlude()))
+            .when_some(delete_ask_pop, |this, pop| this.child(pop.occlude()))
             .when(self.login_open, |this| this.child(self.render_login_dialog(p, cx).occlude()))
             .when(self.change_pw_open, |this| this.child(self.render_change_pw_dialog(p, cx).occlude()))
             .when_some(term_pop, |this, pop| this.child(pop.occlude()))
@@ -7065,14 +7044,12 @@ impl Client {
                                             if let Some(did) = did_opt.filter(|did| this.devices.iter().any(|d| d.id == *did)) {
                                                 this.ask_delete_device(did, cx);
                                             } else if let Some(aid) = aid_opt {
-                                                this.delete_agenda_entry(aid, cx);
+                                                this.ask_delete_contact(aid, cx);
                                             } else if let Some(idx) = hidx_opt {
-                                                this.remove_history_entry(idx, cx);
+                                                this.ask_remove_recent(idx, cx);
                                             } else if let Some(did) = did_opt {
                                                 if let Some(ag) = this.agenda.iter().find(|a| a.device_id == Some(did)).map(|a| a.id) {
-                                                    this.delete_agenda_entry(ag, cx);
-                                                } else {
-                                                    this.move_device_to_group(did, None, cx);
+                                                    this.ask_delete_contact(ag, cx);
                                                 }
                                             }
                                             cx.notify();
@@ -7262,7 +7239,7 @@ impl Client {
                                 .child(item("gctx-delete", IconName::Trash, "Eliminar grupo", true).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.grp_ctx_menu = None;
-                                        this.delete_group(gid, cx);
+                                        this.ask_delete_group(gid, cx);
                                     }),
                                 ))
                         }),
@@ -9055,6 +9032,14 @@ impl Client {
             }
             // Agregar compacto.
             "addhub" => self.add_hub = Some(Some(Uuid::from_u128(1))),
+            // Eliminar un grupo con equipos (no se puede) y uno vacío (pide confirmación).
+            pg @ ("delgroup" | "delgroup-empty") => {
+                let gid = Uuid::from_u128(1);
+                if pg == "delgroup-empty" {
+                    self.devices.retain(|d| d.group_id != Some(gid));
+                }
+                self.delete_ask = self.group_delete_ask(gid);
+            }
             // Dispositivos en lista con el detalle flotando encima.
             "drawer" => {
                 self.cfg.devices_tree = false;

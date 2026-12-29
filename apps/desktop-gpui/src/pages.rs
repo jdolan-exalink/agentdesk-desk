@@ -2814,7 +2814,7 @@ impl Client {
                                     .id(SharedString::from(format!("ins-del-{gid}")))
                                     .text_color(rgb(p.danger))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.delete_group(gid, cx);
+                                        this.ask_delete_group(gid, cx);
                                     })),
                             )
                         })
@@ -3080,8 +3080,7 @@ impl Client {
                                 .id(SharedString::from(format!("ins-agd-{aid}")))
                                 .text_color(rgb(p.danger))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.oc_selection = None;
-                                    this.delete_agenda_entry(aid, cx);
+                                    this.ask_delete_contact(aid, cx);
                                 })),
                         );
                 } else {
