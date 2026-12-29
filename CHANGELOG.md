@@ -4,10 +4,9 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.4.29 — sin publicar
+## Próxima versión
 
-- Agregar equipo: si el ID ya está agendado, AgentDesk te avisa con qué nombre y en qué grupo está, apenas lo escribís. Desde el aviso podés ver el equipo o moverlo al grupo que elegiste. También en la consola web.
-- Si no se puede agregar un equipo, el motivo se ve en la misma ventana. Antes la ventana se cerraba y el error se perdía.
+- Imagen congelada en equipos Windows: si la captura rápida de pantalla deja de avisar los cambios (pasó en un Windows Server después de iniciar sesión con el visor conectado), AgentDesk lo nota en un par de segundos y sigue por otro camino, sin tener que reconectarse. Requiere que el equipo remoto se actualice a esta versión.
 
 ## 0.4.28 — 2026-12-28
 
