@@ -3505,10 +3505,20 @@ impl Render for SshTerm {
                     }),
                 )
                 .on_scroll(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(LINE_H)).y);
+                    let d = ev.delta.pixel_delta(px(LINE_H));
+                    // En Windows, Shift + rueda llega como movimiento horizontal.
+                    let dy = f32::from(if ev.modifiers.shift && d.y == px(0.) { d.x } else { d.y });
                     let lines = (dy / LINE_H).round() as i32;
                     if lines != 0 {
-                        if this.panes[this.active].term.mode().contains(TermMode::ALT_SCREEN) {
+                        // Con Shift la rueda queda para AgentDesk aunque el programa use el mouse.
+                        let mode = *this.panes[this.active].term.mode();
+                        if !ev.modifiers.shift && mode.intersects(TermMode::MOUSE_MODE) {
+                            this.panes[this.active].term.scroll_display(Scroll::Bottom);
+                            let (pt, _) = this.cell_at(ev.position);
+                            if let Some(b) = wheel_report(mode, lines, pt.column.0, pt.line.0.max(0) as usize) {
+                                this.send(b);
+                            }
+                        } else if mode.contains(TermMode::ALT_SCREEN) {
                             let key = if lines > 0 { "\x1b[A" } else { "\x1b[B" };
                             this.send(key.repeat(lines.unsigned_abs() as usize).into_bytes());
                         } else {
@@ -3560,6 +3570,25 @@ impl Render for SshTerm {
             .when_some(self.copilot.clone(), |d, c| d.child(c))
             .when_some(close_ask, |d, a| d.child(a))
     }
+}
+
+/// Lo que se le manda al programa por la rueda si pidió los eventos del mouse (opencode, htop,
+/// vim con `mouse=a`): así se mueve su propio historial. `None` = no los pidió. `lines` > 0 es
+/// hacia arriba; `col` y `row` cuentan desde 0. Va un evento por muesca (3 líneas), como en
+/// las demás terminales: cuánto se mueve con cada uno lo decide el programa.
+fn wheel_report(mode: TermMode, lines: i32, col: usize, row: usize) -> Option<Vec<u8>> {
+    if lines == 0 || !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+    let button: u8 = if lines > 0 { 64 } else { 65 };
+    let one = if mode.contains(TermMode::SGR_MOUSE) {
+        format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes()
+    } else {
+        // Formato viejo: un byte por coordenada, hasta la 223.
+        let c = |n: usize| 32 + (n + 1).min(223) as u8;
+        vec![0x1b, b'[', b'M', 32 + button, c(col), c(row)]
+    };
+    Some(one.repeat(lines.unsigned_abs().div_ceil(3) as usize))
 }
 
 #[cfg(test)]
@@ -3708,6 +3737,75 @@ mod tests {
                 return (tx, task);
             }
         }
+    }
+
+    /// La rueda llega al programa que pidió el mouse aunque se vea por tmux, que no activa la
+    /// pantalla alternativa en nuestra terminal (así corre opencode).
+    #[::core::prelude::v1::test]
+    fn wheel_goes_to_program_with_mouse() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut term = Term::new(TermConfig::default(), &Size { cols: 80, rows: 24 }, Listener::new(tx));
+        let mut parser: Processor = Processor::new();
+        assert_eq!(wheel_report(*term.mode(), 3, 0, 0), None);
+
+        // Lo que manda tmux cuando arranca opencode.
+        parser.advance(&mut term, b"\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[?1003h");
+        assert!(!term.mode().contains(TermMode::ALT_SCREEN));
+        assert_eq!(wheel_report(*term.mode(), 3, 39, 7).unwrap(), b"\x1b[<64;40;8M");
+        assert_eq!(wheel_report(*term.mode(), -6, 39, 7).unwrap(), b"\x1b[<65;40;8M\x1b[<65;40;8M");
+        assert_eq!(wheel_report(*term.mode(), 1, 0, 0).unwrap(), b"\x1b[<64;1;1M");
+        assert_eq!(wheel_report(*term.mode(), 0, 0, 0), None);
+
+        // Sin SGR, el formato viejo; lejos a la derecha no se pasa de un byte.
+        parser.advance(&mut term, b"\x1b[?1006l");
+        assert_eq!(wheel_report(*term.mode(), 3, 0, 1).unwrap(), b"\x1b[M\x60\x21\x22");
+        assert_eq!(wheel_report(*term.mode(), 3, 390, 0).unwrap(), b"\x1b[M\x60\xff\x21");
+
+        // Al salir, la rueda vuelve a mover el historial de la consola.
+        parser.advance(&mut term, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l");
+        assert_eq!(wheel_report(*term.mode(), 3, 0, 0), None);
+    }
+
+    /// Lo mismo contra un servidor real, por la sesión de tmux que abre AgentDesk (mismo sshd
+    /// que `ssh_persistent_reattach`): el programa recibe la rueda.
+    #[::core::prelude::v1::test]
+    #[ignore]
+    fn ssh_wheel_through_tmux() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let key = new_persist_key();
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (etx, mut erx) = mpsc::unbounded_channel();
+            let l = demo_launch(&key, "");
+            let task = tokio::spawn(run_ssh(l, Some("test1234".into()), vec![(0, key.clone())], 80, 24, rx, etx));
+            let mut term = Term::new(TermConfig::default(), &Size { cols: 80, rows: 24 }, Listener::new(tx.clone()));
+            let mut parser: Processor = Processor::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let (mut started, mut scrolled) = (false, false);
+            loop {
+                let ev = tokio::time::timeout_at(deadline, erx.recv()).await.expect("timeout").expect("canal");
+                let Ev::Data(_, d) = ev else { continue };
+                parser.advance(&mut term, &d);
+                if !started {
+                    started = true;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tx.send(Cmd::Data(0, b"printf '\\033[?1049h\\033[?1000h\\033[?1006h'; cat\r".to_vec())).unwrap();
+                }
+                if !scrolled {
+                    if let Some(b) = wheel_report(*term.mode(), 3, 39, 7) {
+                        assert!(!term.mode().contains(TermMode::ALT_SCREEN));
+                        scrolled = true;
+                        tx.send(Cmd::Data(0, b)).unwrap();
+                    }
+                }
+                let text: String = term.grid().display_iter().map(|c| c.c).collect();
+                if text.contains("^[[<64;40;8M") {
+                    break;
+                }
+            }
+            tx.send(Cmd::Close(vec![key])).unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+        });
     }
 
     /// Persistencia con tmux: se corta la conexión de golpe y al volver con la misma clave
