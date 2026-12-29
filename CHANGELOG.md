@@ -9,6 +9,7 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 - Terminal SSH: la rueda del mouse ahora sube y baja la conversación en opencode, y funciona en los demás programas que usan el mouse (htop, por ejemplo). Antes AgentDesk movía su propio historial y el programa no se enteraba. Con Shift + rueda se sigue viendo el historial de la consola.
 - Eliminar un grupo, un contacto o una conexión reciente ahora pide confirmación, igual que ya pasaba con los equipos.
 - Un grupo con equipos adentro no se puede eliminar: AgentDesk te dice cuántos tiene para que los muevas o los elimines primero. Cuentan también las conexiones SSH y RDP directas guardadas en esa carpeta. También en la consola web.
+- Equipos Windows sin placa de video compatible (servidores, máquinas virtuales): ahora mandan la pantalla en video H.264. Antes el codificador de Windows no entregaba los cuadros y AgentDesk se quedaba con el modo por imágenes, más pesado. Requiere que el equipo remoto se actualice a esta versión.
 
 ## 0.4.29 — 2026-12-29
 

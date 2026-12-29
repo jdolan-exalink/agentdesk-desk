@@ -330,6 +330,8 @@ mod win_mf {
         frame_idx: u64,
         nv12_buf: Vec<u8>,
         out_provides_samples: bool,
+        /// Tamaño de búfer que pide el codificador para un cuadro comprimido.
+        out_size: u32,
         /// Async (hardware) MFTs only accept input after a METransformNeedInput event.
         pending_inputs: u32,
         bitrate: u32,
@@ -346,6 +348,25 @@ mod win_mf {
     /// never takes several RTTs to drain (the main source of "rubber band" latency).
     fn low_latency_vbv(bitrate_bps: u32, fps: u32) -> u32 {
         ((bitrate_bps as u64 * 3 / 2) / fps.max(1) as u64).clamp(64_000, 8_000_000) as u32
+    }
+
+    unsafe fn configure_low_latency(capi: &ICodecAPI, bitrate_bps: u32, fps: u32) {
+        let v_true = VARIANT::from(true);
+        let _ = capi.SetValue(&CODECAPI_AVLowLatencyMode, &v_true);
+        // eAVEncCommonRateControlMode_CBR = 0. Hardware encoders honour CBR +
+        // a small VBV best in low-latency mode (2 was UnconstrainedVBR).
+        let v_rc = VARIANT::from(0u32);
+        let _ = capi.SetValue(&CODECAPI_AVEncCommonRateControlMode, &v_rc);
+        let v_br = VARIANT::from(bitrate_bps);
+        let _ = capi.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v_br);
+        let v_vbv = VARIANT::from(low_latency_vbv(bitrate_bps, fps));
+        let _ = capi.SetValue(&CODECAPI_AVEncCommonBufferSize, &v_vbv);
+        // Long GOP: IDR frames are big and slow; the viewer asks for one when it
+        // detects a lost frame, so periodic keyframes are only a safety net.
+        let v_gop = VARIANT::from(fps.max(1) * 10);
+        let _ = capi.SetValue(&CODECAPI_AVEncMPVGOPSize, &v_gop);
+        let v_b = VARIANT::from(0u32);
+        let _ = capi.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v_b);
     }
 
     impl MfH264Encoder {
@@ -413,6 +434,15 @@ mod win_mf {
                         continue;
                     };
                     let ev_gen = try_unlock_async(&mft);
+                    let codec_api = mft.cast::<ICodecAPI>().ok();
+                    // El codificador de Microsoft solo respeta la baja latencia si se le pide
+                    // antes de fijar los formatos. Después contesta que sí, pero se guarda 17
+                    // cuadros y los reordena.
+                    if !is_hw {
+                        if let Some(ref capi) = codec_api {
+                            configure_low_latency(capi, bitrate_bps, fps);
+                        }
+                    }
 
                     let Ok(out_mt) = MFCreateMediaType() else {
                         continue;
@@ -446,24 +476,10 @@ mod win_mf {
                         continue;
                     }
 
-                    let codec_api = mft.cast::<ICodecAPI>().ok();
-                    if let Some(ref capi) = codec_api {
-                        let v_true = VARIANT::from(true);
-                        let _ = capi.SetValue(&CODECAPI_AVLowLatencyMode, &v_true);
-                        // eAVEncCommonRateControlMode_CBR = 0. Hardware encoders honour CBR +
-                        // a small VBV best in low-latency mode (2 was UnconstrainedVBR).
-                        let v_rc = VARIANT::from(0u32);
-                        let _ = capi.SetValue(&CODECAPI_AVEncCommonRateControlMode, &v_rc);
-                        let v_br = VARIANT::from(bitrate_bps);
-                        let _ = capi.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v_br);
-                        let v_vbv = VARIANT::from(low_latency_vbv(bitrate_bps, fps));
-                        let _ = capi.SetValue(&CODECAPI_AVEncCommonBufferSize, &v_vbv);
-                        // Long GOP: IDR frames are big and slow; the viewer asks for one when it
-                        // detects a lost frame, so periodic keyframes are only a safety net.
-                        let v_gop = VARIANT::from(fps.max(1) * 10);
-                        let _ = capi.SetValue(&CODECAPI_AVEncMPVGOPSize, &v_gop);
-                        let v_b = VARIANT::from(0u32);
-                        let _ = capi.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &v_b);
+                    if is_hw {
+                        if let Some(ref capi) = codec_api {
+                            configure_low_latency(capi, bitrate_bps, fps);
+                        }
                     }
 
                     let stream_info = mft.GetOutputStreamInfo(0).unwrap_or_default();
@@ -490,6 +506,7 @@ mod win_mf {
                         frame_idx: 0,
                         nv12_buf: Vec::new(),
                         out_provides_samples: out_provides,
+                        out_size: stream_info.cbSize,
                         pending_inputs: 0,
                         bitrate: bitrate_bps,
                         started: Instant::now(),
@@ -680,7 +697,7 @@ mod win_mf {
                 let mut out_sample_holder: Option<IMFSample> = None;
                 if !self.out_provides_samples {
                     let os = MFCreateSample().map_err(|e| e.to_string())?;
-                    let ob = MFCreateMemoryBuffer((self.width * self.height).max(65536))
+                    let ob = MFCreateMemoryBuffer((self.width * self.height).max(self.out_size).max(65536))
                         .map_err(|e| e.to_string())?;
                     let _ = os.AddBuffer(&ob);
                     out_sample_holder = Some(os);
@@ -704,6 +721,7 @@ mod win_mf {
                             let _ = self.mft.SetOutputType(0, &mt, 0);
                         }
                         let stream_info = self.mft.GetOutputStreamInfo(0).unwrap_or_default();
+                        self.out_size = stream_info.cbSize;
                         self.out_provides_samples = (stream_info.dwFlags
                             & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
                                 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32))
@@ -1592,6 +1610,30 @@ mod tests {
             }
         }
         assert!(decoded_ok >= 3, "decoded only {decoded_ok} frames");
+    }
+
+    /// Sin placa con H.264 se usa el codificador de Microsoft: cada cuadro tiene que salir en el
+    /// momento (llegó a guardarse 17 cuadros, y el visor nunca recibía video H.264).
+    #[cfg(windows)]
+    #[test]
+    fn software_h264_has_no_delay() {
+        for (w, h) in [(128u32, 128u32), (640, 360), (1366, 768)] {
+            let mut enc = MfH264Encoder::try_new_with(w, h, 60, 4_000_000, false, true).expect("codificador por software");
+            assert!(!enc.is_hardware);
+            let mut dec = MfH264Decoder::try_new().expect("decodificador");
+            for i in 0..12u32 {
+                if i == 6 {
+                    enc.set_bitrate(1_500_000);
+                }
+                let shade = 40 + i as u8 * 15;
+                let bgra: Vec<u8> = [shade, shade, shade, 255].repeat((w * h) as usize);
+                let nal = enc.encode_bgra(&bgra, w, h, i == 0).expect("encode").unwrap_or_else(|| panic!("{w}x{h}: el cuadro {i} no salió"));
+                let (dw, dh, out) = dec.decode_to_bgra(&nal, w, h).expect("decode").unwrap_or_else(|| panic!("{w}x{h}: el cuadro {i} no se decodificó"));
+                assert_eq!((dw, dh), (w, h));
+                let got = out[((h / 2 * w + w / 2) * 4 + 1) as usize];
+                assert!((got as i32 - shade as i32).abs() < 12, "{w}x{h} cuadro {i}: {got} en vez de {shade}");
+            }
+        }
     }
 
     /// 1080 rows are not a whole number of macroblocks: the decoder pads its surface to 1088,
