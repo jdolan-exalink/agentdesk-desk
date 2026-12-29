@@ -668,6 +668,9 @@ pub struct Client {
     pub local_connection_id: String,
     pub local_password: String,
     pub local_access_status: String,
+    /// Resultado de «Reparar» (Ajustes) y si falta confirmar «Empezar con un ID nuevo».
+    pub repair_msg: String,
+    pub repair_confirm_new_id: bool,
     pub show_local_password: bool,
     pub incoming_control: Option<IncomingControl>,
     /// Conexión invertida que pidió esta PC, y la pantalla que abrió la de otro.
@@ -1073,6 +1076,8 @@ impl Client {
             local_connection_id: "Asignando…".into(),
             local_password: generate_access_password(),
             local_access_status: "Registrando este equipo…".into(),
+            repair_msg: String::new(),
+            repair_confirm_new_id: false,
             show_local_password: true,
             incoming_control: None,
             side_switch: None,
@@ -8361,6 +8366,9 @@ fn main() {
         if args.iter().any(|a| a == "--uninstall") {
             std::process::exit(winsvc::install::cli_uninstall(&args));
         }
+        if args.iter().any(|a| a == "--repair") {
+            std::process::exit(winsvc::install::cli_repair(&args));
+        }
         if winsvc::setup_wizard::wanted() {
             winsvc::setup_wizard::run();
             return;
@@ -9062,6 +9070,12 @@ impl Client {
                     }
                     _ => {}
                 }
+            }
+            // Ajustes → General («Reparar este equipo» si está el servicio instalado).
+            pg @ ("settings" | "settings-newid") => {
+                self.page = Page::Settings;
+                self.settings_section = "general";
+                self.repair_confirm_new_id = pg == "settings-newid";
             }
             "dssh" => self.direct_ssh_edit = Some(None),
             "drdp" => self.direct_rdp_edit = Some(None),

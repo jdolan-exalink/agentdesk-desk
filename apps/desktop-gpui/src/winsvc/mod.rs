@@ -429,7 +429,8 @@ pub fn start_service_poller(
                     failures += 1;
                     if failures == 3 {
                         let _ = tx.send(HostEvent::Status(format!(
-                            "El servicio AgentDesk no responde ({e}). Reintentando…"
+                            "El servicio AgentDesk no responde ({e}). Reintentando…{}",
+                            if cfg!(windows) { " Si sigue así, usá «Reparar» en Ajustes → General y Windows." } else { "" }
                         )));
                         last = None;
                     }

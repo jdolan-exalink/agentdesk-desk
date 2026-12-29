@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Próxima versión
+
+- Instalador de Windows: volver a instalar encima ya no deja el equipo en «Asignando…» y sin conexión.
+- Ajustes → General y Windows: «Reparar este equipo» rehace el servicio y conserva el ID. Si no alcanza, «Empezar con un ID nuevo» lo registra de nuevo; después hay que agendarlo otra vez.
+
 ## 0.4.28 — 2026-12-28
 
 - Inicio: «Recientes» muestra las mismas últimas conexiones que Dispositivos, también las SSH y RDP. Antes solo contaba las hechas escribiendo un ID, así que quedaba con conexiones viejas.
