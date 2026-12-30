@@ -835,8 +835,6 @@ impl Client {
         }
 
         if self.show_add_device_form {
-            let group_idx = self.assign_group_idx;
-            let groups = self.groups.clone();
             root = root.child(
                 workspace_panel("Registrar / Asignar equipo por ID de conexión o Email", p)
                     .child(
@@ -847,36 +845,12 @@ impl Client {
                             .child(Input::new(&self.assign_email).flex_1())
                             .child(Input::new(&self.assign_alias).flex_1()),
                     )
+                    .child(self.render_group_picker(p, cx))
                     .child(self.render_new_password(p, cx))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                subtle_button(
-                                    if group_idx == 0 {
-                                        "Grupo: Sin grupo".to_string()
-                                    } else {
-                                        format!(
-                                            "Grupo: {}",
-                                            groups
-                                                .get(group_idx - 1)
-                                                .map(|g| g.name.as_str())
-                                                .unwrap_or("?")
-                                        )
-                                    },
-                                    "cycle-assign-grp",
-                                    p,
-                                )
-                                .id("cycle-assign-grp")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let total = this.groups.len() + 1;
-                                    this.assign_group_idx = (this.assign_group_idx + 1) % total;
-                                    cx.notify();
-                                })),
-                            )
+                            .justify_end()
                             .child(
                                 action_button("Registrar / Asignar", "assign-dev-go", p)
                                     .id("assign-dev-go")

@@ -534,9 +534,11 @@ export class Devices {
     const f = await this.form('Agregar equipo', 'monitor', [
       ['connection_id', 'ID del equipo', '', 'id'],
       ['alias', 'Nombre (opcional)', ''],
+      ['group_id', 'Grupo', gid || '', 'select', [['', 'Mis Dispositivos'], ...this.folders().filter((x) => x.gid && x.drop).map((x) => [x.gid, x.name])]],
       ['password', 'Contraseña (opcional)', '', 'password'],
     ], 'Agregar', PW_HELP);
     if (!f || !f.connection_id.trim()) return;
+    gid = f.group_id || null;
     const dup = this.savedAs(f.connection_id);
     if (dup) {
       const see = await this.confirm('Ese ID ya está agendado', `Está como «${this.name(dup)}» en «${this.folderName(dup)}».`, 'Ver equipo', false);
@@ -549,6 +551,7 @@ export class Devices {
         method: 'POST', body: { connection_id: f.connection_id.trim(), group_id: gid, alias: f.alias.trim() || null, owner_email: null },
       });
     }, 'Equipo agregado.');
+    if (added && this.collapsed.delete(gid || 'mine')) { this.saveCollapsed(); this.render(); }
     if (added && f.password.trim()) await this.savePassword(added.device.id, f.alias.trim() || added.device.hostname, f.password.trim());
   }
 
@@ -712,8 +715,9 @@ export class Devices {
     $('form-title').innerHTML = `${svg(icon)}<span></span>`;
     $('form-title').querySelector('span').textContent = title;
     $('form-ok').lastChild.textContent = okLabel;
-    $('form-fields').innerHTML = fields.map(([k, label, , type]) => `<label>${esc(label)}${type === 'textarea'
+    $('form-fields').innerHTML = fields.map(([k, label, , type, options]) => `<label>${esc(label)}${type === 'textarea'
       ? `<textarea name="${k}" rows="3"></textarea>`
+      : type === 'select' ? `<select name="${k}">${options.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select>`
       : `<input name="${k}" ${type === 'email' ? 'type="email"' : type === 'password' ? 'type="password"' : ''} ${type === 'id' ? 'inputmode="numeric" class="mono-in" placeholder="123 456 789" required' : ''} autocomplete="${type === 'password' ? 'new-password' : 'off'}">`}</label>`).join('') + (note ? `<p class="faint">${esc(note)}</p>` : '');
     fields.forEach(([k, , v]) => { dlg.querySelector(`[name="${k}"]`).value = v; });
     dlg.showModal();

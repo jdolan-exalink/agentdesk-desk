@@ -8,12 +8,15 @@
 //! Si el equipo se agregó pero la contraseña no sirvió, el diálogo queda abierto para corregirla.
 
 use gpui_kit::base::StyledExt;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
 
+use crate::ai_config::{drop_btn, drop_item, drop_list, field_label};
 use crate::config::normalize_conn_code;
+use crate::shell::MY_DEVICES;
 use crate::theme::Palette;
 use crate::{action_button, subtle_button, Client};
 
@@ -214,6 +217,34 @@ impl Client {
             .ok();
         })
         .detach();
+    }
+
+    /// Lista para elegir el grupo donde queda el equipo; solo los que esta cuenta puede modificar.
+    pub(crate) fn render_group_picker(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let current = self.assign_group;
+        let label = current.and_then(|id| self.groups.iter().find(|g| g.id == id)).map_or(MY_DEVICES.to_string(), |g| g.name.clone());
+        let list = self.assign_group_drop.then(|| {
+            let options = std::iter::once((None, MY_DEVICES.to_string()))
+                .chain(self.groups.iter().filter(|g| g.my_permission != "read_only").map(|g| (Some(g.id), g.name.clone())));
+            options.fold(drop_list("assign-grp-list", 180., p), |l, (gid, name)| {
+                let id = SharedString::from(format!("assign-grp-{}", gid.map_or("none".to_string(), |g| g.to_string())));
+                l.child(drop_item(id, name, current == gid, p).on_click(cx.listener(move |this, _, _, cx| {
+                    this.assign_group = gid;
+                    this.assign_group_drop = false;
+                    cx.notify();
+                })))
+            })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(field_label("Grupo", p))
+            .child(drop_btn("assign-grp", IconName::Folder, label, self.assign_group_drop, p).on_click(cx.listener(|this, _, _, cx| {
+                this.assign_group_drop = !this.assign_group_drop;
+                cx.notify();
+            })))
+            .children(list)
     }
 
     /// Campo de contraseña de los formularios de alta, con la ayuda según el equipo.

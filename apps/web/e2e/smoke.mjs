@@ -184,10 +184,15 @@ try {
   await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
   await menuItem('Agregar ordenador').click();
   await page.fill('#form-dialog [name=connection_id]', '101 202 303');
+  check((await page.inputValue('#form-dialog [name=group_id]')) === 'g1', 'el grupo viene elegido según la carpeta');
+  const groupNames = await page.locator('#form-dialog [name=group_id] option').allTextContents();
+  check(groupNames.join() === 'Mis Dispositivos,Clientes,General', `se puede elegir el grupo, sin los de solo lectura (${groupNames})`);
+  await page.selectOption('#form-dialog [name=group_id]', 'g2');
   await page.fill('#form-dialog [name=password]', 'mala');
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/agregar.png` });
   await page.click('#form-ok');
   await mut('MUT POST devices/assign');
+  check(/MUT POST devices\/assign .*"group_id":"g2"/.test(log), 'el equipo va al grupo elegido');
   await page.waitForSelector('#form-dialog[open] >> text=Falta la contraseña: no es la contraseña del equipo');
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/reintento.png` });
   check((await page.inputValue('#form-dialog [name=password]')) === '', 'contraseña que no sirve: la vuelve a pedir y dice por qué');

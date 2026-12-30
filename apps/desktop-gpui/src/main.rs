@@ -592,7 +592,9 @@ pub struct Client {
     pub assign_pw: Entity<InputState>,
     /// Equipo recién agregado cuya contraseña no se pudo guardar.
     pub(crate) add_pw_pending: Option<add_password::PendingPassword>,
-    pub assign_group_idx: usize,
+    /// Grupo donde queda el equipo que se agrega (`None` = «Mis Dispositivos») y si su lista está abierta.
+    pub assign_group: Option<Uuid>,
+    pub assign_group_drop: bool,
     /// Pedido de «Agregar equipo» en curso (el diálogo sigue abierto hasta la respuesta).
     pub assign_busy: bool,
     /// Error del último intento de agregar un equipo o contacto; se ve en el mismo diálogo.
@@ -1024,7 +1026,8 @@ impl Client {
             assign_alias: mk(window, cx, "Alias agenda (opcional)", "", false),
             assign_pw: add_password::new_password_input(window, cx),
             add_pw_pending: None,
-            assign_group_idx: 0,
+            assign_group: None,
+            assign_group_drop: false,
             assign_busy: false,
             add_error: String::new(),
             enroll_cmd_out: String::new(),
@@ -3349,11 +3352,7 @@ impl Client {
             return;
         }
         let alias = self.assign_alias.read(cx).value().trim().to_string();
-        let gid = if self.assign_group_idx > 0 {
-            self.groups.get(self.assign_group_idx - 1).map(|g| g.id)
-        } else {
-            None
-        };
+        let gid = self.assign_group;
         let pw = self.assign_pw.read(cx).value().trim().to_string();
         let local = self.local_target(&cid);
         if let Some(e) = Self::check_new_password(local.is_some(), &pw) {
@@ -3501,9 +3500,8 @@ impl Client {
         self.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias en el grupo (opcional)"));
         self.assign_pw = add_password::new_password_input(window, cx);
         self.add_pw_pending = None;
-        self.assign_group_idx = gid
-            .and_then(|id| self.groups.iter().position(|g| g.id == id).map(|i| i + 1))
-            .unwrap_or(0);
+        self.assign_group = gid;
+        self.assign_group_drop = false;
         self.add_computer_modal_group = Some(gid);
         cx.notify();
     }
@@ -7859,14 +7857,7 @@ impl Client {
         if self.add_pw_pending.is_some() {
             return self.render_pending_password(p, cx);
         }
-        let target_gid = self
-            .assign_group_idx
-            .checked_sub(1)
-            .and_then(|i| self.groups.get(i))
-            .map(|g| g.id);
-        let grp_label = target_gid
-            .and_then(|id| self.groups.iter().find(|g| g.id == id).map(|g| g.name.clone()))
-            .unwrap_or_else(|| "Mis dispositivos gestionados (Sin grupo)".into());
+        let target_gid = self.assign_group;
         let saved = self.saved_as(&self.assign_conn_id.read(cx).value());
         let notice = saved.map(|s| self.render_saved_notice(s, target_gid, p, cx));
         let candidates: Vec<_> = self
@@ -7897,24 +7888,9 @@ impl Client {
                         .border_color(rgb(p.border))
                         .bg(rgb(p.panel))
                         .child(div().text_base().font_semibold().child("Agregar ordenador"))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().text_xs().text_color(rgb(p.muted)).child("Grupo destino:"))
-                                .child(
-                                    subtle_button(grp_label, "addc-pick-grp", p)
-                                        .id("addc-pick-grp")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let n = this.groups.len() + 1;
-                                            this.assign_group_idx = (this.assign_group_idx + 1) % n;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
                         .child(Input::new(&self.assign_conn_id))
                         .child(Input::new(&self.assign_alias))
+                        .child(self.render_group_picker(p, cx))
                         .child(self.render_new_password(p, cx))
                         .children(notice)
                         .children(self.render_add_error(p))
@@ -9018,7 +8994,7 @@ impl Client {
             // «Agregar equipo» con un ID que ya está en la libreta (ISLA2, en «My computers»).
             "adddup" => {
                 self.add_computer_modal_group = Some(Some(Uuid::from_u128(1)));
-                self.assign_group_idx = 1;
+                self.assign_group = Some(Uuid::from_u128(1));
             }
             // Agregar compacto.
             "addhub" => self.add_hub = Some(Some(Uuid::from_u128(1))),

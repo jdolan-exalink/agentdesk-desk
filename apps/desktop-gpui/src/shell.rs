@@ -2277,13 +2277,7 @@ impl Client {
         }
 
         if self.show_add_device_form && self.auth.is_some() {
-            let group_idx = self.assign_group_idx;
-            let gname = if group_idx == 0 {
-                MY_DEVICES.to_string()
-            } else {
-                self.groups.get(group_idx - 1).map(|g| g.name.clone()).unwrap_or_else(|| "?".into())
-            };
-            let target = group_idx.checked_sub(1).and_then(|i| self.groups.get(i)).map(|g| g.id);
+            let target = self.assign_group;
             let saved = if self.assign_email.read(cx).value().trim().is_empty() {
                 self.saved_as(&self.assign_conn_id.read(cx).value())
             } else {
@@ -2306,6 +2300,7 @@ impl Client {
                                 .child(Input::new(&self.assign_email).flex_1())
                                 .child(Input::new(&self.assign_alias).flex_1()),
                         )
+                        .child(self.render_group_picker(p, cx))
                         .child(self.render_new_password(p, cx))
                         .children(notice)
                         .children(self.render_add_error(p))
@@ -2314,14 +2309,6 @@ impl Client {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(
-                                    ghost_btn("cycle-assign-grp", Some(IconName::Folder), format!("Grupo: {gname}"), p)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let total = this.groups.len() + 1;
-                                            this.assign_group_idx = (this.assign_group_idx + 1) % total;
-                                            cx.notify();
-                                        })),
-                                )
                                 .child(div().flex_1())
                                 .child(
                                     primary_btn("assign-dev-go", Some(IconName::Check), "Asignar", p)
