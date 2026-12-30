@@ -4,7 +4,7 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## Sin publicar
+## 0.4.31 — 2026-12-30
 
 - Agregar equipo: ahora podés poner la contraseña en el mismo formulario y queda guardada en tu cuenta, así la primera conexión ya no la pide. Está al agregar un equipo por ID, al asignarlo por ID o email, al agregar un servidor Linux y en la consola web.
 - Si el equipo solo tiene la contraseña aleatoria, escribila y AgentDesk le pone una fija. En «Este equipo», la que escribas pasa a ser su contraseña fija.
