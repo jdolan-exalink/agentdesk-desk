@@ -377,6 +377,38 @@
     </div>
   </form>
 </dialog>
+<!-- Agregar equipo (add.js) -->
+<dialog id="add-dialog" aria-labelledby="add-title">
+  <form id="add-form" class="card" novalidate>
+    <h2 id="add-title"><svg><use href="#i-monitor"/></svg><span>Agregar equipo</span></h2>
+    <div class="fields">
+      <div>
+        <label>ID del equipo<input id="add-id" inputmode="numeric" class="mono-in" placeholder="123 456 789" autocomplete="off" aria-describedby="add-status"></label>
+        <div id="add-status" class="add-status" role="status"></div>
+      </div>
+      <label><span>Nombre <i>(opcional)</i></span><input id="add-name" autocomplete="off"></label>
+      <div class="add-pick">
+        <span id="add-group-label" class="add-label">Grupo</span>
+        <button type="button" id="add-group" class="add-drop" aria-haspopup="true" aria-expanded="false" aria-labelledby="add-group-label add-group-name"><svg><use href="#i-folder"/></svg><span id="add-group-name" class="cut"></span><svg><use href="#i-chevron-down"/></svg></button>
+        <div id="add-list" class="add-list" hidden>
+          <input id="add-query" autocomplete="off" aria-label="Buscar o crear un grupo">
+          <div id="add-rows"></div>
+          <button type="button" id="add-new"></button>
+        </div>
+      </div>
+      <div>
+        <label><span>Contraseña <i>(opcional)</i></span><input id="add-pw" type="password" autocomplete="new-password"></label>
+        <small id="add-help" class="muted"></small>
+      </div>
+      <p id="add-error" class="add-error" role="alert" hidden></p>
+    </div>
+    <div class="row end add-foot">
+      <button type="button" data-cancel class="btn">Cancelar</button>
+      <button type="button" id="add-connect" class="btn">Agregar y conectar</button>
+      <button id="add-ok" class="btn primary">Agregar</button>
+    </div>
+  </form>
+</dialog>
 <!-- iPad y iPhone: no ofrecen instalar, se agrega a mano a la pantalla de inicio -->
 <dialog id="install-dialog">
   <form method="dialog" class="card">

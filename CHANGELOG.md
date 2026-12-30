@@ -6,6 +6,16 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 
 ## 0.4.31 — 2026-12-30
 
+- Formularios para agregar rediseñados, todos iguales: equipo, servidor Linux, SSH, RDP, Proxmox y contacto. Cada campo tiene su nombre siempre a la vista, y Cancelar, «Agregar y conectar» y Agregar quedan abajo. También en la consola web, en la compu y en el celular.
+- Al escribir el ID se ve qué equipo es (nombre, sistema y si está en línea) antes de agregarlo. Si no existe o ya lo tenés guardado, te lo dice ahí mismo. Requiere el servidor actualizado; con uno anterior se agrega igual, sin esa vista previa.
+- Grupo: la lista tiene buscador, muestra cuántos equipos hay en cada uno y permite crear un grupo nuevo sin salir del formulario. Se abre por encima, sin cambiar el tamaño. También en SSH y RDP directos, donde antes no se podía elegir.
+- «Agregar y conectar» agrega el equipo y abre la conexión de una vez. Enter agrega y Esc cierra.
+- Se quitó la lista para mover equipos existentes: se hace arrastrándolos en la libreta.
+- Eliminar una conexión SSH o RDP desde su formulario ahora pide confirmación.
+- «Asignar equipo por ID o email» no mostraba el formulario en la vista de árbol; ahora sí.
+
+## 0.4.31 — 2026-12-30
+
 - Agregar equipo: ahora podés poner la contraseña en el mismo formulario y queda guardada en tu cuenta, así la primera conexión ya no la pide. Está al agregar un equipo por ID, al asignarlo por ID o email, al agregar un servidor Linux y en la consola web.
 - Si el equipo solo tiene la contraseña aleatoria, escribila y AgentDesk le pone una fija. En «Este equipo», la que escribas pasa a ser su contraseña fija.
 - Si la contraseña no es la correcta, el equipo se agrega igual y AgentDesk te la vuelve a pedir ahí mismo.

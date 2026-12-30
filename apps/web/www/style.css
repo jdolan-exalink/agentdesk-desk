@@ -210,6 +210,40 @@ dialog .fields { display: flex; flex-direction: column; gap: 12px; }
 dialog textarea { background: var(--win); color: var(--text); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 11px; font: inherit; resize: vertical; outline: none; }
 dialog textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
 dialog p { margin: 0; }
+
+/* Agregar equipo: el renglón de estado mide siempre lo mismo y la lista de grupos flota, así el
+   formulario no cambia de tamaño. */
+#add-dialog { width: min(440px, calc(100vw - 24px)); overflow: visible; }
+#add-dialog .fields { gap: 14px; }
+#add-dialog i { font-style: normal; font-weight: 400; }
+#add-dialog small { display: block; margin-top: 5px; font-size: 12px; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-status { display: flex; align-items: center; gap: 7px; height: 20px; margin-top: 5px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.add-status b { color: var(--text); }
+.add-status.warn { color: var(--warn); } .add-status.bad, .add-error { color: var(--err); }
+.add-status .link { flex: none; border: 0; background: none; padding: 0; font-weight: 600; color: var(--primary); }
+.add-pick { position: relative; }
+.add-label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.add-drop { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 11px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--win); font-size: 15px; text-align: left; }
+.add-drop[aria-expanded=true] { border-color: var(--focus); }
+.add-drop .cut { flex: 1; } .add-drop svg { width: 16px; height: 16px; color: var(--muted); }
+.add-list { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + 4px); padding: 6px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-lg); }
+.add-list.up { top: auto; bottom: calc(100% - 18px); }
+.add-list input { width: 100%; }
+.add-list button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
+.add-list button:hover, .add-list button.on { background: var(--accent-soft); }
+.add-list button .cut { flex: 1; }
+#add-dialog .add-list small { flex: none; margin: 0; color: var(--muted); }
+#add-rows { max-height: 152px; margin: 6px 0; overflow: auto; }
+#add-new { color: var(--primary); font-weight: 600; }
+.add-foot { padding-top: 14px; border-top: 1px solid var(--border); }
+@media (max-width: 600px) {
+  #add-dialog { width: 100%; max-width: 100%; margin: auto 0 0; }
+  #add-dialog .card { border-radius: 16px 16px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .add-foot .btn { flex: 1 1 auto; min-height: 44px; padding: 9px 8px; white-space: nowrap; }
+  .add-list button { min-height: 44px; }
+  .add-status { font-size: 12px; }
+}
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .steps li { display: flex; align-items: center; gap: 12px; line-height: 1.4; }
 .steps svg { width: 26px; height: 26px; flex: none; color: var(--primary); }

@@ -167,41 +167,96 @@ try {
   await page.waitForSelector('.trow.dev:has-text("mac-diseño") .fav');
   check(true, 'favoritos con estrella');
 
-  // Agregar un ID que ya está en la lista avisa el nombre y la carpeta, y no manda el pedido.
+  // Agregar equipo. Un ID que ya está en la lista lo dice debajo del ID y no deja agregarlo.
   const dupCode = await page.evaluate(async () => (await (await fetch('/api/v1/devices')).json()).find((d) => d.id.endsWith('9a12')).public_code);
-  await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
-  await menuItem('Agregar ordenador').click();
-  await page.fill('#form-dialog [name=connection_id]', dupCode.replace(/\s/g, ''));
-  await page.click('#form-ok');
-  await page.waitForSelector('#confirm-dialog[open]');
-  const dupText = await page.textContent('#confirm-text');
-  check(dupText.includes('Servidor de prueba') && dupText.includes('«Clientes»'), `ID ya agendado: «${dupText}»`);
-  await page.click('#confirm-ok');
+  const openAdd = async () => {
+    await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
+    await menuItem('Agregar equipo').click();
+    await page.waitForSelector('#add-dialog[open]');
+  };
+  const status = (text) => page.waitForSelector(`#add-status >> text=${text}`);
+  const height = () => page.evaluate(() => document.querySelector('#add-dialog').offsetHeight);
+  const shot = async (name) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }); };
+  await openAdd();
+  const h0 = await height();
+  check((await page.textContent('#add-group-name')) === 'General', 'el grupo viene elegido según la carpeta');
+  check(await page.isDisabled('#add-ok') && await page.isDisabled('#add-connect'), 'sin ID no se puede agregar');
+  await page.fill('#add-id', dupCode.replace(/\s/g, ''));
+  await status('Ya está en «Clientes» como «Servidor de prueba».');
+  check(await page.isDisabled('#add-ok') && (await height()) === h0, 'ID ya agendado: dice dónde está, no lo deja agregar y el formulario no cambia de tamaño');
+  check(!log.includes('LOOKUP'), 'lo que ya está en la lista no se le pregunta al servidor');
+  await page.click('#add-status .link');
   await page.waitForSelector('.trow.dev.sel[data-id$="9a12"]');
-  check(true, 'Ver equipo lo deja seleccionado');
+  check(await page.isHidden('#add-dialog'), 'Ver equipo cierra el formulario y lo deja seleccionado');
 
-  // Agregar con contraseña: si no sirve se vuelve a pedir, sin perder el equipo.
-  await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
-  await menuItem('Agregar ordenador').click();
-  await page.fill('#form-dialog [name=connection_id]', '101 202 303');
-  check((await page.inputValue('#form-dialog [name=group_id]')) === 'g1', 'el grupo viene elegido según la carpeta');
-  const groupNames = await page.locator('#form-dialog [name=group_id] option').allTextContents();
-  check(groupNames.join() === 'Mis Dispositivos,Clientes,General', `se puede elegir el grupo, sin los de solo lectura (${groupNames})`);
-  await page.selectOption('#form-dialog [name=group_id]', 'g2');
-  await page.fill('#form-dialog [name=password]', 'mala');
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/agregar.png` });
-  await page.click('#form-ok');
+  // Muestra qué equipo es; un ID que no existe no se puede agregar.
+  await openAdd();
+  await page.fill('#add-id', '999 999 999');
+  await status('No encontramos ese ID');
+  check(await page.isDisabled('#add-ok') && (await height()) === h0, 'ID inexistente: avisa antes de agregar');
+  await page.fill('#add-id', '101 202 303');
+  await status('Windows 11 · en línea');
+  check((await page.textContent('#add-status b')) === 'PC-CONTADURIA' && (await page.getAttribute('#add-name', 'placeholder')) === 'PC-CONTADURIA', 'el ID completo muestra nombre, sistema y estado');
+  check((await page.textContent('#add-help')).startsWith('Solo tiene la aleatoria') && (await height()) === h0, 'la ayuda de la aleatoria aparece solo cuando hace falta');
+  await shot('agregar');
+
+  // Grupo: buscar, crear, y Esc cierra primero la lista.
+  await page.click('#add-group');
+  const rows = await page.locator('#add-rows .cut').allTextContents();
+  check(rows.join() === 'Mis Dispositivos,Clientes,General', `se puede elegir el grupo, sin los de solo lectura (${rows})`);
+  await shot('grupos');
+  check((await height()) === h0, 'la lista flota sin agrandar el formulario');
+  await page.keyboard.press('Escape');
+  check(await page.isHidden('#add-list') && await page.isVisible('#add-dialog'), 'Esc cierra la lista y deja el formulario');
+  await page.click('#add-group');
+  await page.fill('#add-query', 'Obra norte');
+  check((await page.textContent('#add-new')) === 'Crear «Obra norte»', 'ofrece crear el grupo escrito');
+  await page.keyboard.press('Enter');
+  await waitLog('MUT POST groups {"name":"Obra norte"');
+  await page.waitForFunction(() => document.getElementById('add-group-name').textContent === 'Obra norte');
+  check(!log.includes('MUT POST devices/assign'), 'el grupo nuevo queda elegido y Enter en el buscador no agrega el equipo');
+  await page.click('#add-group');
+  await page.fill('#add-query', 'client');
+  await page.keyboard.press('Enter');
+  check((await page.textContent('#add-group-name')) === 'Clientes', 'buscar y Enter elige el primero');
+
+  // Enter agrega. Si la contraseña no sirve se vuelve a pedir, sin perder el equipo.
+  await page.fill('#add-pw', 'mala');
+  await page.keyboard.press('Enter');
   await mut('MUT POST devices/assign');
   check(/MUT POST devices\/assign .*"group_id":"g2"/.test(log), 'el equipo va al grupo elegido');
   await page.waitForSelector('#form-dialog[open] >> text=Falta la contraseña: no es la contraseña del equipo');
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/reintento.png` });
-  check((await page.inputValue('#form-dialog [name=password]')) === '', 'contraseña que no sirve: la vuelve a pedir y dice por qué');
+  await shot('reintento');
+  check((await page.inputValue('#form-dialog [name=password]')) === '' && (await page.inputValue('#add-pw')) === '', 'contraseña que no sirve: la vuelve a pedir y dice por qué');
   await page.fill('#form-dialog [name=password]', 'buena-fija');
   await page.click('#form-ok');
   await waitLog('SAVED /api/v1/devices/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a17/saved-password {"password":"buena-fija","fix":true}');
   check(log.split('MUT POST devices/assign').length === 2, 'Agregar equipo guarda la contraseña y lo agrega una sola vez');
   await page.waitForSelector('.trow.dev[data-id$="9a17"]');
   await page.waitForSelector('#form-dialog', { state: 'hidden' });
+
+  // En el celular, con un servidor anterior (sin la búsqueda): se agrega igual y se conecta.
+  await page.setViewportSize({ width: 360, height: 700 });
+  await openAdd();
+  await page.fill('#add-id', '404404404');
+  await waitLog('LOOKUP connection_id=404404404');
+  await page.waitForFunction(() => document.getElementById('add-status').textContent === '');
+  check(await page.isEnabled('#add-ok'), 'con un servidor anterior no muestra el equipo pero deja agregarlo');
+  const fits = await page.evaluate(() => {
+    const out = [...document.querySelectorAll('#add-dialog button, #add-dialog input')].filter((e) => e.offsetParent && (e.getBoundingClientRect().right > innerWidth || e.scrollWidth > e.clientWidth + 1));
+    const tops = new Set([...document.querySelectorAll('.add-foot .btn')].map((e) => e.offsetTop));
+    return out.length === 0 && tops.size === 1 && Math.round(document.querySelector('#add-dialog').getBoundingClientRect().bottom) === innerHeight;
+  });
+  check(fits, 'en el celular entra entero, pegado abajo y con los tres botones en una línea');
+  await shot('celular');
+  await page.click('#add-group');
+  check(await page.evaluate(() => { const r = document.getElementById('add-list').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'la lista de grupos entra en la pantalla del celular');
+  await shot('celular-grupos');
+  await page.keyboard.press('Escape');
+  const [addedWin] = await Promise.all([page.waitForEvent('popup'), page.click('#add-connect')]);
+  check(new URL(addedWin.url()).searchParams.get('device').endsWith('9a18'), 'Agregar y conectar abre la sesión del equipo nuevo');
+  await addedWin.close();
+  await page.setViewportSize({ width: 1360, height: 800 });
 
   // Editar: la contraseña va aparte, nunca en la libreta.
   await page.click('.trow.dev[data-id$="9a17"]', { button: 'right' });
@@ -287,8 +342,8 @@ try {
   check(true, 'los equipos abiertos aparecen en Recientes');
 
   await page.click('.rail-btn[data-page="inicio"]');
-  await page.waitForSelector('#recent-list li');
-  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('Servidor de prueba') && (await page.textContent('#k-total')) === '6', 'Inicio: conectar por ID, recientes y totales');
+  await page.waitForSelector('#recent-list >> text=Servidor de prueba');
+  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('Servidor de prueba') && (await page.textContent('#k-total')) === '7', 'Inicio: conectar por ID, recientes y totales');
   const [cf, ini] = [await page.locator('#connect-form').boundingBox(), await page.locator('#inicio').boundingBox()];
   check(Math.abs(cf.y - ini.y) < 4 && cf.x < ini.x, 'Inicio: conectar a la izquierda y resumen a la derecha, alineados arriba');
   check(await page.isVisible('#btn-web') && (await page.getAttribute('#btn-web', 'href')) === '/' && (await page.getAttribute('.rail-logo', 'href')) === '/', 'barra superior y logo del riel vuelven al sitio web');
