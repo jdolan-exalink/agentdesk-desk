@@ -3,16 +3,12 @@
 //! cuenta ya ve (`devices` y `agenda`), así que nunca muestra datos de otro usuario.
 
 use agentdesk_protocol::{AddressBookEntryDto, DeviceDto, DeviceGroupDto};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::config::normalize_conn_code;
 use crate::shell::MY_DEVICES;
 use crate::theme::Palette;
-use crate::ui::ghost_btn;
 use crate::Client;
 
 /// Dónde está guardado un equipo que se quiso agregar de nuevo.
@@ -30,7 +26,7 @@ impl SavedAs {
     }
 
     pub fn message(&self) -> String {
-        format!("Ese ID ya está agendado como «{}» en «{}».", self.name, self.folder())
+        format!("Ya está en «{}» como «{}».", self.folder(), self.name)
     }
 }
 
@@ -80,7 +76,7 @@ impl Client {
     /// En «Añadir contacto»: el equipo elegido ya tiene su ficha en la agenda. Uno que solo
     /// está en la lista, sin ficha, sí se puede completar con un contacto.
     pub(crate) fn contact_device_saved(&self) -> Option<SavedAs> {
-        let d = self.devices.get(self.new_agenda_device_idx.checked_sub(1)?)?;
+        let d = self.devices.iter().find(|d| Some(d.id) == self.contact_device)?;
         self.agenda.iter().any(|a| a.device_id == Some(d.id)).then(|| self.saved_as(&d.public_code))?
     }
 
@@ -88,16 +84,17 @@ impl Client {
         (!self.add_error.is_empty()).then(|| div().text_sm().text_color(rgb(p.danger)).child(self.add_error.clone()))
     }
 
-    fn close_add_dialogs(&mut self) {
+    pub(crate) fn close_add_dialogs(&mut self) {
         self.add_computer_modal_group = None;
         self.add_contact_modal_group = None;
         self.show_add_device_form = false;
         self.agent_install_open = false;
+        self.pick.open = None;
         self.add_error.clear();
     }
 
     /// Cierra el diálogo y muestra el equipo en la libreta, con su carpeta abierta.
-    fn show_saved_device(&mut self, saved: &SavedAs, cx: &mut Context<Self>) {
+    pub(crate) fn show_saved_device(&mut self, saved: &SavedAs, cx: &mut Context<Self>) {
         self.close_add_dialogs();
         let key = saved.group.as_ref().map_or("none".to_string(), |(id, _)| id.to_string());
         self.cfg.tree_collapsed.retain(|k| *k != key);
@@ -106,55 +103,6 @@ impl Client {
         self.go(crate::Page::Devices, cx);
     }
 
-    /// Aviso con el nombre y la carpeta, «Ver equipo» y, si se eligió otra carpeta, «Mover a…».
-    pub(crate) fn render_saved_notice(&self, saved: SavedAs, target: Option<Uuid>, p: Palette, cx: &mut Context<Self>) -> Div {
-        let current = saved.group.as_ref().map(|(id, _)| *id);
-        // Sacarlo de una carpeta compartida solo para lectura lo rechaza el servidor.
-        let can_move = self.groups.iter().find(|g| Some(g.id) == current).is_none_or(|g| g.my_permission != "read_only");
-        let move_to = target
-            .filter(|t| can_move && Some(*t) != current)
-            .and_then(|t| self.groups.iter().find(|g| g.id == t))
-            .map(|g| (g.id, g.name.clone()));
-        let did = saved.device_id;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p(px(10.))
-            .rounded(px(10.))
-            .bg(rgb(p.warn_soft))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .child(Icon::new(IconName::TriangleAlert).size(px(16.)).flex_none().text_color(rgb(p.warning)))
-                    .child(div().flex_1().min_w_0().text_sm().text_color(rgb(p.text)).child(saved.message())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_2()
-                    .when_some(move_to, |d, (gid, name)| {
-                        d.child(
-                            ghost_btn("saved-move", Some(IconName::FolderInput), format!("Mover a «{name}»"), p).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_add_dialogs();
-                                    this.expanded_groups.insert(gid);
-                                    this.move_device_to_group(did, Some(gid), cx);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        ghost_btn("saved-show", Some(IconName::ArrowRight), "Ver equipo", p)
-                            .on_click(cx.listener(move |this, _, _, cx| this.show_saved_device(&saved, cx))),
-                    ),
-            )
-    }
 }
 
 #[cfg(test)]
@@ -196,7 +144,7 @@ mod tests {
     fn says_name_and_folder_with_or_without_spaces() {
         for code in ["322263248", " 322 263 248 ", "322-263-248"] {
             let s = find_saved(code, &[device(Some(GRP))], &[entry(Some(GRP))], &groups()).unwrap();
-            assert_eq!(s.message(), "Ese ID ya está agendado como «AD» en «Menendez».");
+            assert_eq!(s.message(), "Ya está en «Menendez» como «AD».");
         }
     }
 

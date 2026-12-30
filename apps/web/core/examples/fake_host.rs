@@ -71,7 +71,7 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
     reader.read_exact(&mut body).unwrap();
     let mut parts = first.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    let path = path.split('?').next().unwrap();
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let session_json = || {
         format!(
             r#"{{"relay_ws_path":"{SESSION}","viewer_relay_token":"tok","device_pubkey":"{}","target_hostname":"Equipo de prueba"}}"#,
@@ -87,6 +87,14 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
             json("200 OK", br#"{"id":"u1","email":"tecnico@prueba","display_name":"Tecnico de prueba","role":"admin"}"#)
         } else {
             json("401 Unauthorized", br#"{"error":"unauthorized"}"#)
+        }
+    } else if logged_in && path == "/api/v1/devices/lookup" {
+        println!("LOOKUP {query}");
+        match query.trim_start_matches("connection_id=") {
+            "101202303" => json("200 OK", r#"{"exists":true,"hostname":"PC-CONTADURIA","os_name":"Windows 11","kind":"desktop","online":true,"only_random":true,"saved":null}"#.as_bytes()),
+            // Como un servidor anterior, que no tiene esta ruta.
+            "404404404" => json("404 Not Found", b"{}"),
+            _ => json("200 OK", br#"{"exists":false,"hostname":"","os_name":"","kind":"","online":false,"only_random":false,"saved":null}"#),
         }
     } else if logged_in && path.starts_with("/api/v1/") && !path.starts_with("/api/v1/sessions") && !path.ends_with("/saved-password") {
         let (code, out) = account(method, &path["/api/v1/".len()..], &body);
@@ -208,8 +216,9 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
         ("POST", ["devices", _, "force-update"]) => ok,
         ("POST", ["devices", "assign"]) => {
             let mut d = st["devices"][0].clone();
-            d["id"] = json!("0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a17");
-            d["hostname"] = json!("nuevo");
+            let first = !st["devices"].as_array().unwrap().iter().any(|x| x["hostname"] == "nuevo");
+            d["id"] = json!(format!("0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a{}", if first { 17 } else { 18 }));
+            d["hostname"] = json!(if first { "nuevo" } else { "segundo" });
             d["public_code"] = req["connection_id"].clone();
             d["group_id"] = req["group_id"].clone();
             st["devices"].as_array_mut().unwrap().push(d.clone());
