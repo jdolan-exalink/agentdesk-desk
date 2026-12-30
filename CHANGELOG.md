@@ -4,7 +4,7 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## 0.4.31 — 2026-12-30
+## 0.4.32 — 2026-12-30
 
 - Formularios para agregar rediseñados, todos iguales: equipo, servidor Linux, SSH, RDP, Proxmox y contacto. Cada campo tiene su nombre siempre a la vista, y Cancelar, «Agregar y conectar» y Agregar quedan abajo. También en la consola web, en la compu y en el celular.
 - Al escribir el ID se ve qué equipo es (nombre, sistema y si está en línea) antes de agregarlo. Si no existe o ya lo tenés guardado, te lo dice ahí mismo. Requiere el servidor actualizado; con uno anterior se agrega igual, sin esa vista previa.
