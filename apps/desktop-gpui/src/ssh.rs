@@ -934,7 +934,8 @@ impl Client {
     }
 
     /// Abre el popup del comando de instalación (grupo destino opcional).
-    pub fn open_agent_install(&mut self, group_id: Option<Uuid>, cx: &mut Context<Self>) {
+    pub fn open_agent_install(&mut self, group_id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        self.assign_pw = crate::add_password::new_password_input(window, cx);
         self.agent_install_open = true;
         self.agent_install = None;
         self.agent_install_status.clear();
@@ -965,7 +966,7 @@ impl Client {
     }
 
     /// Agrega a la carpeta elegida un servidor que ya tiene el agente (por su ID).
-    fn assign_linux_by_id(&mut self, cx: &mut Context<Self>) {
+    fn assign_linux_by_id(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = &self.auth else { return };
         let cid = self.agent_assign_id_in.read(cx).value().trim().to_string();
         if cid.is_empty() {
@@ -978,39 +979,40 @@ impl Client {
             cx.notify();
             return;
         }
+        if self.assign_busy {
+            return;
+        }
+        let pw = self.assign_pw.read(cx).value().trim().to_string();
+        let local = self.local_target(&cid);
+        if let Some(e) = Self::check_new_password(local.is_some(), &pw) {
+            self.agent_install_status = e;
+            cx.notify();
+            return;
+        }
         let gid = self.agent_install_group;
         let base = self.base_url(cx);
         let tok = auth.token.clone();
         self.agent_install_status = "Agregando…".into();
+        self.assign_busy = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let target = local.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::new()
-                        .post(format!("{base}/api/v1/devices/assign"))
-                        .bearer_auth(tok)
-                        .json(&serde_json::json!({ "connection_id": cid, "group_id": gid }))
-                        .send()
-                        .map_err(|e| e.to_string())?;
-                    if r.status().is_success() {
-                        Ok(())
-                    } else {
-                        let body = r.text().unwrap_or_default();
-                        Err(serde_json::from_str::<serde_json::Value>(&body)
-                            .ok()
-                            .and_then(|v| v.get("error")?.as_str().map(str::to_owned))
-                            .unwrap_or(body))
-                    }
+                    let body = serde_json::json!({ "connection_id": cid, "group_id": gid });
+                    crate::add_password::add_device(&base, &tok, &body, target.as_ref(), &pw)
                 })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                this.assign_busy = false;
                 match res {
-                    Ok(()) => {
+                    Ok(added) => {
                         this.agent_install_status = "Servidor agregado a la carpeta.".into();
                         if let Some(g) = gid {
                             this.expanded_groups.insert(g);
                         }
+                        this.finish_add_password(added, local, window, cx);
                         this.load_devices(cx);
                     }
                     Err(e) => this.agent_install_status = format!("No se pudo agregar: {e}"),
@@ -1203,9 +1205,13 @@ impl Client {
                                         .gap_2()
                                         .child(Input::new(&self.agent_assign_id_in).flex_1().min_w_0())
                                         .child(ghost_btn("agi-assign", Some(IconName::FolderInput), "Agregar", p).on_click(
-                                            cx.listener(|this, _, _, cx| this.assign_linux_by_id(cx)),
+                                            cx.listener(|this, _, window, cx| this.assign_linux_by_id(window, cx)),
                                         )),
-                                ),
+                                )
+                                .child(Input::new(&self.assign_pw).mask_toggle())
+                                .child(div().text_xs().text_color(rgb(p.muted)).child(
+                                    "La contraseña de acceso del servidor (la que pide el instalador). Queda guardada en tu cuenta.",
+                                )),
                         )
                         .children(new_servers.into_iter().map(|d| {
                             let did = d.id;

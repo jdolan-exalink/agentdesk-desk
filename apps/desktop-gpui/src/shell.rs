@@ -539,13 +539,13 @@ impl Client {
                             },
                         )))
                         .child(item("plus-linux", IconName::SquareTerminal, "Agregar servidor Linux").on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, _, window, cx| {
                                 this.plus_menu_open = false;
                                 if this.auth.is_none() {
                                     this.login_open = true;
                                     cx.notify();
                                 } else {
-                                    this.open_agent_install(None, cx);
+                                    this.open_agent_install(None, window, cx);
                                 }
                             },
                         )))
@@ -2306,6 +2306,7 @@ impl Client {
                                 .child(Input::new(&self.assign_email).flex_1())
                                 .child(Input::new(&self.assign_alias).flex_1()),
                         )
+                        .child(self.render_new_password(p, cx))
                         .children(notice)
                         .children(self.render_add_error(p))
                         .child(
@@ -3679,9 +3680,9 @@ impl Client {
                         )
                         .child(
                             item("add-hub-linux", IconName::Server, 0x14B8A6, "Servidor Linux", "Instalar el agente con un comando")
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_hub = None;
-                                    this.open_agent_install(group, cx);
+                                    this.open_agent_install(group, window, cx);
                                 })),
                         )
                         .child(

@@ -180,6 +180,33 @@ try {
   await page.waitForSelector('.trow.dev.sel[data-id$="9a12"]');
   check(true, 'Ver equipo lo deja seleccionado');
 
+  // Agregar con contraseña: si no sirve se vuelve a pedir, sin perder el equipo.
+  await page.click('.trow.folder[data-folder="g1"]', { button: 'right' });
+  await menuItem('Agregar ordenador').click();
+  await page.fill('#form-dialog [name=connection_id]', '101 202 303');
+  await page.fill('#form-dialog [name=password]', 'mala');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/agregar.png` });
+  await page.click('#form-ok');
+  await mut('MUT POST devices/assign');
+  await page.waitForSelector('#form-dialog[open] >> text=Falta la contraseña: no es la contraseña del equipo');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/reintento.png` });
+  check((await page.inputValue('#form-dialog [name=password]')) === '', 'contraseña que no sirve: la vuelve a pedir y dice por qué');
+  await page.fill('#form-dialog [name=password]', 'buena-fija');
+  await page.click('#form-ok');
+  await waitLog('SAVED /api/v1/devices/0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a17/saved-password {"password":"buena-fija","fix":true}');
+  check(log.split('MUT POST devices/assign').length === 2, 'Agregar equipo guarda la contraseña y lo agrega una sola vez');
+  await page.waitForSelector('.trow.dev[data-id$="9a17"]');
+  await page.waitForSelector('#form-dialog', { state: 'hidden' });
+
+  // Editar: la contraseña va aparte, nunca en la libreta.
+  await page.click('.trow.dev[data-id$="9a17"]', { button: 'right' });
+  await menuItem('Editar').click();
+  await page.fill('#form-dialog [name=password]', 'otra-fija');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/editar.png` });
+  await page.click('#form-ok');
+  await waitLog('"password":"otra-fija","fix":true');
+  check(!/MUT [^\n]*otra-fija/.test(log), 'Editar guarda la contraseña sin mandarla a la libreta');
+
   // Un grupo con equipos no se puede eliminar: avisa y no manda el pedido.
   await page.click('.trow.folder[data-folder="g2"]', { button: 'right' });
   await menuItem('Eliminar grupo').click();
@@ -256,7 +283,7 @@ try {
 
   await page.click('.rail-btn[data-page="inicio"]');
   await page.waitForSelector('#recent-list li');
-  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('Servidor de prueba') && (await page.textContent('#k-total')) === '5', 'Inicio: conectar por ID, recientes y totales');
+  check(await page.isVisible('#connect-form') && (await page.textContent('#recent-list')).includes('Servidor de prueba') && (await page.textContent('#k-total')) === '6', 'Inicio: conectar por ID, recientes y totales');
   const [cf, ini] = [await page.locator('#connect-form').boundingBox(), await page.locator('#inicio').boundingBox()];
   check(Math.abs(cf.y - ini.y) < 4 && cf.x < ini.x, 'Inicio: conectar a la izquierda y resumen a la derecha, alineados arriba');
   check(await page.isVisible('#btn-web') && (await page.getAttribute('#btn-web', 'href')) === '/' && (await page.getAttribute('.rail-logo', 'href')) === '/', 'barra superior y logo del riel vuelven al sitio web');
@@ -285,7 +312,7 @@ try {
   await popup.fill('#pw-input', 'buena');
   await popup.click('#pw-dialog button[value=ok]');
   await waitLog('HANDSHAKE ok');
-  await waitLog('SAVED {"password":"buena","reconnect_token":null,"fix":true}');
+  await waitLog('/saved-password {"password":"buena","reconnect_token":null,"fix":true}');
   check(true, 'conecta con la cuenta y guarda la contraseña en la cuenta');
   await popup.waitForSelector('#wait', { state: 'hidden' });
   await popup.waitForSelector('#dock.hide', { timeout: 6000 });

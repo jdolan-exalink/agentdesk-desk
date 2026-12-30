@@ -88,6 +88,9 @@ function older(a, b) {
   return false;
 }
 
+/** Ayuda del campo de contraseña al agregar o editar un equipo. */
+const PW_HELP = 'La contraseña queda en tu cuenta y Conectar la usa sin preguntar. Si el equipo solo tiene la aleatoria, escribila y le ponemos una fija.';
+
 export class Devices {
   constructor({ api, me, appVersion, toast, connect, connectById, onChange }) {
     Object.assign(this, { api, me, appVersion, toast, connect, connectById, onChange });
@@ -491,10 +494,13 @@ export class Devices {
       ['contact_name', 'Contacto', a.contact_name || ''],
       ['contact_email', 'Correo', a.contact_email || '', 'email'],
       ['notes', 'Notas', a.notes || '', 'textarea'],
-    ], 'Guardar');
+      ['password', 'Contraseña del equipo (vacía = no cambia)', '', 'password'],
+    ], 'Guardar', PW_HELP);
     if (!f) return;
-    if (!f.alias.trim()) return this.toast('El nombre no puede quedar vacío.', true);
-    return this.saveAgenda(d, f, 'Cambios guardados.');
+    const { password, ...patch } = f;
+    if (!patch.alias.trim()) return this.toast('El nombre no puede quedar vacío.', true);
+    await this.saveAgenda(d, patch, 'Cambios guardados.');
+    if (password.trim()) await this.savePassword(d.id, patch.alias.trim(), password.trim());
   }
 
   async newGroup(device) {
@@ -528,7 +534,8 @@ export class Devices {
     const f = await this.form('Agregar equipo', 'monitor', [
       ['connection_id', 'ID del equipo', '', 'id'],
       ['alias', 'Nombre (opcional)', ''],
-    ], 'Agregar');
+      ['password', 'Contraseña (opcional)', '', 'password'],
+    ], 'Agregar', PW_HELP);
     if (!f || !f.connection_id.trim()) return;
     const dup = this.savedAs(f.connection_id);
     if (dup) {
@@ -536,9 +543,28 @@ export class Devices {
       if (see) this.reveal(dup);
       return;
     }
-    return this.run(() => this.api('devices/assign', {
-      method: 'POST', body: { connection_id: f.connection_id.trim(), group_id: gid, alias: f.alias.trim() || null, owner_email: null },
-    }), 'Equipo agregado.');
+    let added;
+    await this.run(async () => {
+      added = await this.api('devices/assign', {
+        method: 'POST', body: { connection_id: f.connection_id.trim(), group_id: gid, alias: f.alias.trim() || null, owner_email: null },
+      });
+    }, 'Equipo agregado.');
+    if (added && f.password.trim()) await this.savePassword(added.device.id, f.alias.trim() || added.device.hostname, f.password.trim());
+  }
+
+  /** Guarda en la cuenta la contraseña del equipo. Si no sirve, dice por qué y la vuelve a pedir. */
+  async savePassword(id, name, password) {
+    for (;;) {
+      try {
+        const r = await this.api(`devices/${id}/saved-password`, { method: 'PUT', body: { password, fix: true } });
+        this.toast(r.fixed ? 'El equipo tenía solo la contraseña aleatoria: le pusimos una fija, guardada en tu cuenta.' : 'Contraseña guardada en tu cuenta.');
+        return this.load();
+      } catch (e) {
+        const f = await this.form(`Contraseña de ${name}`, 'lock', [['password', 'Contraseña', '', 'password']], 'Guardar', `Falta la contraseña: ${e.message || e}`);
+        if (!f || !f.password.trim()) return undefined;
+        password = f.password.trim();
+      }
+    }
   }
 
   /** Equipo de la lista con ese ID (se escriba con o sin espacios), o undefined. */
@@ -681,22 +707,23 @@ export class Devices {
 
   // ------------------------------------------------------------------ diálogos
 
-  form(title, icon, fields, okLabel) {
+  form(title, icon, fields, okLabel, note = '') {
     const dlg = $('form-dialog');
     $('form-title').innerHTML = `${svg(icon)}<span></span>`;
     $('form-title').querySelector('span').textContent = title;
     $('form-ok').lastChild.textContent = okLabel;
     $('form-fields').innerHTML = fields.map(([k, label, , type]) => `<label>${esc(label)}${type === 'textarea'
       ? `<textarea name="${k}" rows="3"></textarea>`
-      : `<input name="${k}" ${type === 'email' ? 'type="email"' : ''} ${type === 'id' ? 'inputmode="numeric" class="mono-in" placeholder="123 456 789" required' : ''} autocomplete="off">`}</label>`).join('');
+      : `<input name="${k}" ${type === 'email' ? 'type="email"' : type === 'password' ? 'type="password"' : ''} ${type === 'id' ? 'inputmode="numeric" class="mono-in" placeholder="123 456 789" required' : ''} autocomplete="${type === 'password' ? 'new-password' : 'off'}">`}</label>`).join('') + (note ? `<p class="faint">${esc(note)}</p>` : '');
     fields.forEach(([k, , v]) => { dlg.querySelector(`[name="${k}"]`).value = v; });
     dlg.showModal();
     dlg.querySelector('input, textarea').select();
     return new Promise((resolve) => {
       dlg.onclose = () => {
-        if (dlg.returnValue !== 'ok') return resolve(null);
         const out = {};
         for (const [k] of fields) out[k] = dlg.querySelector(`[name="${k}"]`).value;
+        dlg.querySelectorAll('[type=password]').forEach((i) => { i.value = ''; });
+        if (dlg.returnValue !== 'ok') return resolve(null);
         resolve(out);
       };
     });

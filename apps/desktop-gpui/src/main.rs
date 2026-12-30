@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod add_password;
 mod agenda_dup;
 mod agenda_ui;
 mod ai_config;
@@ -84,7 +85,7 @@ use agentdesk_protocol::{
     CreateSessionRequest, CreateSessionResponse, CreateUserRequest, DeviceDto, DeviceGroupDto,
     DirectConnectRequest, DirectConnectResponse, DocPageDto, LoginRequest, MfaSetupResponse,
     MfaVerifyRequest, ResolveTicketRequest, RmmCommandDto, RunCommandRequest, RunDiagnosticRequest,
-    SessionDto, SetPersonalPasswordRequest, SupportTicketDto, UpdateAiSettingsRequest,
+    SessionDto, SupportTicketDto, UpdateAiSettingsRequest,
     UpsertAddressBookRequest, UserDto,
 };
 use config::{normalize_conn_code, normalize_server_url, now_unix, DesktopConfig, SavedWindowBounds};
@@ -587,6 +588,10 @@ pub struct Client {
     pub assign_conn_id: Entity<InputState>,
     pub assign_email: Entity<InputState>,
     pub assign_alias: Entity<InputState>,
+    /// Contraseña del equipo que se agrega (opcional); la comparten los formularios de alta.
+    pub assign_pw: Entity<InputState>,
+    /// Equipo recién agregado cuya contraseña no se pudo guardar.
+    pub(crate) add_pw_pending: Option<add_password::PendingPassword>,
     pub assign_group_idx: usize,
     /// Pedido de «Agregar equipo» en curso (el diálogo sigue abierto hasta la respuesta).
     pub assign_busy: bool,
@@ -1017,6 +1022,8 @@ impl Client {
             assign_conn_id: mk(window, cx, "ID de conexión (9 dígitos)", "", false),
             assign_email: mk(window, cx, "Email usuario registrado (opcional)", "", false),
             assign_alias: mk(window, cx, "Alias agenda (opcional)", "", false),
+            assign_pw: add_password::new_password_input(window, cx),
+            add_pw_pending: None,
             assign_group_idx: 0,
             assign_busy: false,
             add_error: String::new(),
@@ -1996,27 +2003,8 @@ impl Client {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    if via_service {
-                        let st = winsvc::pipe_call(&winsvc::PipeRequest::PersonalPassword {
-                            password: if set { Some(pw) } else { None },
-                        })?;
-                        return match st.error {
-                            Some(e) => Err(e),
-                            None => Ok(()),
-                        };
-                    }
-                    reqwest::blocking::Client::new()
-                        .post(format!("{base}/api/v1/clients/personal-password"))
-                        .header("x-device-token", tok)
-                        .json(&SetPersonalPasswordRequest {
-                            device_id: did,
-                            personal_password: if set { Some(pw) } else { None },
-                        })
-                        .send()
-                        .map_err(|e| e.to_string())?
-                        .error_for_status()
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
+                    let local = add_password::LocalDevice { via_service, device_id: did, token: tok };
+                    add_password::set_local_password(&base, &local, set.then_some(pw))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -3225,6 +3213,7 @@ impl Client {
         self.group_modal = None;
         self.sharing_group_id = None;
         self.add_computer_modal_group = None;
+        self.add_pw_pending = None;
         self.add_contact_modal_group = None;
         self.add_hub = None;
         self.oc_selection = None;
@@ -3365,42 +3354,36 @@ impl Client {
         } else {
             None
         };
+        let pw = self.assign_pw.read(cx).value().trim().to_string();
+        let local = self.local_target(&cid);
+        if let Some(e) = Self::check_new_password(local.is_some(), &pw) {
+            self.add_error = e;
+            cx.notify();
+            return;
+        }
         let base = self.base_url(cx);
         let tok = auth.token.clone();
         self.assign_busy = true;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
+            let target = local.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = reqwest::blocking::Client::new()
-                        .post(format!("{base}/api/v1/devices/assign"))
-                        .bearer_auth(tok)
-                        .json(&serde_json::json!({
-                            "connection_id": cid,
-                            "owner_email": if email.is_empty() { None } else { Some(email) },
-                            "group_id": gid,
-                            "alias": if alias.is_empty() { None } else { Some(alias) },
-                        }))
-                        .send()
-                        .map_err(|e| e.to_string())?;
-                    if r.status().is_success() {
-                        Ok(())
-                    } else {
-                        let body = r.text().unwrap_or_default();
-                        let msg = serde_json::from_str::<serde_json::Value>(&body)
-                            .ok()
-                            .and_then(|v| v.get("error")?.as_str().map(str::to_owned))
-                            .unwrap_or(body);
-                        Err(msg)
-                    }
+                    let body = serde_json::json!({
+                        "connection_id": cid,
+                        "owner_email": if email.is_empty() { None } else { Some(email) },
+                        "group_id": gid,
+                        "alias": if alias.is_empty() { None } else { Some(alias) },
+                    });
+                    add_password::add_device(&base, &tok, &body, target.as_ref(), &pw)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.assign_busy = false;
                 match res {
-                    Ok(_) => {
+                    Ok(added) => {
                         this.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (9 dígitos)"));
                         this.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
                         this.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias (opcional)"));
@@ -3410,6 +3393,7 @@ impl Client {
                         }
                         this.server_status = "Ordenador agregado al grupo".into();
                         this.group_action_msg = "Ordenador agregado correctamente.".into();
+                        this.finish_add_password(added, local, window, cx);
                         this.refresh_all(cx);
                     }
                     Err(e) => {
@@ -3515,6 +3499,8 @@ impl Client {
         self.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (ej: 123 456 789)"));
         self.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
         self.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias en el grupo (opcional)"));
+        self.assign_pw = add_password::new_password_input(window, cx);
+        self.add_pw_pending = None;
         self.assign_group_idx = gid
             .and_then(|id| self.groups.iter().position(|g| g.id == id).map(|i| i + 1))
             .unwrap_or(0);
@@ -7870,6 +7856,9 @@ impl Client {
 
     fn render_add_computer_modal(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let _ = self.add_computer_modal_group?;
+        if self.add_pw_pending.is_some() {
+            return self.render_pending_password(p, cx);
+        }
         let target_gid = self
             .assign_group_idx
             .checked_sub(1)
@@ -7926,6 +7915,7 @@ impl Client {
                         )
                         .child(Input::new(&self.assign_conn_id))
                         .child(Input::new(&self.assign_alias))
+                        .child(self.render_new_password(p, cx))
                         .children(notice)
                         .children(self.render_add_error(p))
                         .child(

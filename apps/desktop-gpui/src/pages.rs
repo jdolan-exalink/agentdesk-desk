@@ -847,6 +847,7 @@ impl Client {
                             .child(Input::new(&self.assign_email).flex_1())
                             .child(Input::new(&self.assign_alias).flex_1()),
                     )
+                    .child(self.render_new_password(p, cx))
                     .child(
                         div()
                             .flex()

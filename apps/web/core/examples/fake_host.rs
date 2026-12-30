@@ -105,8 +105,13 @@ fn http(stream: TcpStream, root: &Path, id: &DeviceIdentity) {
         println!("LOGOUT");
         json("200 OK", br#"{"ok":true}"#)
     } else if method == "PUT" && path.ends_with("/saved-password") {
-        println!("SAVED {}", String::from_utf8_lossy(&body));
-        json("200 OK", br#"{"ok":true}"#)
+        let req = String::from_utf8_lossy(&body);
+        println!("SAVED {path} {req}");
+        if req.contains("\"password\":\"mala\"") {
+            json("400 Bad Request", "{\"error\":\"no es la contraseña del equipo; no se guardó\"}".as_bytes())
+        } else {
+            json("200 OK", br#"{"ok":true}"#)
+        }
     } else if method == "POST" && path == "/api/v1/sessions/connect-by-id" {
         let req = String::from_utf8_lossy(&body);
         println!("API {req}");
@@ -201,7 +206,15 @@ fn account(method: &str, path: &str, body: &[u8]) -> (&'static str, String) {
             ok
         }
         ("POST", ["devices", _, "force-update"]) => ok,
-        ("POST", ["devices", "assign"]) => ok,
+        ("POST", ["devices", "assign"]) => {
+            let mut d = st["devices"][0].clone();
+            d["id"] = json!("0b6f3f2a-6d2b-4b8e-9a51-6f7c2d0e9a17");
+            d["hostname"] = json!("nuevo");
+            d["public_code"] = req["connection_id"].clone();
+            d["group_id"] = req["group_id"].clone();
+            st["devices"].as_array_mut().unwrap().push(d.clone());
+            ("200 OK", json!({"device": d, "address_book_entry": null}).to_string())
+        }
         ("POST", ["groups"]) => {
             let n = st["next"].as_u64().unwrap();
             st["next"] = json!(n + 1);
