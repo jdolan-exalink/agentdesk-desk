@@ -7,18 +7,16 @@
 //!
 //! Si el equipo se agregó pero la contraseña no sirvió, el diálogo queda abierto para corregirla.
 
-use gpui_kit::base::StyledExt;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::input::Input;
 use gpui_kit::*;
 use uuid::Uuid;
 
-use crate::ai_config::{drop_btn, drop_float, drop_item, drop_list, field_label};
+use crate::add_form::{field, form_card, hint, LookupState};
 use crate::config::normalize_conn_code;
-use crate::shell::MY_DEVICES;
 use crate::theme::Palette;
-use crate::{action_button, subtle_button, Client};
+use crate::ui::ghost_btn;
+use crate::Client;
 
 /// Mínimo de la contraseña fija (el mismo que exige el servidor).
 const MIN_FIXED: usize = 8;
@@ -28,6 +26,12 @@ const MIN_FIXED: usize = 8;
 pub(crate) struct PendingPassword {
     pub device_id: Uuid,
     local: Option<LocalDevice>,
+}
+
+impl PendingPassword {
+    pub fn demo(device_id: Uuid) -> Self {
+        Self { device_id, local: None }
+    }
 }
 
 /// Datos para fijar la contraseña de esta misma PC.
@@ -51,10 +55,12 @@ pub(crate) enum Saved {
 #[derive(Debug)]
 pub(crate) struct Added {
     pub device_id: Uuid,
+    /// El equipo recién agregado (`None` cuando solo se reintenta la contraseña).
+    pub device: Option<Box<agentdesk_protocol::DeviceDto>>,
     pub password: Option<Result<Saved, String>>,
 }
 
-fn error_text(r: reqwest::blocking::Response) -> String {
+pub(crate) fn error_text(r: reqwest::blocking::Response) -> String {
     let body = r.text().unwrap_or_default();
     serde_json::from_str::<serde_json::Value>(&body)
         .ok()
@@ -62,7 +68,7 @@ fn error_text(r: reqwest::blocking::Response) -> String {
         .unwrap_or(body)
 }
 
-fn http() -> Result<reqwest::blocking::Client, String> {
+pub(crate) fn http() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())
 }
 
@@ -110,9 +116,10 @@ pub(crate) fn add_device(base: &str, token: &str, body: &serde_json::Value, loca
     if !r.status().is_success() {
         return Err(error_text(r));
     }
-    let device_id = r.json::<agentdesk_protocol::AssignDeviceResponse>().map_err(|e| e.to_string())?.device.id;
+    let device = r.json::<agentdesk_protocol::AssignDeviceResponse>().map_err(|e| e.to_string())?.device;
+    let device_id = device.id;
     let password = (!pw.is_empty()).then(|| save_password(base, token, device_id, local, pw));
-    Ok(Added { device_id, password })
+    Ok(Added { device_id, device: Some(Box::new(device)), password })
 }
 
 impl Client {
@@ -145,6 +152,11 @@ impl Client {
     ) {
         let did = added.device_id;
         self.add_pw_pending = None;
+        // La lista se vuelve a pedir enseguida; mientras tanto ya se puede conectar y nombrarlo.
+        if let Some(d) = added.device.filter(|d| !self.devices.iter().any(|x| x.id == d.id)) {
+            self.devices.push(*d);
+        }
+        let mut connect = self.add_then_connect;
         self.connect_status = match added.password {
             None => "Equipo agregado.".into(),
             Some(Ok(saved)) => {
@@ -166,19 +178,39 @@ impl Client {
                 }
             }
             Some(Err(e)) => {
+                // Conectar espera a que se corrija la contraseña.
+                connect = false;
                 self.add_error = format!("El equipo se agregó. Falta la contraseña: {e}");
-                self.add_pw_pending = Some(PendingPassword { device_id: did, local });
+                self.add_pw_pending = Some(PendingPassword { device_id: did, local: local.clone() });
                 self.agent_install_open = false;
                 self.show_add_device_form = false;
                 self.add_computer_modal_group = Some(None);
                 self.add_error.clone()
             }
         };
-        self.assign_pw = new_password_input(window, cx);
+        self.assign_pw = Self::form_input(window, cx, "", "", true);
+        if self.add_pw_pending.is_none() {
+            self.add_then_connect = false;
+        }
+        if connect && local.is_some() {
+            self.connect_status = "Equipo agregado. Es esta misma PC: no hace falta conectarse.".into();
+        } else if connect {
+            let label = self.devices.iter().find(|d| d.id == did).map(|d| d.hostname.clone()).unwrap_or_default();
+            self.start_managed_session(did, None, true, label, cx);
+        }
         cx.notify();
     }
 
-    fn retry_add_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Deja el equipo agregado sin contraseña guardada.
+    pub(crate) fn skip_add_password(&mut self) {
+        self.add_pw_pending = None;
+        self.add_then_connect = false;
+        self.add_computer_modal_group = None;
+        self.add_error.clear();
+        self.connect_status = "Equipo agregado, sin contraseña guardada.".into();
+    }
+
+    pub(crate) fn retry_add_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(auth), Some(pending)) = (&self.auth, self.add_pw_pending.clone()) else { return };
         let pw = self.assign_pw.read(cx).value().trim().to_string();
         if self.assign_busy {
@@ -211,7 +243,7 @@ impl Client {
                 if !closed {
                     this.add_computer_modal_group = None;
                 }
-                this.finish_add_password(Added { device_id: pending.device_id, password: Some(res) }, pending.local, window, cx);
+                this.finish_add_password(Added { device_id: pending.device_id, device: None, password: Some(res) }, pending.local, window, cx);
                 this.load_devices(cx);
             })
             .ok();
@@ -219,120 +251,58 @@ impl Client {
         .detach();
     }
 
-    /// Lista para elegir el grupo donde queda el equipo; solo los que esta cuenta puede modificar.
-    pub(crate) fn render_group_picker(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let current = self.assign_group;
-        let label = current.and_then(|id| self.groups.iter().find(|g| g.id == id)).map_or(MY_DEVICES.to_string(), |g| g.name.clone());
-        let list = self.assign_group_drop.then(|| {
-            let options = std::iter::once((None, MY_DEVICES.to_string()))
-                .chain(self.groups.iter().filter(|g| g.my_permission != "read_only").map(|g| (Some(g.id), g.name.clone())));
-            options.fold(drop_list("assign-grp-list", 180., p), |l, (gid, name)| {
-                let id = SharedString::from(format!("assign-grp-{}", gid.map_or("none".to_string(), |g| g.to_string())));
-                l.child(drop_item(id, name, current == gid, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.assign_group = gid;
-                    this.assign_group_drop = false;
-                    cx.notify();
-                })))
-            })
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(field_label("Grupo", p))
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        drop_btn("assign-grp", IconName::Folder, label, self.assign_group_drop, p)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.assign_group_drop = !this.assign_group_drop;
-                                cx.notify();
-                            })),
-                    )
-                    .children(list.map(drop_float)),
-            )
-    }
-
-    /// Cierra la lista de grupos de los formularios de alta, si está abierta.
-    pub(crate) fn close_group_list(&mut self, cx: &mut Context<Self>) {
-        if self.assign_group_drop || self.agent_install_group_drop {
-            self.assign_group_drop = false;
-            self.agent_install_group_drop = false;
-            cx.notify();
-        }
-    }
-
     /// Campo de contraseña de los formularios de alta, con la ayuda según el equipo.
-    pub(crate) fn render_new_password(&self, p: Palette, cx: &App) -> Div {
+    pub(crate) fn render_new_password(&self, label: &'static str, p: Palette, cx: &App) -> Div {
         let local = match &self.add_pw_pending {
             Some(d) => d.local.is_some(),
             None => self.local_target(&self.assign_conn_id.read(cx).value()).is_some(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(Input::new(&self.assign_pw).mask_toggle())
-            .child(div().text_xs().text_color(rgb(p.muted)).child(if local {
-                "Va a ser la contraseña fija de este equipo (mínimo 8 caracteres) y queda guardada en tu cuenta."
+        let only_random = matches!(self.lookup.as_ref().map(|l| &l.state), Some(LookupState::Found(d)) if d.only_random);
+        field(label, self.add_pw_pending.is_none(), Input::new(&self.assign_pw).mask_toggle(), p).child(hint(
+            if local {
+                "Va a ser la contraseña fija de este equipo (mínimo 8 caracteres)."
+            } else if only_random {
+                "Solo tiene la aleatoria: escribila y queda como fija."
             } else {
-                "Queda guardada en tu cuenta y Conectar la usa sin preguntar. Si el equipo solo tiene la aleatoria, escribila y le ponemos una fija."
-            }))
+                "Queda guardada en tu cuenta."
+            },
+            p,
+        ))
     }
 
     /// «Agregar equipo» después de agregarlo, cuando falta corregir la contraseña.
     pub(crate) fn render_pending_password(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let did = self.add_pw_pending.as_ref()?.device_id;
         let name = self.devices.iter().find(|d| d.id == did).map_or("el equipo".to_string(), |d| d.hostname.clone());
-        Some(
-            div().absolute().inset_0().flex().items_center().justify_center().bg(rgba(0x00000088)).child(
+        let busy = self.assign_busy;
+        let main = match (busy, self.add_then_connect) {
+            (true, _) => "Guardando…",
+            (_, true) => "Guardar y conectar",
+            _ => "Guardar contraseña",
+        };
+        let card = form_card(IconName::KeyRound, format!("Contraseña de {name}"), p)
+            .children(self.render_add_error(p))
+            .child(self.render_new_password("Contraseña", p, cx))
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_3()
-                    .w(px(480.))
-                    .p_5()
-                    .rounded_lg()
-                    .border_1()
+                    .justify_end()
+                    .gap_2()
+                    .pt(px(14.))
+                    .border_t_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.panel))
-                    .child(div().text_base().font_semibold().child(format!("Contraseña de {name}")))
-                    .children(self.render_add_error(p))
-                    .child(self.render_new_password(p, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(subtle_button("Dejar sin contraseña", "addpw-skip", p).id("addpw-skip").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.add_pw_pending = None;
-                                    this.add_computer_modal_group = None;
-                                    this.add_error.clear();
-                                    this.connect_status = "Equipo agregado, sin contraseña guardada.".into();
-                                    cx.notify();
-                                },
-                            )))
-                            .child(
-                                action_button(if self.assign_busy { "Guardando…" } else { "Guardar contraseña" }, "addpw-save", p)
-                                    .id("addpw-save")
-                                    .when(self.assign_busy, |d| d.opacity(0.6))
-                                    .on_click(cx.listener(|this, _, window, cx| this.retry_add_password(window, cx))),
-                            ),
-                    ),
-            ),
-        )
+                    .child(ghost_btn("addpw-skip", None, "Dejar sin contraseña", p).on_click(cx.listener(|this, _, _, cx| {
+                        this.skip_add_password();
+                        cx.notify();
+                    })))
+                    .child(self.main_btn(main, !busy, p, cx)),
+            );
+        Some(self.form_window(card, cx))
     }
 }
 
-pub(crate) fn new_password_input(window: &mut Window, cx: &mut Context<Client>) -> Entity<InputState> {
-    cx.new(|cx| InputState::new(window, cx).placeholder("Contraseña del equipo (opcional)").masked(true))
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Sin `super::*`: gpui trae su propio `#[test]`.
     use super::{add_device, save_password, Client, LocalDevice, Saved, Uuid};
     use serde_json::json;
@@ -342,7 +312,7 @@ mod tests {
     const DEV: Uuid = Uuid::from_u128(10);
 
     /// Servidor mínimo: contesta en orden y devuelve lo que recibió.
-    fn server(answers: Vec<(u16, String)>) -> (String, Receiver<String>) {
+    pub(crate) fn server(answers: Vec<(u16, String)>) -> (String, Receiver<String>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = channel();

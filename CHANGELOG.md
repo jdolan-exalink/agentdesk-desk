@@ -6,8 +6,13 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 
 ## Sin publicar
 
-- Agregar equipo: formulario más corto. Se quitó la lista para mover equipos existentes (se hace arrastrándolos en la libreta), y Cancelar y Agregar quedan siempre abajo.
-- La lista de grupos se abre por encima del formulario, sin cambiarle el tamaño, y se cierra al hacer clic afuera. También en «Agregar servidor Linux».
+- Formularios para agregar rediseñados, todos iguales: equipo, servidor Linux, SSH, RDP, Proxmox y contacto. Cada campo tiene su nombre siempre a la vista, y Cancelar, «Agregar y conectar» y Agregar quedan abajo. También en la consola web, en la compu y en el celular.
+- Al escribir el ID se ve qué equipo es (nombre, sistema y si está en línea) antes de agregarlo. Si no existe o ya lo tenés guardado, te lo dice ahí mismo. Requiere el servidor actualizado; con uno anterior se agrega igual, sin esa vista previa.
+- Grupo: la lista tiene buscador, muestra cuántos equipos hay en cada uno y permite crear un grupo nuevo sin salir del formulario. Se abre por encima, sin cambiar el tamaño. También en SSH y RDP directos, donde antes no se podía elegir.
+- «Agregar y conectar» agrega el equipo y abre la conexión de una vez. Enter agrega y Esc cierra.
+- Se quitó la lista para mover equipos existentes: se hace arrastrándolos en la libreta.
+- Eliminar una conexión SSH o RDP desde su formulario ahora pide confirmación.
+- «Asignar equipo por ID o email» no mostraba el formulario en la vista de árbol; ahora sí.
 
 ## 0.4.31 — 2026-12-30
 

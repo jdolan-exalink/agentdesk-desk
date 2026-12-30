@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod add_form;
 mod add_password;
 mod agenda_dup;
 mod agenda_ui;
@@ -592,9 +593,14 @@ pub struct Client {
     pub assign_pw: Entity<InputState>,
     /// Equipo recién agregado cuya contraseña no se pudo guardar.
     pub(crate) add_pw_pending: Option<add_password::PendingPassword>,
-    /// Grupo donde queda el equipo que se agrega (`None` = «Mis Dispositivos») y si su lista está abierta.
+    /// Grupo donde queda el equipo que se agrega (`None` = «Mis Dispositivos»).
     pub assign_group: Option<Uuid>,
-    pub assign_group_drop: bool,
+    /// Lista abierta en un formulario de alta y su buscador.
+    pub(crate) pick: add_form::PickList,
+    /// Qué equipo es el ID que se está escribiendo.
+    pub(crate) lookup: Option<add_form::Lookup>,
+    /// «Agregar y conectar»: conectarse apenas se agregue.
+    pub(crate) add_then_connect: bool,
     /// Pedido de «Agregar equipo» en curso (el diálogo sigue abierto hasta la respuesta).
     pub assign_busy: bool,
     /// Error del último intento de agregar un equipo o contacto; se ve en el mismo diálogo.
@@ -607,7 +613,9 @@ pub struct Client {
     pub agenda_company_in: Entity<InputState>,
     pub agenda_contact_in: Entity<InputState>,
     pub agenda_notes_in: Entity<InputState>,
-    pub new_agenda_device_idx: usize,
+    /// Equipo y grupo del contacto que se agrega.
+    pub contact_device: Option<Uuid>,
+    pub contact_group: Option<Uuid>,
     pub new_agenda_group_idx: usize,
     pub group_name_in: Entity<InputState>,
     /// Buscador de la vista árbol de la libreta.
@@ -834,7 +842,6 @@ pub struct Client {
     pub agent_install: Option<agentdesk_protocol::AgentInstallResponse>,
     pub agent_install_status: String,
     pub agent_install_group: Option<Uuid>,
-    pub agent_install_group_drop: bool,
     /// Servidores que ya existían al abrir el popup (para detectar el nuevo).
     pub agent_install_known: Vec<Uuid>,
     /// «Archivos» en un servidor Linux: la próxima terminal SSH a ese equipo abre el explorador.
@@ -1024,10 +1031,12 @@ impl Client {
             assign_conn_id: mk(window, cx, "ID de conexión (9 dígitos)", "", false),
             assign_email: mk(window, cx, "Email usuario registrado (opcional)", "", false),
             assign_alias: mk(window, cx, "Alias agenda (opcional)", "", false),
-            assign_pw: add_password::new_password_input(window, cx),
+            assign_pw: mk(window, cx, "", "", true),
             add_pw_pending: None,
             assign_group: None,
-            assign_group_drop: false,
+            pick: add_form::PickList::new(window, cx),
+            lookup: None,
+            add_then_connect: false,
             assign_busy: false,
             add_error: String::new(),
             enroll_cmd_out: String::new(),
@@ -1036,7 +1045,8 @@ impl Client {
             agenda_company_in: mk(window, cx, "Empresa", "", false),
             agenda_contact_in: mk(window, cx, "Contacto", "", false),
             agenda_notes_in: mk(window, cx, "Notas (horario, detalles)", "", false),
-            new_agenda_device_idx: 0,
+            contact_device: None,
+            contact_group: None,
             new_agenda_group_idx: 0,
             group_name_in: mk(window, cx, "Nombre del grupo", "", false),
             tree_filter_in: mk(window, cx, "Buscar grupo, equipo o ID", "", false),
@@ -1222,7 +1232,6 @@ impl Client {
             agent_install: None,
             agent_install_status: String::new(),
             agent_install_group: None,
-            agent_install_group_drop: false,
             agent_install_known: Vec::new(),
             ssh_open_files: None,
             agent_assign_id_in: mk(window, cx, "ID de un servidor ya instalado (ej. AD-106562)", "", false),
@@ -1332,6 +1341,8 @@ impl Client {
             if let Ok(pg) = std::env::var("AGENTDESK_DEMO_PAGE") {
                 if pg.starts_with("reports") || pg == "notif" {
                     cx.defer_in(window, move |this, _, cx| this.demo_reports(&pg, cx));
+                } else if pg.starts_with("form-") {
+                    cx.defer_in(window, move |this, window, cx| this.demo_form(&pg, window, cx));
                 } else if pg.starts_with("cal") || pg == "notes" || pg == "csvimport" || pg == "sso" {
                     cx.defer_in(window, move |this, window, cx| this.demo_calendar(&pg, window, cx));
                 }
@@ -1364,6 +1375,11 @@ impl Client {
                 }
             })
             .detach();
+        }
+        client.reset_add_inputs(window, cx);
+        let pve = &client.pve;
+        for inp in [&pve.name_in, &pve.host_in, &pve.port_in, &pve.user_in, &pve.pw_in, &pve.devpw_in] {
+            Self::bind_form_enter(inp, window, cx);
         }
         client.bind_quick_connect_enter(&client.quick_id, window, cx);
         client.bind_quick_id_menu(&client.quick_id, window, cx);
@@ -1512,6 +1528,10 @@ impl Client {
     }
 
     pub fn base_url(&self, cx: &App) -> String {
+        // La vista previa con datos de ejemplo no habla con ningún servidor ni registra equipos.
+        if tree_demo() {
+            return "http://127.0.0.1:9".into();
+        }
         normalize_server_url(&self.server_url.read(cx).value())
     }
 
@@ -1819,7 +1839,7 @@ impl Client {
     }
 
     pub fn save_server_url(&mut self, cx: &mut Context<Self>) {
-        self.cfg.server_url = self.base_url(cx);
+        self.cfg.server_url = normalize_server_url(&self.server_url.read(cx).value());
         let _ = self.cfg.save(&self.config_path);
         self.check_server(cx);
         self.restart_host(cx);
@@ -3335,24 +3355,31 @@ impl Client {
         .detach();
     }
 
-    pub fn assign_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Agrega el equipo de «Agregar equipo», de la ficha de Dispositivos o de «Agregar servidor
+    /// Linux». `connect`: apenas queda agregado, se conecta.
+    pub fn assign_device(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(auth) = &self.auth else { return };
-        let cid = self.assign_conn_id.read(cx).value().trim().to_string();
+        let linux = self.agent_install_open;
+        let (id_in, gid) = if linux {
+            (&self.agent_assign_id_in, self.agent_install_group)
+        } else {
+            (&self.assign_conn_id, self.assign_group)
+        };
+        let cid = id_in.read(cx).value().trim().to_string();
         if cid.is_empty() {
-            self.add_error = "Escribí el ID del equipo.".into();
+            self.add_error = if linux { "Escribí el ID del servidor." } else { "Escribí el ID del equipo." }.into();
             cx.notify();
             return;
         }
-        let email = self.assign_email.read(cx).value().trim().to_string();
+        let text = |input: &Entity<InputState>| Some(input.read(cx).value().trim().to_string()).filter(|s| !linux && !s.is_empty());
+        let (email, alias) = (text(&self.assign_email), text(&self.assign_alias));
         self.add_error.clear();
-        // Ya agendado: el diálogo muestra el aviso (`render_saved_notice`). Con un email se
-        // está cambiando el dueño de un equipo existente, no agendándolo.
-        if self.assign_busy || (email.is_empty() && self.saved_as(&cid).is_some()) {
+        // Repetido o inexistente: el formulario ya lo dice debajo del ID. Con un email se está
+        // cambiando el dueño de un equipo existente, no agendándolo.
+        if self.assign_busy || (email.is_none() && !self.can_add(&cid)) {
             cx.notify();
             return;
         }
-        let alias = self.assign_alias.read(cx).value().trim().to_string();
-        let gid = self.assign_group;
         let pw = self.assign_pw.read(cx).value().trim().to_string();
         let local = self.local_target(&cid);
         if let Some(e) = Self::check_new_password(local.is_some(), &pw) {
@@ -3363,6 +3390,7 @@ impl Client {
         let base = self.base_url(cx);
         let tok = auth.token.clone();
         self.assign_busy = true;
+        self.add_then_connect = connect;
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -3370,12 +3398,7 @@ impl Client {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let body = serde_json::json!({
-                        "connection_id": cid,
-                        "owner_email": if email.is_empty() { None } else { Some(email) },
-                        "group_id": gid,
-                        "alias": if alias.is_empty() { None } else { Some(alias) },
-                    });
+                    let body = serde_json::json!({ "connection_id": cid, "owner_email": email, "group_id": gid, "alias": alias });
                     add_password::add_device(&base, &tok, &body, target.as_ref(), &pw)
                 })
                 .await;
@@ -3383,19 +3406,18 @@ impl Client {
                 this.assign_busy = false;
                 match res {
                     Ok(added) => {
-                        this.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (9 dígitos)"));
-                        this.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
-                        this.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias (opcional)"));
-                        this.add_computer_modal_group = None;
+                        this.close_add_dialogs();
+                        this.reset_add_inputs(window, cx);
                         if let Some(g) = gid {
                             this.expanded_groups.insert(g);
                         }
-                        this.server_status = "Ordenador agregado al grupo".into();
-                        this.group_action_msg = "Ordenador agregado correctamente.".into();
+                        this.server_status = "Equipo agregado".into();
+                        this.group_action_msg = "Equipo agregado correctamente.".into();
                         this.finish_add_password(added, local, window, cx);
                         this.refresh_all(cx);
                     }
                     Err(e) => {
+                        this.add_then_connect = false;
                         this.server_status = format!("No se agregó el equipo: {e}");
                         this.add_error = e;
                     }
@@ -3494,14 +3516,9 @@ impl Client {
         self.grp_ctx_menu = None;
         self.dev_ctx_menu = None;
         self.group_action_msg.clear();
-        self.add_error.clear();
-        self.assign_conn_id = cx.new(|cx| InputState::new(window, cx).placeholder("ID de conexión (ej: 123 456 789)"));
-        self.assign_email = cx.new(|cx| InputState::new(window, cx).placeholder("Email usuario registrado (opcional)"));
-        self.assign_alias = cx.new(|cx| InputState::new(window, cx).placeholder("Alias en el grupo (opcional)"));
-        self.assign_pw = add_password::new_password_input(window, cx);
-        self.add_pw_pending = None;
+        self.reset_add_inputs(window, cx);
         self.assign_group = gid;
-        self.assign_group_drop = false;
+        self.assign_conn_id.update(cx, |st, cx| st.focus(window, cx));
         self.add_computer_modal_group = Some(gid);
         cx.notify();
     }
@@ -3516,14 +3533,14 @@ impl Client {
         self.dev_ctx_menu = None;
         self.group_action_msg.clear();
         self.add_error.clear();
-        self.agenda_alias_in = cx.new(|cx| InputState::new(window, cx).placeholder("Alias / Nombre del contacto o PC"));
-        self.agenda_company_in = cx.new(|cx| InputState::new(window, cx).placeholder("Empresa (opcional)"));
-        self.agenda_contact_in = cx.new(|cx| InputState::new(window, cx).placeholder("Persona / Email / Teléfono"));
-        self.agenda_notes_in = cx.new(|cx| InputState::new(window, cx).placeholder("Notas (opcional)"));
-        self.new_agenda_device_idx = 0;
-        self.new_agenda_group_idx = gid
-            .and_then(|id| self.groups.iter().position(|g| g.id == id).map(|i| i + 1))
-            .unwrap_or(0);
+        self.agenda_alias_in = Self::form_input(window, cx, "Ej.: Sofía, administración", "", false);
+        self.agenda_company_in = Self::form_input(window, cx, "", "", false);
+        self.agenda_contact_in = Self::form_input(window, cx, "Persona, email o teléfono", "", false);
+        self.agenda_notes_in = Self::form_input(window, cx, "Horario, detalles", "", false);
+        self.pick.open = None;
+        self.contact_device = None;
+        self.contact_group = gid;
+        self.agenda_alias_in.update(cx, |st, cx| st.focus(window, cx));
         self.add_contact_modal_group = Some(gid);
         cx.notify();
     }
@@ -3532,7 +3549,7 @@ impl Client {
         let Some(auth) = &self.auth else { return };
         let alias = self.agenda_alias_in.read(cx).value().trim().to_string();
         if alias.is_empty() {
-            self.add_error = "Ingresá un alias o nombre para el contacto.".into();
+            self.add_error = "Escribí el nombre del contacto.".into();
             cx.notify();
             return;
         }
@@ -3544,8 +3561,7 @@ impl Client {
         let company = self.agenda_company_in.read(cx).value().trim().to_string();
         let contact = self.agenda_contact_in.read(cx).value().trim().to_string();
         let notes = self.agenda_notes_in.read(cx).value().trim().to_string();
-        let device_id = self.new_agenda_device_idx.checked_sub(1).and_then(|i| self.devices.get(i)).map(|d| d.id);
-        let group_id = self.new_agenda_group_idx.checked_sub(1).and_then(|i| self.groups.get(i)).map(|g| g.id);
+        let (device_id, group_id) = (self.contact_device, self.contact_group);
 
         self.agenda_alias_in = cx.new(|cx| InputState::new(window, cx).placeholder("Alias / PC"));
         self.agenda_company_in = cx.new(|cx| InputState::new(window, cx).placeholder("Empresa"));
@@ -7851,159 +7867,6 @@ impl Client {
                 ),
         )
     }
-
-    fn render_add_computer_modal(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let _ = self.add_computer_modal_group?;
-        if self.add_pw_pending.is_some() {
-            return self.render_pending_password(p, cx);
-        }
-        let target_gid = self.assign_group;
-        let saved = self.saved_as(&self.assign_conn_id.read(cx).value());
-        let notice = saved.map(|s| self.render_saved_notice(s, target_gid, p, cx));
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000088))
-                // Un clic afuera de la lista de grupos la cierra (la lista y su botón lo frenan).
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_group_list(cx)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .w(px(480.))
-                        .p_5()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.panel))
-                        .child(div().text_base().font_semibold().child("Agregar ordenador"))
-                        .child(Input::new(&self.assign_conn_id))
-                        .child(Input::new(&self.assign_alias))
-                        .child(self.render_group_picker(p, cx))
-                        .child(self.render_new_password(p, cx))
-                        .children(notice)
-                        .children(self.render_add_error(p))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    subtle_button("Cancelar", "addc-cancel", p)
-                                        .id("addc-cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.add_computer_modal_group = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    action_button(if self.assign_busy { "Agregando…" } else { "Agregar por ID" }, "addc-submit", p)
-                                        .id("addc-submit")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.assign_device(window, cx);
-                                        })),
-                                ),
-                        ),
-                ),
-        )
-    }
-
-    fn render_add_contact_modal(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let _ = self.add_contact_modal_group?;
-        let grp_label = self
-            .new_agenda_group_idx
-            .checked_sub(1)
-            .and_then(|i| self.groups.get(i))
-            .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Sin grupo (General)".into());
-        let dev_label = self
-            .new_agenda_device_idx
-            .checked_sub(1)
-            .and_then(|i| self.devices.get(i))
-            .map(|d| format!("{} ({})", d.hostname, d.public_code))
-            .unwrap_or_else(|| "Sin equipo vinculado".into());
-        let target_gid = self.new_agenda_group_idx.checked_sub(1).and_then(|i| self.groups.get(i)).map(|g| g.id);
-        let notice = self.contact_device_saved().map(|s| self.render_saved_notice(s, target_gid, p, cx));
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000088))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .w(px(460.))
-                        .p_5()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.panel))
-                        .child(div().text_base().font_semibold().child("Añadir contacto o equipo agendado"))
-                        .child(Input::new(&self.agenda_alias_in))
-                        .child(Input::new(&self.agenda_company_in))
-                        .child(Input::new(&self.agenda_contact_in))
-                        .child(Input::new(&self.agenda_notes_in))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    subtle_button(format!("Grupo: {grp_label}"), "addct-pick-grp", p)
-                                        .id("addct-pick-grp")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let n = this.groups.len() + 1;
-                                            this.new_agenda_group_idx = (this.new_agenda_group_idx + 1) % n;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    subtle_button(format!("Equipo: {dev_label}"), "addct-pick-dev", p)
-                                        .id("addct-pick-dev")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let n = this.devices.len() + 1;
-                                            this.new_agenda_device_idx = (this.new_agenda_device_idx + 1) % n;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .children(notice)
-                        .children(self.render_add_error(p))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    subtle_button("Cancelar", "addct-cancel", p)
-                                        .id("addct-cancel")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.add_contact_modal_group = None;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    action_button("Guardar contacto", "addct-submit", p)
-                                        .id("addct-submit")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.create_agenda_entry(window, cx);
-                                        })),
-                                ),
-                        ),
-                ),
-        )
-    }
 }
 
 fn managed_connection_key(device: Uuid, target: Option<agentdesk_protocol::WindowsSessionKey>) -> String {
@@ -8840,6 +8703,11 @@ fn run_panel_demo(light: bool) {
     });
 }
 
+/// AGENTDESK_TREE_DEMO=1: la app abierta con datos de ejemplo.
+pub(crate) fn tree_demo() -> bool {
+    std::env::var("AGENTDESK_TREE_DEMO").is_ok_and(|v| v == "1")
+}
+
 impl Client {
     /// Datos de ejemplo para ver la libreta en árbol sin servidor (AGENTDESK_TREE_DEMO=1).
     fn apply_tree_demo(&mut self) {
@@ -8950,16 +8818,6 @@ impl Client {
             ];
         }
         match std::env::var("AGENTDESK_DEMO_PAGE").unwrap_or_default().as_str() {
-            // «Agregar equipo» con un ID que ya está en la libreta (ISLA2, en «My computers»).
-            "adddup" => {
-                self.add_computer_modal_group = Some(Some(Uuid::from_u128(1)));
-                self.assign_group = Some(Uuid::from_u128(1));
-            }
-            // «Agregar equipo» con la lista de grupos abierta.
-            "addgroup" => {
-                self.add_computer_modal_group = Some(None);
-                self.assign_group_drop = true;
-            }
             // Agregar compacto.
             "addhub" => self.add_hub = Some(Some(Uuid::from_u128(1))),
             // Eliminar un grupo con equipos (no se puede) y uno vacío (pide confirmación).

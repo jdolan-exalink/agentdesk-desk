@@ -5,11 +5,11 @@
 
 use crate::rdp_addr::{self, valid_rdp_user};
 use crate::rdp_view::{RdpLaunch, RdpSave};
+use crate::add_form::{field, form_card, hint, GroupFor};
 use crate::theme::Palette;
 use crate::ui::*;
 use crate::Client;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::StyledExt;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
@@ -23,31 +23,20 @@ impl Client {
     pub fn open_direct_rdp_dialog(&mut self, id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         self.add_hub = None;
         self.plus_menu_open = false;
-        self.direct_new_group = None;
         let e = id.and_then(|id| self.cfg.direct_rdp.iter().find(|e| e.id == id).cloned());
+        self.pick.open = None;
+        self.direct_new_group = e.as_ref().and_then(|e| e.group);
         let has_pw = e.as_ref().is_some_and(|e| self.cfg.device_passwords.contains_key(&e.secret_key()));
-        let mk = |window: &mut Window, cx: &mut Context<Self>, ph: &'static str, val: String, mask: bool| {
-            cx.new(|cx| {
-                let mut st = InputState::new(window, cx).placeholder(ph);
-                if !val.is_empty() {
-                    st = st.default_value(val);
-                }
-                if mask {
-                    st = st.masked(true);
-                }
-                st
-            })
-        };
         let name = e.as_ref().map(|e| e.name.clone()).unwrap_or_default();
         let host = e.as_ref().map(|e| e.host.clone()).unwrap_or_default();
         let port = e.as_ref().map(|e| e.port.to_string()).unwrap_or_else(|| "3389".into());
         let user = e.as_ref().map(|e| e.user.clone()).unwrap_or_default();
-        self.drdp_name_in = mk(window, cx, "Nombre (ej. Servidor de archivos)", name, false);
-        self.drdp_host_in = mk(window, cx, "Host o IP", host, false);
-        self.drdp_port_in = mk(window, cx, "3389", port, false);
-        self.drdp_user_in = mk(window, cx, "Usuario, DOMINIO\\usuario o usuario@dominio", user, false);
-        let ph = if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "Contraseña (opcional)" };
-        self.drdp_pw_in = mk(window, cx, ph, String::new(), true);
+        self.drdp_name_in = Self::form_input(window, cx, "Ej.: Servidor de archivos", name, false);
+        self.drdp_host_in = Self::form_input(window, cx, "", host, false);
+        self.drdp_port_in = Self::form_input(window, cx, "3389", port, false);
+        self.drdp_user_in = Self::form_input(window, cx, "usuario, DOMINIO\\usuario o usuario@dominio", user, false);
+        let ph = if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "" };
+        self.drdp_pw_in = Self::form_input(window, cx, ph, String::new(), true);
         self.drdp_status.clear();
         self.drdp_fullscreen = e.as_ref().is_some_and(|e| e.fullscreen);
         self.drdp_clipboard = e.as_ref().is_none_or(|e| e.clipboard);
@@ -105,7 +94,7 @@ impl Client {
         crate::rdp_view::reveal_folder(&dir);
     }
 
-    fn save_direct_rdp(&mut self, connect: bool, cx: &mut Context<Self>) {
+    pub(crate) fn save_direct_rdp(&mut self, connect: bool, cx: &mut Context<Self>) {
         let Some(id) = self.direct_rdp_edit else { return };
         let mut host = self.drdp_host_in.read(cx).value().trim().trim_start_matches("rdp://").trim_end_matches('/').to_string();
         let mut user = self.drdp_user_in.read(cx).value().trim().to_string();
@@ -156,7 +145,7 @@ impl Client {
             clipboard: self.drdp_clipboard,
             share_folder: self.drdp_share,
             shared_folder: Some(self.drdp_folder_in.read(cx).value().trim().to_string()).filter(|s| !s.is_empty()),
-            group: self.cfg.direct_rdp.iter().find(|e| e.id == id).map(|e| e.group).unwrap_or(self.direct_new_group),
+            group: self.direct_new_group,
         };
         if let Some(e) = self.cfg.direct_rdp.iter_mut().find(|e| e.id == id) {
             *e = entry.clone();
@@ -325,41 +314,9 @@ impl Client {
 
     pub fn render_direct_rdp_dialog(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let id = self.direct_rdp_edit?;
-        let editing = id.is_some();
         let has_pw = id
             .and_then(|id| self.cfg.direct_rdp.iter().find(|e| e.id == id))
             .is_some_and(|e| self.cfg.device_passwords.contains_key(&e.secret_key()));
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(34.))
-                    .rounded(px(9.))
-                    .bg(rgba((RDP_COLOR << 8) | 0x22))
-                    .text_color(rgb(RDP_COLOR))
-                    .child(crate::os_icons::os_logo("windows").size(px(18.))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_base().font_semibold().child(if editing {
-                        "Conexión RDP directa"
-                    } else {
-                        "Nueva conexión RDP directa"
-                    }))
-                    .child(div().text_xs().text_color(rgb(p.muted)).child("Escritorio remoto de Windows desde esta PC, sin agente")),
-            )
-            .child(icon_btn_sm("drdp-close", IconName::X, "Cerrar", false, p).on_click(cx.listener(|this, _, _, cx| {
-                this.direct_rdp_edit = None;
-                cx.notify();
-            })));
         let chip = |id: &'static str, icon: IconName, lbl: &'static str, tip_on: bool| {
             div()
                 .id(id)
@@ -384,7 +341,7 @@ impl Client {
             .flex_wrap()
             .items_center()
             .gap(px(6.))
-            .child(chip("drdp-fs", IconName::Maximize, "Abrir a pantalla completa", self.drdp_fullscreen).on_click(cx.listener(|this, _, _, cx| {
+            .child(chip("drdp-fs", IconName::Maximize, "Abrir a pantalla completa", self.drdp_fullscreen).tooltip(tip("Ctrl+Alt+Fin envía Ctrl+Alt+Supr.")).on_click(cx.listener(|this, _, _, cx| {
                 this.drdp_fullscreen = !this.drdp_fullscreen;
                 cx.notify();
             })))
@@ -417,90 +374,51 @@ impl Client {
                         })),
                 )
             });
-        let client_hint = "Se abre en una pestaña de AgentDesk, con la resolución de la ventana. Ctrl+Alt+Fin envía Ctrl+Alt+Supr. La carpeta compartida vacía usa Descargas\\AgentDesk.";
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .pt(px(4.))
-            .when_some(id, |d, id| {
-                d.child(
-                    ghost_btn("drdp-del", Some(IconName::Trash), "Eliminar", p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.delete_direct_rdp(id, cx))),
-                )
-            })
-            .child(div().flex_1())
-            .child(ghost_btn("drdp-save", None, "Guardar", p).on_click(cx.listener(|this, _, _, cx| this.save_direct_rdp(false, cx))))
-            .child(
-                primary_btn("drdp-connect", Some(IconName::AppWindow), "Guardar y conectar", p)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_direct_rdp(true, cx))),
-            );
+        let delete = id.map(|id| {
+            ghost_btn("drdp-del", Some(IconName::Trash), "Eliminar", p).on_click(cx.listener(move |this, _, _, cx| {
+                this.direct_rdp_edit = None;
+                this.direct_delete_confirm = Some((crate::client_type::ClientType::Rdp, id));
+                cx.notify();
+            }))
+        });
+        let ready = !self.drdp_host_in.read(cx).value().trim().is_empty();
 
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x0000009A))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.direct_rdp_edit = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    floating(p)
-                        .id("drdp-dialog")
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .w(px(470.))
-                        .max_h(relative(0.9))
-                        .p(px(20.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(header)
-                        .child(Input::new(&self.drdp_name_in).prefix(Icon::new(IconName::Tag).size(px(15.))))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .child(div().flex_1().child(Input::new(&self.drdp_host_in).prefix(Icon::new(IconName::Globe).size(px(15.)))))
-                                .child(div().w(px(92.)).child(Input::new(&self.drdp_port_in).prefix(Icon::new(IconName::Hash).size(px(14.))))),
-                        )
-                        .child(Input::new(&self.drdp_user_in).prefix(Icon::new(IconName::User).size(px(15.))))
-                        .child(Input::new(&self.drdp_pw_in).mask_toggle().prefix(Icon::new(IconName::Lock).size(px(15.))))
-                        .child(div().text_xs().text_color(rgb(p.faint)).child(if has_pw {
-                            "La contraseña está guardada cifrada en esta PC."
-                        } else {
-                            "Sin contraseña (o sin usuario), los pide el Escritorio remoto al conectar."
-                        }))
-                        .child(options)
-                        .when(self.drdp_share, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(div().flex_1().child(Input::new(&self.drdp_folder_in).prefix(Icon::new(IconName::Folder).size(px(15.)))))
-                                    .child(
-                                        icon_btn("drdp-folder-pick", IconName::FolderOpen, "Elegir carpeta…", false, p)
-                                            .on_click(cx.listener(|this, _, window, cx| this.pick_direct_rdp_folder(window, cx))),
-                                    )
-                                    .child(
-                                        icon_btn("drdp-folder-open", IconName::ExternalLink, "Abrir la carpeta en esta PC", false, p)
-                                            .on_click(cx.listener(|this, _, _, cx| this.open_direct_rdp_folder(cx))),
-                                    ),
-                            )
-                        })
-                        .child(div().text_xs().text_color(rgb(p.faint)).child(client_hint))
-                        .when(!self.drdp_status.is_empty(), |d| {
-                            d.child(div().text_xs().text_color(rgb(p.warning)).child(self.drdp_status.clone()))
-                        })
-                        .child(footer),
-                ),
-        )
+        let card = form_card(IconName::AppWindow, "Conexión RDP directa", p)
+            .child(field("Nombre", true, Input::new(&self.drdp_name_in), p))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(field("Host o IP", false, Input::new(&self.drdp_host_in), p).flex_1())
+                    .child(field("Puerto", false, Input::new(&self.drdp_port_in), p).w(px(92.))),
+            )
+            .child(field("Usuario", true, Input::new(&self.drdp_user_in), p))
+            .child(self.render_group_picker(GroupFor::Direct, p, cx))
+            .child(
+                field("Contraseña", true, Input::new(&self.drdp_pw_in).mask_toggle(), p)
+                    .child(hint(if has_pw { "Guardada en esta PC, cifrada." } else { "Queda guardada en esta PC, cifrada." }, p)),
+            )
+            .child(options)
+            .when(self.drdp_share, |d| {
+                let folder = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(Input::new(&self.drdp_folder_in)))
+                    .child(
+                        icon_btn("drdp-folder-pick", IconName::FolderOpen, "Elegir carpeta…", false, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_direct_rdp_folder(window, cx))),
+                    )
+                    .child(
+                        icon_btn("drdp-folder-open", IconName::ExternalLink, "Abrir la carpeta en esta PC", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_direct_rdp_folder(cx))),
+                    );
+                d.child(field("Carpeta compartida", false, folder, p))
+            })
+            .when(!self.drdp_status.is_empty(), |d| {
+                d.child(div().text_xs().text_color(rgb(p.warning)).child(self.drdp_status.clone()))
+            })
+            .child(self.form_footer(delete, ready, p, cx));
+        Some(self.form_window(card, cx))
     }
 }

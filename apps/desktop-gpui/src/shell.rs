@@ -203,7 +203,7 @@ impl Client {
             self.service_popup = None;
             self.force_update_popup = None;
             cx.notify();
-        } else {
+        } else if !self.close_form(cx) {
             cx.propagate();
         }
     }
@@ -584,8 +584,10 @@ impl Client {
                             },
                         )))
                         .child(item("plus-assign", IconName::Hash, "Asignar equipo por ID o email").on_click(
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 this.plus_menu_open = false;
+                                this.reset_add_inputs(window, cx);
+                                this.assign_group = None;
                                 this.show_add_device_form = true;
                                 this.devices_filter = DevFilter::All;
                                 this.go(Page::Devices, cx);
@@ -2086,7 +2088,22 @@ impl Client {
         let groups_col = (!tree_mode).then(|| self.render_groups_column(cx));
 
         let content: AnyElement = if tree_mode {
-            self.render_device_tree(cx).into_any_element()
+            let form = self
+                .show_add_device_form
+                .then(|| div().px(px(20.)).pt_2().pb_3().child(card(p).p_4().child(self.render_add_inline(p, cx))));
+            let tree = self.render_device_tree(cx);
+            match form {
+                Some(f) => div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(f)
+                    .child(div().flex().flex_1().min_h_0().child(tree))
+                    .into_any_element(),
+                None => tree.into_any_element(),
+            }
         } else if self.page == Page::Agenda {
             div()
                 .id("agenda-scroll")
@@ -2110,7 +2127,8 @@ impl Client {
             self.render_device_list(cx).into_any_element()
         };
 
-        let drawer = if self.page == Page::Devices {
+        // El panel del equipo taparía los botones del formulario de asignar.
+        let drawer = if self.page == Page::Devices && !self.show_add_device_form {
             self.render_device_drawer(cx)
         } else {
             None
@@ -2277,45 +2295,15 @@ impl Client {
         }
 
         if self.show_add_device_form && self.auth.is_some() {
-            let target = self.assign_group;
-            let saved = if self.assign_email.read(cx).value().trim().is_empty() {
-                self.saved_as(&self.assign_conn_id.read(cx).value())
-            } else {
-                None
-            };
-            let notice = saved.map(|s| self.render_saved_notice(s, target, p, cx));
             list = list.child(
                 div().px(px(20.)).pb_3().child(
                     card(p)
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_3()
                         .p_3()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_group_list(cx)))
-                        .child(label_row(IconName::Hash, "Registrar o asignar un equipo por ID de conexión o email", p))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(Input::new(&self.assign_conn_id).flex_1())
-                                .child(Input::new(&self.assign_email).flex_1())
-                                .child(Input::new(&self.assign_alias).flex_1()),
-                        )
-                        .child(self.render_group_picker(p, cx))
-                        .child(self.render_new_password(p, cx))
-                        .children(notice)
-                        .children(self.render_add_error(p))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1())
-                                .child(
-                                    primary_btn("assign-dev-go", Some(IconName::Check), "Asignar", p)
-                                        .on_click(cx.listener(|this, _, window, cx| this.assign_device(window, cx))),
-                                ),
-                        ),
+                        .child(label_row(IconName::Hash, "Agregar un equipo por su ID, o cambiarle el dueño", p))
+                        .child(self.render_add_inline(p, cx)),
                 ),
             );
         }
@@ -3418,7 +3406,8 @@ impl Client {
     pub fn save_local_device(&mut self, group: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_add_computer_modal(group, window, cx);
         let (cid, host) = (self.local_connection_id.clone(), local_hostname());
-        self.assign_conn_id.update(cx, |st, cx| st.set_value(cid, window, cx));
+        self.assign_conn_id.update(cx, |st, cx| st.set_value(cid.clone(), window, cx));
+        self.sync_lookup(&cid, window, cx);
         self.assign_alias.update(cx, |st, cx| st.set_value(host, window, cx));
     }
 

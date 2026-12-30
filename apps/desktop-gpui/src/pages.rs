@@ -836,29 +836,7 @@ impl Client {
 
         if self.show_add_device_form {
             root = root.child(
-                workspace_panel("Registrar / Asignar equipo por ID de conexión o Email", p)
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(Input::new(&self.assign_conn_id).flex_1())
-                            .child(Input::new(&self.assign_email).flex_1())
-                            .child(Input::new(&self.assign_alias).flex_1()),
-                    )
-                    .child(self.render_group_picker(p, cx))
-                    .child(self.render_new_password(p, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                action_button("Registrar / Asignar", "assign-dev-go", p)
-                                    .id("assign-dev-go")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.assign_device(window, cx)
-                                    })),
-                            ),
-                    ),
+                workspace_panel("Agregar un equipo por su ID, o cambiarle el dueño", p).child(self.render_add_inline(p, cx)),
             );
         }
 
