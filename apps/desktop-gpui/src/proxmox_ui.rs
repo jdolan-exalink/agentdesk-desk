@@ -3,6 +3,7 @@
 //! (LXC, `pct enter`); el botón derecho enciende, apaga, reinicia o saca un snapshot.
 
 use crate::proxmox::{self, GuestKind, PowerAction, ProxmoxEntry, PveConn, PveGuest, PveInventory, PveRoute, PVE_COLOR};
+use crate::add_form::{field, form_card, hint};
 use crate::theme::Palette;
 use crate::ui::*;
 use crate::Client;
@@ -95,12 +96,12 @@ impl PveUi {
         };
         Self {
             edit: None,
-            name_in: mk(window, cx, "Nombre (ej. Proxmox oficina)", false),
-            host_in: mk(window, cx, "IP o nombre de un nodo", false),
+            name_in: mk(window, cx, "Ej.: Proxmox oficina", false),
+            host_in: mk(window, cx, "", false),
             port_in: mk(window, cx, "22", false),
             user_in: mk(window, cx, "root", false),
-            pw_in: mk(window, cx, "Contraseña del usuario del nodo", true),
-            devpw_in: mk(window, cx, "Contraseña de acceso de AgentDesk del nodo", true),
+            pw_in: mk(window, cx, "", true),
+            devpw_in: mk(window, cx, "", true),
             snap_in: mk(window, cx, "Nombre del snapshot", false),
             via_agent: true,
             agent_device: None,
@@ -154,7 +155,7 @@ impl Client {
         set(&self.pve.devpw_in.clone(), String::new(), window, cx);
         self.pve.pw_in.update(cx, |st, cx| {
             st.set_placeholder(
-                if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "Contraseña del usuario del nodo" },
+                if has_pw { "●●●●●●●●  guardada · escribí otra para cambiarla" } else { "" },
                 window,
                 cx,
             )
@@ -181,7 +182,7 @@ impl Client {
             .unwrap_or_else(|| "equipo".into())
     }
 
-    fn save_pve(&mut self, connect: bool, cx: &mut Context<Self>) {
+    pub(crate) fn save_pve(&mut self, connect: bool, cx: &mut Context<Self>) {
         let Some(id) = self.pve.edit else { return };
         let user = self.pve.user_in.read(cx).value().trim().to_string();
         let user = if user.is_empty() { "root".to_string() } else { user };
@@ -1405,7 +1406,6 @@ impl Client {
 
     fn render_pve_dialog(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let id = self.pve.edit?;
-        let (back, card) = self.modal("pve-dialog", 480., p, cx, |this| this.pve.edit = None);
         let via_agent = self.pve.via_agent;
         let seg_btn = |key: &'static str, icon: IconName, label: &'static str, on: bool| {
             div()
@@ -1480,68 +1480,35 @@ impl Client {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(div().text_xs().font_semibold().text_color(rgb(p.muted)).child("Nodo con el agente de AgentDesk"))
-                .child(list)
+                .child(field("Nodo con el agente de AgentDesk", false, list, p))
                 .when(needs_devpw, |d| {
-                    d.child(Input::new(&self.pve.devpw_in).mask_toggle().prefix(Icon::new(IconName::KeyRound).size(px(15.))))
+                    d.child(field("Contraseña de acceso del nodo", false, Input::new(&self.pve.devpw_in).mask_toggle(), p))
                 })
                 .into_any_element()
         } else {
             div()
                 .flex()
-                .gap(px(8.))
-                .child(div().flex_1().child(Input::new(&self.pve.host_in).prefix(Icon::new(IconName::Globe).size(px(15.)))))
-                .child(div().w(px(84.)).child(Input::new(&self.pve.port_in).prefix(Icon::new(IconName::Hash).size(px(14.)))))
+                .gap(px(10.))
+                .child(field("Host o IP de un nodo", false, Input::new(&self.pve.host_in), p).flex_1())
+                .child(field("Puerto", false, Input::new(&self.pve.port_in), p).w(px(92.)))
                 .into_any_element()
         };
-        Some(
-            back.child(
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(header_row(
-                            IconName::Server,
-                            if id.is_some() { "Proxmox" } else { "Registrar Proxmox" },
-                            "Un nodo o un cluster: desde cualquier nodo se ven todos",
-                            p,
-                        ))
-                        .child(icon_btn_sm("pve-close", IconName::X, "Cerrar", false, p).on_click(cx.listener(|this, _, _, cx| {
-                            this.pve.edit = None;
-                            cx.notify();
-                        }))),
-                )
-                .child(Input::new(&self.pve.name_in).prefix(Icon::new(IconName::Tag).size(px(15.))))
-                .child(route)
-                .child(target)
-                .child(Input::new(&self.pve.user_in).prefix(Icon::new(IconName::User).size(px(15.))))
-                .child(Input::new(&self.pve.pw_in).mask_toggle().prefix(Icon::new(IconName::Lock).size(px(15.))))
-                .child(div().text_xs().text_color(rgb(p.faint)).child(
-                    "Usuario SSH del nodo (root, o uno con sudo sin contraseña). La contraseña se guarda cifrada en esta PC. \
-                     Sin contraseña se usa tu clave SSH (~/.ssh/id_ed25519).",
-                ))
-                .when(!self.pve.status.is_empty(), |d| d.child(div().text_xs().text_color(rgb(p.warning)).child(self.pve.status.clone())))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pt(px(4.))
-                        .when_some(id, |d, id| {
-                            d.child(ghost_btn("pve-del", Some(IconName::Trash), "Quitar", p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_pve(id, cx)
-                            })))
-                        })
-                        .child(div().flex_1())
-                        .child(ghost_btn("pve-save", None, "Guardar", p).on_click(cx.listener(|this, _, _, cx| this.save_pve(false, cx))))
-                        .child(
-                            primary_btn("pve-connect", Some(IconName::RefreshCw), "Guardar y conectar", p)
-                                .on_click(cx.listener(|this, _, _, cx| this.save_pve(true, cx))),
-                        ),
-                ),
-            ),
-        )
+        let delete = id.map(|id| {
+            ghost_btn("pve-del", Some(IconName::Trash), "Quitar", p).on_click(cx.listener(move |this, _, _, cx| this.delete_pve(id, cx)))
+        });
+        let ready = if via_agent { self.pve.agent_device.is_some() } else { !self.pve.host_in.read(cx).value().trim().is_empty() };
+        let card = form_card(IconName::Server, "Proxmox", p)
+            .child(field("Nombre", true, Input::new(&self.pve.name_in), p))
+            .child(field("Cómo llegar", false, route, p))
+            .child(target)
+            .child(field("Usuario", false, Input::new(&self.pve.user_in), p).child(hint("root, o uno con sudo sin contraseña.", p)))
+            .child(
+                field("Contraseña", true, Input::new(&self.pve.pw_in).mask_toggle(), p)
+                    .child(hint("Queda guardada en esta PC, cifrada. Vacía: se usa tu clave SSH.", p)),
+            )
+            .when(!self.pve.status.is_empty(), |d| d.child(div().text_xs().text_color(rgb(p.warning)).child(self.pve.status.clone())))
+            .child(self.form_footer(delete, ready, p, cx));
+        Some(self.form_window(card, cx))
     }
 }
 

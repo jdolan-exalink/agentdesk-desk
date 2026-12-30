@@ -6,7 +6,8 @@
 //! terminal con `ssh -p <puerto> usuario@127.0.0.1`. Funciona detrás de NAT y
 //! sin abrir puertos; el tráfico SSH ya va cifrado de punta a punta.
 
-use crate::ai_config::{drop_btn, drop_item, drop_list, field_label};
+use crate::add_form::{field, form_card, hint, GroupFor};
+use crate::ai_config::field_label;
 use crate::theme::Palette;
 use crate::ui::*;
 use crate::Client;
@@ -934,7 +935,8 @@ impl Client {
     }
 
     /// Abre el popup del comando de instalación (grupo destino opcional).
-    pub fn open_agent_install(&mut self, group_id: Option<Uuid>, cx: &mut Context<Self>) {
+    pub fn open_agent_install(&mut self, group_id: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_add_inputs(window, cx);
         self.agent_install_open = true;
         self.agent_install = None;
         self.agent_install_status.clear();
@@ -964,64 +966,6 @@ impl Client {
         .detach();
     }
 
-    /// Agrega a la carpeta elegida un servidor que ya tiene el agente (por su ID).
-    fn assign_linux_by_id(&mut self, cx: &mut Context<Self>) {
-        let Some(auth) = &self.auth else { return };
-        let cid = self.agent_assign_id_in.read(cx).value().trim().to_string();
-        if cid.is_empty() {
-            self.agent_install_status = "Escribí el ID que muestra el servidor (agentdesk-agent id).".into();
-            cx.notify();
-            return;
-        }
-        if let Some(s) = self.saved_as(&cid) {
-            self.agent_install_status = s.message();
-            cx.notify();
-            return;
-        }
-        let gid = self.agent_install_group;
-        let base = self.base_url(cx);
-        let tok = auth.token.clone();
-        self.agent_install_status = "Agregando…".into();
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let r = reqwest::blocking::Client::new()
-                        .post(format!("{base}/api/v1/devices/assign"))
-                        .bearer_auth(tok)
-                        .json(&serde_json::json!({ "connection_id": cid, "group_id": gid }))
-                        .send()
-                        .map_err(|e| e.to_string())?;
-                    if r.status().is_success() {
-                        Ok(())
-                    } else {
-                        let body = r.text().unwrap_or_default();
-                        Err(serde_json::from_str::<serde_json::Value>(&body)
-                            .ok()
-                            .and_then(|v| v.get("error")?.as_str().map(str::to_owned))
-                            .unwrap_or(body))
-                    }
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                match res {
-                    Ok(()) => {
-                        this.agent_install_status = "Servidor agregado a la carpeta.".into();
-                        if let Some(g) = gid {
-                            this.expanded_groups.insert(g);
-                        }
-                        this.load_devices(cx);
-                    }
-                    Err(e) => this.agent_install_status = format!("No se pudo agregar: {e}"),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn new_servers(&self) -> Vec<agentdesk_protocol::DeviceDto> {
         self.devices
             .iter()
@@ -1030,7 +974,7 @@ impl Client {
             .collect()
     }
 
-    fn request_agent_install(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn request_agent_install(&mut self, cx: &mut Context<Self>) {
         let Some(auth) = &self.auth else { return };
         let base = self.base_url(cx);
         let tok = auth.token.clone();
@@ -1077,137 +1021,43 @@ impl Client {
             return None;
         }
         let cmd = self.agent_install.as_ref().map(|r| r.curl.clone());
-        let group_name = self
-            .agent_install_group
-            .and_then(|g| self.groups.iter().find(|x| x.id == g))
-            .map(|g| g.name.clone())
-            .unwrap_or_else(|| "Sin grupo".into());
         let new_servers = self.new_servers();
-        let waiting = new_servers.is_empty() && self.agent_install.as_ref().is_some_and(|r| r.available);
-        let drop_open = self.agent_install_group_drop;
-        let mut groups_list = None;
-        if drop_open {
-            let mut l = drop_list("ai-grp-list", 180., p).child(
-                drop_item("ai-grp-none", "Sin grupo", self.agent_install_group.is_none(), p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.agent_install_group = None;
-                        this.agent_install_group_drop = false;
-                        this.request_agent_install(cx);
+        let code = self.agent_assign_id_in.read(cx).value().to_string();
+        let on = self.can_add(&code);
+        let line = || div().flex_1().h(px(1.)).bg(rgb(p.border));
+        let command = div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(rgb(p.raised))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(MONO)
+                    .text_xs()
+                    .text_color(rgb(p.text))
+                    .child(cmd.clone().unwrap_or_else(|| "…".into())),
+            )
+            .when_some(cmd, |d, c| {
+                d.child(icon_btn_sm("agi-copy", IconName::Copy, "Copiar comando", false, p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(c.clone()));
+                        this.agent_install_status = "Comando copiado.".into();
+                        cx.notify();
                     },
-                )),
-            );
-            for g in self.groups.clone() {
-                let gid = g.id;
-                l = l.child(
-                    drop_item(SharedString::from(format!("ai-grp-{gid}")), g.name.clone(), self.agent_install_group == Some(gid), p)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.agent_install_group = Some(gid);
-                            this.agent_install_group_drop = false;
-                            this.request_agent_install(cx);
-                        })),
-                );
-            }
-            groups_list = Some(l);
-        }
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x0000_0066))
-                .child(
-                    div()
-                        .id("agent-install-popup")
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .w(px(560.))
-                        .p(px(20.))
-                        .rounded(px(14.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.panel))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Icon::new(IconName::SquareTerminal).size(px(18.)).text_color(rgb(p.accent)))
-                                .child(div().flex_1().text_base().font_semibold().child("Agregar servidor Linux"))
-                                .child(icon_btn_sm("agi-close", IconName::X, "Cerrar", false, p).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.agent_install_open = false;
-                                        cx.notify();
-                                    },
-                                ))),
-                        )
-                        .child(div().text_xs().text_color(rgb(p.muted)).child(
-                            "Pegá este comando en el servidor (Debian, Ubuntu, RHEL, Rocky, Alpine con systemd…). Instala el agente como servicio: estado, métricas, logs con IA, comandos y SSH sin abrir puertos.",
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.))
-                                .child(field_label("Grupo", p))
-                                .child(
-                                    drop_btn("agi-group", IconName::Folder, group_name, drop_open, p).on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.agent_install_group_drop = !this.agent_install_group_drop;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                        )
-                        .when_some(groups_list, |d, l| d.child(l))
-                        .child(
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap_2()
-                                .p(px(12.))
-                                .rounded(px(10.))
-                                .bg(rgb(p.raised))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(MONO)
-                                        .text_xs()
-                                        .text_color(rgb(p.text))
-                                        .child(cmd.clone().unwrap_or_else(|| "…".into())),
-                                )
-                                .when_some(cmd, |d, c| {
-                                    d.child(icon_btn_sm("agi-copy", IconName::Copy, "Copiar comando", false, p).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(c.clone()));
-                                            this.agent_install_status = "Comando copiado".into();
-                                            cx.notify();
-                                        }),
-                                    ))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.))
-                                .child(field_label("¿Ya está instalado? Agregalo por su ID a la carpeta elegida", p))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(Input::new(&self.agent_assign_id_in).flex_1().min_w_0())
-                                        .child(ghost_btn("agi-assign", Some(IconName::FolderInput), "Agregar", p).on_click(
-                                            cx.listener(|this, _, _, cx| this.assign_linux_by_id(cx)),
-                                        )),
-                                ),
-                        )
-                        .children(new_servers.into_iter().map(|d| {
+                )))
+            });
+        let card = form_card(IconName::Server, "Agregar servidor Linux", p)
+            .w(px(540.))
+            .child(self.render_group_picker(GroupFor::Linux, p, cx))
+            .child(
+                field("Sin el agente: pegá esto en el servidor", false, command, p)
+                    .child(hint(format!("Cuando termine, el servidor aparece acá solo. {}", self.agent_install_status), p)),
+            )
+            .children(new_servers.into_iter().map(|d| {
                             let did = d.id;
                             div()
                                 .flex()
@@ -1233,34 +1083,22 @@ impl Client {
                                     }),
                                 ))
                         }))
-                        .when(waiting, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(rgb(p.muted))
-                                    .child(Icon::new(IconName::LoaderCircle).size(px(14.)))
-                                    .child("Esperando que el servidor se conecte… aparece acá solo cuando termine el comando."),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().text_xs().text_color(rgb(p.faint)).child(self.agent_install_status.clone()))
-                                .child(primary_btn("agi-done", Some(IconName::Check), "Listo", p).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.agent_install_open = false;
-                                        this.load_devices(cx);
-                                        cx.notify();
-                                    },
-                                ))),
-                        ),
-                ),
-        )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(line())
+                    .child("o, si ya tiene el agente")
+                    .child(line()),
+            )
+            .child(field("ID del servidor", false, Input::new(&self.agent_assign_id_in), p).child(self.render_id_status(&code, p, cx)))
+            .child(self.render_new_password("Contraseña de acceso", p, cx))
+            .children(self.render_add_error(p))
+            .child(self.form_footer(None, on, p, cx));
+        Some(self.form_window(card, cx))
     }
 }
 

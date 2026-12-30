@@ -95,6 +95,22 @@ pub(crate) fn drop_list(id: impl Into<ElementId>, max_h: f32, p: Palette) -> Scr
         .shadow_sm()
 }
 
+/// Lista que flota debajo de su botón, sin empujar ni agrandar el formulario. Va dentro de un
+/// contenedor `relative()` junto a un `drop_btn`.
+pub(crate) fn drop_float(list: impl IntoElement) -> Deferred {
+    deferred(
+        div()
+            .absolute()
+            .top(px(38.))
+            .left_0()
+            .right_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(list),
+    )
+    .with_priority(1)
+}
+
 pub(crate) fn drop_item(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
