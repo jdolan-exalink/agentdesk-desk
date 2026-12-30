@@ -6,7 +6,7 @@
 //! terminal con `ssh -p <puerto> usuario@127.0.0.1`. Funciona detrás de NAT y
 //! sin abrir puertos; el tráfico SSH ya va cifrado de punta a punta.
 
-use crate::ai_config::{drop_btn, drop_item, drop_list, field_label};
+use crate::ai_config::{drop_btn, drop_float, drop_item, drop_list, field_label};
 use crate::theme::Palette;
 use crate::ui::*;
 use crate::Client;
@@ -1119,6 +1119,7 @@ impl Client {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x0000_0066))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_group_list(cx)))
                 .child(
                     div()
                         .id("agent-install-popup")
@@ -1156,15 +1157,19 @@ impl Client {
                                 .gap(px(5.))
                                 .child(field_label("Grupo", p))
                                 .child(
-                                    drop_btn("agi-group", IconName::Folder, group_name, drop_open, p).on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.agent_install_group_drop = !this.agent_install_group_drop;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    div()
+                                        .relative()
+                                        .child(
+                                            drop_btn("agi-group", IconName::Folder, group_name, drop_open, p)
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.agent_install_group_drop = !this.agent_install_group_drop;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .children(groups_list.map(drop_float)),
                                 ),
                         )
-                        .when_some(groups_list, |d, l| d.child(l))
                         .child(
                             div()
                                 .flex()

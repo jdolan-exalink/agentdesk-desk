@@ -7860,13 +7860,6 @@ impl Client {
         let target_gid = self.assign_group;
         let saved = self.saved_as(&self.assign_conn_id.read(cx).value());
         let notice = saved.map(|s| self.render_saved_notice(s, target_gid, p, cx));
-        let candidates: Vec<_> = self
-            .devices
-            .iter()
-            .filter(|d| d.group_id != target_gid)
-            .take(8)
-            .cloned()
-            .collect();
 
         Some(
             div()
@@ -7876,6 +7869,8 @@ impl Client {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x00000088))
+                // Un clic afuera de la lista de grupos la cierra (la lista y su botón lo frenan).
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_group_list(cx)))
                 .child(
                     div()
                         .flex()
@@ -7914,43 +7909,7 @@ impl Client {
                                             this.assign_device(window, cx);
                                         })),
                                 ),
-                        )
-                        .when(!candidates.is_empty(), |this| {
-                            this.child(div().my_1().h(px(1.)).bg(rgb(p.border)))
-                                .child(div().text_xs().font_semibold().text_color(rgb(p.muted)).child("O MOVÉ UN EQUIPO EXISTENTE AL GRUPO"))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .max_h(px(190.))
-                                        .overflow_y_scrollbar()
-                                        .children(candidates.into_iter().map(|d| {
-                                            let did = d.id;
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .px_3()
-                                                .py(px(6.))
-                                                .rounded_md()
-                                                .bg(rgb(p.raised))
-                                                .text_xs()
-                                                .child(format!("{} · {} ({})", d.hostname, d.public_code, d.status))
-                                                .child(
-                                                    action_button("Agregar", SharedString::from(format!("mv-cand-{did}")), p)
-                                                        .id(SharedString::from(format!("mv-cand-{did}")))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.add_computer_modal_group = None;
-                                                            if let Some(g) = target_gid {
-                                                                this.expanded_groups.insert(g);
-                                                            }
-                                                            this.move_device_to_group(did, target_gid, cx);
-                                                        })),
-                                                )
-                                        })),
-                                )
-                        }),
+                        ),
                 ),
         )
     }
@@ -8995,6 +8954,11 @@ impl Client {
             "adddup" => {
                 self.add_computer_modal_group = Some(Some(Uuid::from_u128(1)));
                 self.assign_group = Some(Uuid::from_u128(1));
+            }
+            // «Agregar equipo» con la lista de grupos abierta.
+            "addgroup" => {
+                self.add_computer_modal_group = Some(None);
+                self.assign_group_drop = true;
             }
             // Agregar compacto.
             "addhub" => self.add_hub = Some(Some(Uuid::from_u128(1))),

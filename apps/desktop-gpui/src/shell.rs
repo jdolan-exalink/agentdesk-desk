@@ -2291,6 +2291,7 @@ impl Client {
                         .flex_col()
                         .gap_2()
                         .p_3()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_group_list(cx)))
                         .child(label_row(IconName::Hash, "Registrar o asignar un equipo por ID de conexión o email", p))
                         .child(
                             div()

@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use uuid::Uuid;
 
-use crate::ai_config::{drop_btn, drop_item, drop_list, field_label};
+use crate::ai_config::{drop_btn, drop_float, drop_item, drop_list, field_label};
 use crate::config::normalize_conn_code;
 use crate::shell::MY_DEVICES;
 use crate::theme::Palette;
@@ -240,11 +240,28 @@ impl Client {
             .flex_col()
             .gap_1()
             .child(field_label("Grupo", p))
-            .child(drop_btn("assign-grp", IconName::Folder, label, self.assign_group_drop, p).on_click(cx.listener(|this, _, _, cx| {
-                this.assign_group_drop = !this.assign_group_drop;
-                cx.notify();
-            })))
-            .children(list)
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        drop_btn("assign-grp", IconName::Folder, label, self.assign_group_drop, p)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.assign_group_drop = !this.assign_group_drop;
+                                cx.notify();
+                            })),
+                    )
+                    .children(list.map(drop_float)),
+            )
+    }
+
+    /// Cierra la lista de grupos de los formularios de alta, si está abierta.
+    pub(crate) fn close_group_list(&mut self, cx: &mut Context<Self>) {
+        if self.assign_group_drop || self.agent_install_group_drop {
+            self.assign_group_drop = false;
+            self.agent_install_group_drop = false;
+            cx.notify();
+        }
     }
 
     /// Campo de contraseña de los formularios de alta, con la ayuda según el equipo.
