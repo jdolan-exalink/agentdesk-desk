@@ -2537,6 +2537,11 @@ async fn run_ssh(
             format!("Ingresá la contraseña de {}.", l.user)
         }));
     }
+    // Mientras esté conectada la consola, el servidor no se suspende (escritorios Linux con
+    // suspensión por inactividad: GNOME no cuenta las sesiones SSH como actividad).
+    // El canal se guarda acá (no en una tarea aparte): comparte el emisor de la conexión y la
+    // mantendría viva después de cerrar la pestaña.
+    let _keep_awake = if l.command.is_none() { keep_remote_awake(&session).await } else { None };
     // 3) Una consola (canal con pty y tmux) por subpestaña, todas en esta conexión.
     let mut panes = panes;
     if l.persist.adopt {
@@ -2670,6 +2675,19 @@ enum PaneCmd {
     Data(Vec<u8>),
     Resize(u32, u32),
     Close,
+}
+
+/// Comando remoto que bloquea la suspensión y el reposo por inactividad (logind) mientras su
+/// entrada siga abierta: `cat` termina con EOF cuando se cierra el canal o se cae la conexión, y
+/// con él el bloqueo. Sin systemd-inhibit (otro sistema, equipo de red) no hace nada.
+pub(crate) const KEEP_AWAKE_CMD: &str = "command -v systemd-inhibit >/dev/null 2>&1 && exec systemd-inhibit --what=sleep:idle --who=AgentDesk --why='Sesión SSH de AgentDesk' --mode=block cat >/dev/null 2>&1";
+
+/// Abre un canal aparte con [`KEEP_AWAKE_CMD`]; quien lo recibe lo guarda mientras dure la
+/// conexión. No manda salida (todo va a /dev/null). Si falla, la consola sigue igual.
+async fn keep_remote_awake(session: &russh::client::Handle<Handler>) -> Option<russh::Channel<russh::client::Msg>> {
+    let ch = tokio::time::timeout(Duration::from_secs(5), session.channel_open_session()).await.ok()?.ok()?;
+    ch.exec(false, KEEP_AWAKE_CMD).await.ok()?;
+    Some(ch)
 }
 
 /// Abre el canal de una consola: pty y la sesión persistente de tmux `key` (sin clave, el

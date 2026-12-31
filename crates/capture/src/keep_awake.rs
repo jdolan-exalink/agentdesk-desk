@@ -8,7 +8,10 @@
 //!   Aparece en `powercfg /requests` con el motivo. Funciona también desde un servicio.
 //! - macOS: proceso `caffeinate -d -i -m -w <pid>`; si AgentDesk muere, caffeinate termina solo.
 //! - Linux: `systemd-inhibit --what=sleep:idle` (logind) envolviendo `tail --pid=<pid>`, en su
-//!   propio grupo de procesos; si AgentDesk muere, el inhibidor se libera solo.
+//!   propio grupo de procesos; si AgentDesk muere, el inhibidor se libera solo. Además, si el
+//!   proceso corre dentro de la sesión gráfica, pide al escritorio (GNOME/KDE, por el bus de
+//!   sesión) que no apague la pantalla ni suspenda: logind solo no frena el apagado de pantalla
+//!   de GNOME. Ese pedido vive lo que la conexión D-Bus de un hilo propio.
 //!
 //! Todo es "best effort": si el mecanismo no existe, se registra y la sesión sigue igual.
 
@@ -17,6 +20,9 @@ pub struct KeepAwake {
     request: Option<windows::Win32::Foundation::HANDLE>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     child: Option<std::process::Child>,
+    /// Inhibición del escritorio (bus de sesión); al soltarse termina el hilo y se libera.
+    #[cfg(target_os = "linux")]
+    session: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl KeepAwake {
@@ -33,9 +39,13 @@ impl KeepAwake {
         {
             return self.request.is_some();
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             return self.child.is_some();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return self.child.is_some() || self.session.is_some();
         }
         #[allow(unreachable_code)]
         false
@@ -121,13 +131,14 @@ impl KeepAwake {
             // Grupo propio: al soltar matamos systemd-inhibit y tail juntos.
             .process_group(0)
             .spawn();
-        match child {
-            Ok(c) => Self { child: Some(c) },
+        let child = match child {
+            Ok(c) => Some(c),
             Err(e) => {
                 tracing::warn!(error = %e, "keep-awake: systemd-inhibit no disponible");
-                Self { child: None }
+                None
             }
-        }
+        };
+        Self { child, session: desktop_inhibit(reason) }
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -151,6 +162,10 @@ impl Drop for KeepAwake {
             agentdesk_protocol::telemetry::tlog("host", "keep-awake OFF: energía normal");
         }
         #[cfg(target_os = "linux")]
+        if let Some(tx) = self.session.take() {
+            let _ = tx.send(());
+        }
+        #[cfg(target_os = "linux")]
         if let Some(mut child) = self.child.take() {
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGTERM);
@@ -165,6 +180,64 @@ impl Drop for KeepAwake {
             agentdesk_protocol::telemetry::tlog("host", "keep-awake OFF: energía normal");
         }
     }
+}
+
+/// Pide al escritorio (bus de sesión) que no apague la pantalla ni suspenda mientras dure la
+/// sesión: `org.gnome.SessionManager.Inhibit` (GNOME) y `org.freedesktop.ScreenSaver.Inhibit`
+/// (KDE, XFCE, Cinnamon…). Ambos se liberan solos cuando se cierra la conexión D-Bus, que vive
+/// en un hilo propio hasta que se suelta el guard (o muere el proceso). Sin bus de sesión (el
+/// agente como servicio de root) no hace nada.
+#[cfg(target_os = "linux")]
+fn desktop_inhibit(reason: &str) -> Option<std::sync::mpsc::Sender<()>> {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS")?;
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let reason = reason.to_string();
+    std::thread::Builder::new()
+        .name("keep-awake-dbus".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                return;
+            };
+            let conn = rt.block_on(async {
+                let t = std::time::Duration::from_secs(3);
+                let conn = tokio::time::timeout(t, zbus::Connection::session()).await.ok()?.ok()?;
+                // 4 = suspender, 8 = inactividad (pantalla en reposo).
+                let gnome = tokio::time::timeout(
+                    t,
+                    conn.call_method(
+                        Some("org.gnome.SessionManager"),
+                        "/org/gnome/SessionManager",
+                        Some("org.gnome.SessionManager"),
+                        "Inhibit",
+                        &("AgentDesk", 0u32, reason.as_str(), 12u32),
+                    ),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                let fdo = tokio::time::timeout(
+                    t,
+                    conn.call_method(
+                        Some("org.freedesktop.ScreenSaver"),
+                        "/org/freedesktop/ScreenSaver",
+                        Some("org.freedesktop.ScreenSaver"),
+                        "Inhibit",
+                        &("AgentDesk", reason.as_str()),
+                    ),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                tracing::info!(gnome, freedesktop = fdo, "keep-awake: inhibición del escritorio");
+                (gnome || fdo).then_some(conn)
+            });
+            if conn.is_some() {
+                // Hasta que se suelte el guard (envío o Sender descartado).
+                let _ = rx.recv();
+            }
+            drop(conn);
+        })
+        .ok()?;
+    // No se espera al hilo: la captura arranca sin demora aunque el bus tarde en responder.
+    Some(tx)
 }
 
 #[cfg(test)]
