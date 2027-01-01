@@ -4,7 +4,7 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
-## Sin publicar
+## 0.4.33 — 2027-01-01
 
 - Web: la lista de Dispositivos ocupa toda la ventana, sin el recuadro ni los márgenes, en la compu, el iPad y el celular. Al desplazar se mueve solo la lista.
 - Web: «Configuración general», en el menú de tu cuenta, con un botón para instalar AgentDesk en el dispositivo que estás usando. Si el navegador no deja instalar con un botón (iPad, iPhone, Safari, Firefox), muestra los pasos.
