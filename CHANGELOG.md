@@ -4,6 +4,11 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## Sin publicar
+
+- Web: la lista de Dispositivos ocupa toda la ventana, sin el recuadro ni los márgenes, en la compu, el iPad y el celular. Al desplazar se mueve solo la lista.
+- Web en el celular: la barra de arriba ya no queda cortada, y en Inicio se vuelven a ver los contadores y Recientes.
+
 ## 0.4.32 — 2026-12-30
 
 - Formularios para agregar rediseñados, todos iguales: equipo, servidor Linux, SSH, RDP, Proxmox y contacto. Cada campo tiene su nombre siempre a la vista, y Cancelar, «Agregar y conectar» y Agregar quedan abajo. También en la consola web, en la compu y en el celular.
