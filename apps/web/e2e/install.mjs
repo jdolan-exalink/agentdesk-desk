@@ -89,6 +89,48 @@ try {
   check(info.m.display === 'standalone', 'el manifiesto abre como app');
   check('/login'.startsWith(info.m.scope), 'el inicio de sesión queda dentro de la app');
   check(info.w === 180 && info.h === 180 && info.opaque, 'ícono de iPad de 180 px y sin transparencia');
+
+  // Configuración general, en el menú de la cuenta: instalar desde cualquier dispositivo.
+  const config = async (page) => { await page.click('#rail-avatar'); await page.click('#acc-config'); await page.waitForSelector('#config-dialog[open]'); };
+  const shot = (page, n) => process.env.SHOTS && page.screenshot({ path: path.join(process.env.SHOTS, `config-${n}.png`) });
+  const FF = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
+  const NO = { platform: 'Win32', points: 0, standalone: undefined };
+
+  for (const [name, dev, platform] of [['compu', { viewport: { width: 1280, height: 800 } }, 'Win32'], ['Android', devices['Pixel 7'], 'Linux armv8l']]) {
+    const page = await open(dev, { platform, points: 0, standalone: undefined });
+    await page.evaluate(() => {
+      const e = new Event('beforeinstallprompt', { cancelable: true });
+      e.prompt = () => { window.asked = (window.asked || 0) + 1; };
+      window.dispatchEvent(e);
+    });
+    await config(page);
+    await shot(page, name);
+    await page.click('#cfg-install');
+    check(await page.evaluate(() => window.asked) === 1, `${name}: Instalar abre la instalación del navegador`);
+    await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
+    check(!(await page.isVisible('#cfg-install')) && /Ya está instalado/.test(await page.textContent('#cfg-install-text')), `${name}: después dice que ya está instalado`);
+    check(page.errors.length === 0, `${name}: sin errores ni avisos de CSP ${page.errors.join(' | ')}`);
+    await page.context().close();
+  }
+
+  const fire = await open({ viewport: { width: 1280, height: 800 }, userAgent: FF }, NO);
+  await config(fire);
+  await fire.click('#cfg-install');
+  check(/Chrome o Edge/.test(await fire.textContent('#steps-other')) && !(await fire.isVisible('#steps-ios')), 'sin aviso del navegador: explica cómo instalarla');
+  await shot(fire, 'pasos');
+  check(fire.errors.length === 0, `pasos: sin errores ni avisos de CSP ${fire.errors.join(' | ')}`);
+  await fire.context().close();
+
+  const pad = await open(ipad, { platform: 'MacIntel', points: 5, standalone: false });
+  await config(pad);
+  await pad.click('#cfg-install');
+  check(await pad.isVisible('#steps-ios') && !(await pad.isVisible('#steps-other')), 'iPad: Instalar muestra los pasos de Compartir');
+  await pad.context().close();
+
+  const padApp = await open(ipad, { platform: 'MacIntel', points: 5, standalone: true });
+  await config(padApp);
+  check(!(await padApp.isVisible('#cfg-install')), 'iPad ya instalado: no ofrece instalar');
+  await padApp.context().close();
   console.log('Todo OK');
 } catch (e) {
   console.error('FALLÓ:', e.message);
