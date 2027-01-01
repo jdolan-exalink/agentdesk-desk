@@ -356,7 +356,7 @@ try {
   const tpage = await tech.newPage();
   await tpage.goto(`http://127.0.0.1:${port}/app/cliente/`);
   await tpage.waitForSelector('.trow.dev');
-  check(await tpage.isVisible('#rail .rail-btn[href="/app#tickets"]') && !(await tpage.isVisible('#rail-admin')), 'un técnico ve el mismo riel sin la administración');
+  check(await tpage.isVisible('#rail .rail-btn[data-page="soporte"]') && !(await tpage.isVisible('#rail-admin')), 'un técnico ve el mismo riel sin la administración');
   await tech.close();
 
   check(csp.length === 0, csp.length ? 'violaciones de CSP: ' + csp.join('\n') : 'sin violaciones de la CSP');

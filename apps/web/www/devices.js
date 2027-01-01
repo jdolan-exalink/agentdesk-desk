@@ -321,6 +321,7 @@ export class Devices {
     setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]') && !document.querySelector('.menu-layer')) this.load(); }, 30000);
   }
 
+  icon(d) { return deviceIcon(d); }
   byId(id) { return this.devices.find((d) => d.id === id); }
   saveCollapsed() { store.set('collapsed', [...this.collapsed]); }
   toggle(key) { this.collapsed.has(key) ? this.collapsed.delete(key) : this.collapsed.add(key); this.saveCollapsed(); this.render(); }

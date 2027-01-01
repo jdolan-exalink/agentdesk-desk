@@ -67,6 +67,26 @@ try {
     await page.waitForSelector('#inicio:not([hidden])');
     const pad = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.home-grid')).paddingLeft));
     check(pad >= 14, `${name}: Inicio conserva sus tarjetas y márgenes`);
+    // Soporte, IA e Informes: también de borde a borde y sin desplazamiento horizontal.
+    await page.route(/\/api\/v1\/(tickets|kb|sessions|scripts|script-runs|script-schedules|alerts\/feed|automation\/brief)(\?|$)/, (r) => r.fulfill({ json: r.request().url().includes('brief') ? { items: [], ai_summary: '' } : [] }));
+    for (const id of ['soporte', 'ia', 'informes']) {
+      await page.click(`.rail-btn[data-page="${id}"]`);
+      await page.waitForSelector(`#${id} .tab.on`);
+      const g = await page.evaluate((sel) => {
+        const d = document.getElementById(sel).getBoundingClientRect(); const rail = document.getElementById('rail').getBoundingClientRect();
+        const bottom = rail.width > rail.height;
+        return [d.left - (bottom ? 0 : rail.right), d.top - document.querySelector('.top').getBoundingClientRect().bottom, innerWidth - d.right, (bottom ? rail.top : innerHeight) - d.bottom, document.documentElement.scrollWidth - innerWidth];
+      }, id);
+      check(g.every((x) => Math.abs(x) < 1), `${name}: ${id} llega a los bordes (${g.map(Math.round)})`);
+    }
+    // La contraseña mala de un equipo (401) se avisa ahí: no es una sesión vencida.
+    await page.route('**/devices/*/report', (r) => r.fulfill({ status: 403, json: { error: 'device_locked: ingresá su contraseña' } }));
+    await page.route('**/devices/*/unlock', (r) => r.fulfill({ status: 401, json: { error: 'Contraseña del equipo incorrecta' } }));
+    await page.click('#rep-list .item');
+    await page.fill('.lock [type=password]', 'mala');
+    await page.click('.lock .btn');
+    await page.waitForSelector('.lock .bad-note:not([hidden])');
+    check((await page.textContent('.lock .bad-note')) === 'Contraseña del equipo incorrecta', `${name}: la contraseña mala de un equipo se avisa sin cerrar la sesión`);
     await ctx.close();
   }
 } catch (e) {

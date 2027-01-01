@@ -10,6 +10,9 @@
 import init, { WebSession } from './pkg/agentdesk_web_core.js';
 import { Keyboard } from './keys.js';
 import { Devices, rememberRecent, isAdminRole } from './devices.js';
+import { Support } from './support.js';
+import { Automation } from './ia.js';
+import { Reports } from './reports.js';
 import { openSsh } from './ssh.js';
 import { Files, dropped } from './files.js';
 import { Extras } from './extras.js';
@@ -178,10 +181,17 @@ async function loadAccount() {
   window.addEventListener('hashchange', route);
   route();
   try { await devices.load(); } catch (e) { toast(e.message || String(e), true); }
+  // Estas páginas nombran los equipos como en la agenda: arrancan con la lista ya cargada.
+  const ctx = { me, toast, isAdmin: isAdminRole(me.role), connect: openSessionWindow, devices: () => devices };
+  views = { soporte: new Support(ctx), ia: new Automation(ctx), informes: new Reports(ctx) };
+  route();
 }
 
-const PAGES = { inicio: 'Inicio', dispositivos: 'Dispositivos' };
-const page = () => (PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'dispositivos');
+const PAGES = { inicio: 'Inicio', dispositivos: 'Dispositivos', soporte: 'Soporte', ia: 'IA y automatización', informes: 'Informes' };
+/** La dirección es #página/pestaña/id: «Atrás» vuelve de la ficha a la lista. */
+const parts = () => location.hash.slice(1).split('/').map(decodeURIComponent);
+const page = () => (Object.hasOwn(PAGES, parts()[0]) ? parts()[0] : 'dispositivos');
+let views = {};
 
 /** Páginas del riel que viven en esta app; las demás son enlaces a la consola. */
 function route() {
@@ -191,11 +201,16 @@ function route() {
   $('page-title').textContent = PAGES[p];
   document.title = `${PAGES[p]} · AgentDesk`;
   const grid = document.querySelector('.home-grid');
-  grid.classList.toggle('logged', p === 'dispositivos');
+  grid.classList.toggle('logged', p !== 'inicio');
   grid.classList.toggle('page-inicio', p === 'inicio');
   $('devices').hidden = p !== 'dispositivos';
   $('inicio').hidden = p !== 'inicio';
   $('connect-form').hidden = p !== 'inicio' && !$('connect-dialog').open;
+  for (const v of ['soporte', 'ia', 'informes']) {
+    $(v).hidden = p !== v;
+    if (p !== v && views[v] && views[v].close) views[v].close();
+  }
+  if (views[p]) views[p].open(parts().slice(1));
   if (p === 'inicio') $('device-id').focus();
 }
 

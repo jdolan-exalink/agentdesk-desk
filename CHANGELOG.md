@@ -9,6 +9,10 @@ viñetas pensando en el técnico que las va a leer, no en el código.
 - Web: la lista de Dispositivos ocupa toda la ventana, sin el recuadro ni los márgenes, en la compu, el iPad y el celular. Al desplazar se mueve solo la lista.
 - Web: «Configuración general», en el menú de tu cuenta, con un botón para instalar AgentDesk en el dispositivo que estás usando. Si el navegador no deja instalar con un botón (iPad, iPhone, Safari, Firefox), muestra los pasos.
 - Web en el celular: la barra de arriba ya no queda cortada, y en Inicio se vuelven a ver los contadores y Recientes.
+- Web: Soporte, IA y automatización e Informes ahora son páginas de la app, a pantalla completa en la compu, el iPad y el celular.
+- Web › Soporte: tickets con su ficha (reclamar, prioridad, asignar, comentar, cargar tiempo, escalar y resolver), historial de sesiones y base de conocimiento.
+- Web › IA y automatización (nueva): asistente con planes para aprobar, resumen del día, tareas para ejecutar o programar, políticas, ejecuciones con el resultado de cada equipo y alertas. Crear y firmar tareas sigue en la app de escritorio, donde está tu clave.
+- Web › Informes: cada equipo con su salud en vivo, las últimas 24 h, alertas y actividad; informe de tickets con PDF y CSV; y uso de los últimos 7, 30 o 90 días.
 
 ## 0.4.32 — 2026-12-30
 
