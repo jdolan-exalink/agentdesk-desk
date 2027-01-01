@@ -202,7 +202,8 @@ function route() {
 $('rail-avatar').onclick = (e) => { e.stopPropagation(); $('account-menu').hidden = !$('account-menu').hidden; };
 document.addEventListener('click', (e) => { if (!$('account-menu').contains(e.target)) $('account-menu').hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('account-menu').hidden = true; });
-$('acc-theme').onclick = () => $('btn-theme').click();
+$('acc-theme').onclick = $('cfg-theme').onclick = () => $('btn-theme').click();
+$('acc-config').onclick = () => { $('account-menu').hidden = true; $('config-dialog').showModal(); };
 $('acc-logout').onclick = async () => {
   await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
   location.href = '/login?next=/app/cliente/';

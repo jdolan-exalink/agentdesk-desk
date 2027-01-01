@@ -203,6 +203,7 @@
 <!-- Menú de la cuenta (avatar del riel) -->
 <div id="account-menu" class="menu account" hidden>
   <div class="menu-header"><span class="rail-avatar big"><span id="acc-initials"></span></span><span><strong id="acc-name"></strong><small id="acc-email"></small><small>Cliente web <span data-app-version></span></small></span></div>
+  <button class="menu-item" id="acc-config" type="button"><svg><use href="#i-settings"/></svg><span>Configuración general</span></button>
   <button class="menu-item" id="acc-theme" type="button"><svg><use href="#i-sun"/></svg><span>Tema claro u oscuro</span></button>
   <a class="menu-item" href="/app#password"><svg><use href="#i-key"/></svg><span>Cambiar contraseña</span></a>
   <a class="menu-item" href="/app"><svg><use href="#i-grid"/></svg><span>Consola completa</span></a>
@@ -406,15 +407,29 @@
     </div>
   </form>
 </dialog>
+<dialog id="config-dialog">
+  <form method="dialog" class="card">
+    <h2><svg><use href="#i-settings"/></svg>Configuración general</h2>
+    <div class="cfg-row"><svg><use href="#i-download"/></svg>
+      <span><strong>AgentDesk en este dispositivo</strong><small id="cfg-install-text"></small></span>
+      <button id="cfg-install" type="button" class="btn primary sm">Instalar</button></div>
+    <div class="cfg-row"><svg><use href="#i-sun"/></svg>
+      <span><strong>Tema</strong><small>Claro u oscuro</small></span>
+      <button id="cfg-theme" type="button" class="btn sm">Cambiar</button></div>
+    <div class="row end"><span class="faint grow">Cliente web <span data-app-version></span></span>
+      <button value="cancel" class="btn">Cerrar</button></div>
+  </form>
+</dialog>
 <!-- iPad y iPhone: no ofrecen instalar, se agrega a mano a la pantalla de inicio -->
 <dialog id="install-dialog">
   <form method="dialog" class="card">
     <h2><svg><use href="#i-download"/></svg>Instalar AgentDesk</h2>
-    <ol class="steps">
+    <ol id="steps-ios" class="steps">
       <li><svg><use href="#i-share"/></svg><span>Tocá <b>Compartir</b> en el navegador. Si no lo ves, está en el menú de la página.</span></li>
       <li><svg><use href="#i-add-home"/></svg><span>Bajá en la lista y elegí <b>Agregar a Inicio</b>.</span></li>
       <li><svg><use href="#i-check"/></svg><span>Dejá activado <b>Abrir como app web</b> y tocá <b>Agregar</b>.</span></li>
     </ol>
+    <ol id="steps-other" class="steps" hidden></ol>
     <p class="faint">La primera vez puede pedirte iniciar sesión.</p>
     <div class="row end"><button value="ok" class="btn primary">Entendido</button></div>
   </form>
