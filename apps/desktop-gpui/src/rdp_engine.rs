@@ -264,6 +264,8 @@ async fn run(
     mut cmds: mpsc::UnboundedReceiver<RdpCmd>,
     self_tx: mpsc::UnboundedSender<RdpCmd>,
 ) -> Result<(), String> {
+    // Esta PC no se suspende mientras la pestaña esté conectada (la pantalla sí se apaga).
+    let _local_awake = agentdesk_capture::KeepAwake::system_only("Conectado a un equipo con AgentDesk");
     // El portapapeles del sistema vive lo que dura la sesión (`_clip`).
     let (cliprdr, _clip) = if p.clipboard {
         crate::rdp_channels::start_clipboard(crate::rdp_channels::Proxy(self_tx))
@@ -308,6 +310,10 @@ async fn run(
     // Cierre de sesión en curso: pasos pendientes y cuándo darse por vencido.
     let mut logoff_steps: std::collections::VecDeque<(Instant, Vec<Operation>)> = Default::default();
     let mut logoff_deadline: Option<Instant> = None;
+    // Equipo despierto: si nadie toca nada, cada tanto una tecla F15 (no hace nada en Windows)
+    // reinicia el contador de inactividad, así no se suspende ni apaga la pantalla mientras la
+    // pestaña siga conectada.
+    let mut last_activity = Instant::now();
 
     loop {
         let outputs: Vec<ActiveStageOutput> = tokio::select! {
@@ -332,6 +338,7 @@ async fn run(
                         return Ok(());
                     }
                     Some(RdpCmd::Input(ops)) => {
+                        last_activity = Instant::now();
                         let evs = input.apply(ops);
                         if evs.is_empty() { Vec::new() } else {
                             stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?
@@ -379,6 +386,13 @@ async fn run(
                 }
                 if last_clip_sweep.elapsed() >= Duration::from_secs(5) {
                     last_clip_sweep = Instant::now();
+                }
+                if logoff_deadline.is_none() && last_activity.elapsed() >= KEEP_AWAKE_EVERY {
+                    last_activity = Instant::now();
+                    let evs = input.apply(keep_awake_ops());
+                    if !evs.is_empty() {
+                        outs.extend(stage.process_fastpath_input(&mut image, &evs).map_err(|e| format!("Error de la sesión RDP: {e}"))?);
+                    }
                 }
                 outs.retain(|o| !matches!(o, ActiveStageOutput::ResponseFrame(f) if f.is_empty()));
                 outs
@@ -508,6 +522,16 @@ fn channel_housekeeping(stage: &mut ActiveStage, sweep_clipboard: bool) -> Resul
     Ok(out)
 }
 
+/// Cada cuánto, sin actividad del técnico, se manda la tecla que mantiene despierto al equipo.
+/// Menos que el mínimo de suspensión/apagado de pantalla que ofrece Windows (1 minuto).
+const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(50);
+
+/// F15 (scancode 0x66): existe para Windows (cuenta como actividad) pero ninguna app la usa.
+fn keep_awake_ops() -> Vec<Operation> {
+    let f15 = Scancode::from_u8(false, 0x66);
+    vec![Operation::KeyPressed(f15), Operation::KeyReleased(f15)]
+}
+
 /// Mouse en coordenadas del escritorio remoto.
 pub fn mouse_move(x: u16, y: u16) -> Operation {
     Operation::MouseMove(MousePosition { x, y })
@@ -584,6 +608,15 @@ pub fn vk_to_scancode(vk: u16) -> Option<Scancode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keep_awake_is_f15_press_release() {
+        let ops = super::keep_awake_ops();
+        assert_eq!(ops.len(), 2);
+        assert!(matches!(ops[0], super::Operation::KeyPressed(_)));
+        assert!(matches!(ops[1], super::Operation::KeyReleased(_)));
+        assert!(super::KEEP_AWAKE_EVERY < std::time::Duration::from_secs(60));
+    }
+
     use super::*;
 
     #[test]

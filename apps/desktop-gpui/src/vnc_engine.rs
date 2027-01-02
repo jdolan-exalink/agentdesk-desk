@@ -51,6 +51,8 @@ pub fn spawn(params: VncParams, events: mpsc::UnboundedSender<RdpEvent>) -> mpsc
 }
 
 async fn run(p: VncParams, mut cmds: mpsc::UnboundedReceiver<RdpCmd>, ev: mpsc::UnboundedSender<RdpEvent>) -> Result<(), String> {
+    // Esta PC no se suspende mientras la consola esté abierta (la pantalla sí se apaga).
+    let _local_awake = agentdesk_capture::KeepAwake::system_only("Conectado a un equipo con AgentDesk");
     if !p.guest.running() {
         return Err(format!("La {} {} está apagada: encendela primero.", p.guest.kind.label(), p.guest.vmid));
     }

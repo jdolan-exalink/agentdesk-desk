@@ -603,6 +603,9 @@ impl RemoteSession {
         let traffic = Arc::new(agentdesk_transport::TrafficCounters::default());
         let traffic_bg = traffic.clone();
         runtime().spawn(async move {
+            // Esta PC (la que controla) no se suspende mientras dura la sesión, pero su pantalla
+            // se apaga como siempre.
+            let _local_awake = agentdesk_capture::KeepAwake::system_only("Conectado a un equipo con AgentDesk");
             let stage = |txt: &str| {
                 let secs = connect_started.elapsed().as_secs_f32();
                 agentdesk_protocol::telemetry::tlog("viewer", format!("stage: {txt} at {secs:.2} s"));
