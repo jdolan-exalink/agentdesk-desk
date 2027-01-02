@@ -770,7 +770,7 @@ pub fn random_password() -> String {
     (0..16).map(|_| CH[r.gen_range(0..CH.len())] as char).collect()
 }
 
-fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -854,6 +854,37 @@ pub fn parse_guest_ips(raw: &str) -> Vec<String> {
     out
 }
 
+/// IPs de todas las VMs y contenedores encendidos, en un solo comando (cada consulta en
+/// paralelo, a archivos temporales). `pvesh` llega a los otros nodos del cluster solo.
+pub fn all_guest_ips_cmd(inv: &PveInventory) -> Option<String> {
+    let mut parts = Vec::new();
+    for g in inv.guests.iter().filter(|g| g.running() && !g.template) {
+        let Some(cmd) = guest_ip_cmd(g) else { continue };
+        parts.push(format!("( timeout 20 {cmd} > \"$d/{}\" 2>/dev/null ) &", g.vmid));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "d=$(mktemp -d); {} wait; for f in \"$d\"/*; do [ -s \"$f\" ] || continue; printf '@@AGENTDESK@@ %s\\n' \"${{f##*/}}\"; cat \"$f\"; echo; done; rm -rf \"$d\"",
+        parts.join(" ")
+    ))
+}
+
+/// Salida de [`all_guest_ips_cmd`]: VMID → IPv4.
+pub fn parse_all_guest_ips(raw: &str) -> std::collections::HashMap<u32, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    for chunk in raw.split("@@AGENTDESK@@ ").skip(1) {
+        let (id, body) = chunk.split_once('\n').unwrap_or((chunk, ""));
+        let Ok(vmid) = id.trim().parse::<u32>() else { continue };
+        let ips = parse_guest_ips(body);
+        if !ips.is_empty() {
+            out.insert(vmid, ips);
+        }
+    }
+    out
+}
+
 /// Tamaño legible (GiB/MiB).
 pub fn human_bytes(b: u64) -> String {
     let g = b as f64 / 1024f64.powi(3);
@@ -924,5 +955,10 @@ mod tests {
         assert_eq!(parse_guest_ips(vm), vec!["192.168.1.50"]);
         let ct = r#"[{"name":"lo","inet":"127.0.0.1/8"},{"name":"eth0","inet":"10.1.1.9/24","hwaddr":"aa"}]"#;
         assert_eq!(parse_guest_ips(ct), vec!["10.1.1.9"]);
+        let all = format!("@@AGENTDESK@@ 100\n{vm}\n@@AGENTDESK@@ 101\n{ct}\n@@AGENTDESK@@ 102\n");
+        let m = parse_all_guest_ips(&all);
+        assert_eq!(m.get(&100), Some(&vec!["192.168.1.50".to_string()]));
+        assert_eq!(m.get(&101), Some(&vec!["10.1.1.9".to_string()]));
+        assert!(!m.contains_key(&102));
     }
 }

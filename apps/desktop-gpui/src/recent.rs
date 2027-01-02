@@ -77,6 +77,15 @@ impl Client {
                 let label = if e.name.trim().is_empty() { e.host.clone() } else { e.name.clone() };
                 RecentView { label, detail: format!("{}:{}", e.host, e.port), online: None, device: None, at }
             }
+            RecentTarget::Pve { entry, vmid } => {
+                // Si el Proxmox ya no está registrado, no se muestra.
+                let e = self.cfg.proxmox.iter().find(|e| e.id == *entry)?;
+                let g = self.pve.state.get(entry).and_then(|s| s.inv.as_ref()).and_then(|i| i.guests.iter().find(|g| g.vmid == *vmid));
+                let label = g.map(|g| g.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| r.label.clone());
+                let kind = g.map(|g| g.kind.label()).unwrap_or("VM");
+                let online = g.map(|g| g.running());
+                RecentView { label, detail: format!("{kind} {vmid} · {}", e.title()), online, device: None, at }
+            }
         })
     }
 
@@ -103,6 +112,7 @@ impl Client {
             }
             RecentTarget::Ssh { id } => self.open_direct_ssh(id, cx),
             RecentTarget::Rdp { id } => self.open_direct_rdp(id, cx),
+            RecentTarget::Pve { entry, vmid } => self.pve_open(entry, vmid, cx),
         }
     }
 
@@ -111,7 +121,7 @@ impl Client {
         match target {
             RecentTarget::Device { device_id } => self.start_managed_session(device_id, None, false, label, cx),
             RecentTarget::Code { code } => self.initiate_connect_by_id(code, false, Some(window), cx),
-            RecentTarget::Ssh { .. } | RecentTarget::Rdp { .. } => {}
+            RecentTarget::Ssh { .. } | RecentTarget::Rdp { .. } | RecentTarget::Pve { .. } => {}
         }
     }
 
@@ -127,6 +137,8 @@ impl Client {
             }
             RecentTarget::Ssh { id } => self.open_direct_ssh_files(id, cx),
             RecentTarget::Rdp { .. } => {}
+            // Archivos: solo los contenedores (sftp adentro con `pct exec`).
+            RecentTarget::Pve { entry, vmid } => self.open_pve_guest_files(entry, vmid, cx),
         }
     }
 }

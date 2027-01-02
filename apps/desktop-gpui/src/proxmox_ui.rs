@@ -33,6 +33,8 @@ pub struct PveState {
     pub route_ix: usize,
     /// Nodo → tiene el agente de AgentDesk (se pregunta al abrir «Instalar agente»).
     pub agents: Option<HashMap<String, bool>>,
+    /// IPs de las VMs y contenedores encendidos (se leen después de cada actualización).
+    pub ips: HashMap<u32, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -66,6 +68,8 @@ pub struct PveUi {
     /// Confirmar una acción que corta (apagar, detener, reiniciar).
     pub confirm: Option<(Uuid, PveGuest, PowerAction)>,
     pub selected: Option<(Uuid, u32)>,
+    /// VM a abrir cuando termine de leerse su cluster (desde «Recientes»).
+    pub pending_open: Option<(Uuid, u32)>,
     /// Elegir a qué nodo migrar.
     pub migrate: Option<(Uuid, PveGuest)>,
     /// Clonar o crear desde plantilla.
@@ -111,6 +115,7 @@ impl PveUi {
             snap: None,
             confirm: None,
             selected: None,
+            pending_open: None,
             migrate: None,
             clone: None,
             clone_name_in: mk(window, cx, "Nombre (letras, números y -)", false),
@@ -354,7 +359,7 @@ impl Client {
             id,
             |s| async move { proxmox::parse_inventory(&s.run(&proxmox::inventory_cmd()).await?) },
             cx,
-            move |this, r, _| {
+            move |this, r, cx| {
                 let st = this.pve.state.entry(id).or_default();
                 st.loading = false;
                 st.at = Some(Instant::now());
@@ -363,8 +368,30 @@ impl Client {
                         st.inv = Some(inv);
                         st.error = None;
                         this.sync_pve_pins(id);
+                        this.refresh_pve_ips(id, cx);
+                        if let Some((e, v)) = this.pve.pending_open.take_if(|(e, _)| *e == id) {
+                            this.pve_open(e, v, cx);
+                        }
                     }
                     Err(e) => st.error = Some(e),
+                }
+            },
+        );
+    }
+
+    /// Lee las IPs de todas las VMs/LXC encendidas y las muestra en la lista.
+    pub(crate) fn refresh_pve_ips(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(cmd) = self.pve.state.get(&id).and_then(|s| s.inv.as_ref()).and_then(proxmox::all_guest_ips_cmd) else { return };
+        self.pve_job(
+            id,
+            move |s| async move {
+                let cmd = s.wrap(&format!("sh -c {}", proxmox::shell_quote(&cmd)));
+                s.exec(&cmd, std::time::Duration::from_secs(40)).await.map(|(o, _, _)| o)
+            },
+            cx,
+            move |this, r, _| {
+                if let Ok(out) = r {
+                    this.pve.state.entry(id).or_default().ips = proxmox::parse_all_guest_ips(&out);
                 }
             },
         );
@@ -446,9 +473,24 @@ impl Client {
         Some((e, inv, g))
     }
 
-    /// Doble clic: consola de la VM o terminal del contenedor.
-    fn pve_open(&mut self, id: Uuid, vmid: u32, cx: &mut Context<Self>) {
-        let Some((_, _, g)) = self.pve_find(id, vmid) else { return };
+    /// Anota la VM/contenedor en «Recientes».
+    fn remember_recent_pve(&mut self, id: Uuid, g: &PveGuest) {
+        let label = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { g.name.clone() };
+        self.remember_recent(crate::config::RecentTarget::Pve { entry: id, vmid: g.vmid }, label);
+    }
+
+    /// Doble clic: consola de la VM o terminal del contenedor. Si el cluster todavía no se
+    /// leyó (desde «Recientes»), se lee y se abre al terminar.
+    pub(crate) fn pve_open(&mut self, id: Uuid, vmid: u32, cx: &mut Context<Self>) {
+        let Some((_, _, g)) = self.pve_find(id, vmid) else {
+            if self.cfg.proxmox.iter().any(|e| e.id == id) && self.pve.state.get(&id).is_none_or(|s| s.inv.is_none()) {
+                self.pve.pending_open = Some((id, vmid));
+                self.connect_status = "Leyendo el Proxmox…".into();
+                self.refresh_pve(id, cx);
+                cx.notify();
+            }
+            return;
+        };
         if !g.running() {
             self.connect_status = format!("{} {} está apagada: clic derecho › Encender", g.kind.label(), g.vmid);
             cx.notify();
@@ -466,6 +508,7 @@ impl Client {
         }
         let Some((_, inv, g)) = self.pve_find(id, vmid) else { return };
         let Some(e) = self.pve_entry_now(id) else { return };
+        self.remember_recent_pve(id, &g);
         let conn = self.pve_conn(&e, cx);
         let title = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { format!("{} · {}", g.vmid, g.name) };
         let (host, port) = match &e.route {
@@ -497,6 +540,7 @@ impl Client {
         let Some((e, inv, g)) = self.pve_find(id, vmid) else { return };
         let Some(command) = proxmox::terminal_cmd(&inv, &e.user, &g) else { return };
         let title = if g.name.is_empty() { format!("{} {}", g.kind.label(), g.vmid) } else { g.name.clone() };
+        self.remember_recent_pve(id, &g);
         self.open_pve_shell(id, title.clone(), format!("{title} · {}", g.vmid), Some(command), None, false, Some(g.vmid), cx);
     }
 
@@ -889,6 +933,29 @@ impl Client {
         };
         let running = g.running();
         let kind = g.kind;
+        // IP a la vista (clic: se copia). Si tiene varias, la primera y el resto en el aviso.
+        let ips = if running { self.pve.state.get(&id).and_then(|s| s.ips.get(&vmid).cloned()).unwrap_or_default() } else { Vec::new() };
+        let ip_cell = div().w(px(122.)).flex_none().min_w_0().when_some(ips.first().cloned(), |d, ip| {
+            let all = ips.join(", ");
+            d.child(
+                div()
+                    .id(SharedString::from(format!("pve-ip{place}-{id}-{vmid}")))
+                    .font_family(MONO)
+                    .text_xs()
+                    .truncate()
+                    .text_color(rgb(p.muted))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(rgb(p.accent)))
+                    .child(if ips.len() > 1 { format!("{ip} +{}", ips.len() - 1) } else { ip.clone() })
+                    .tooltip(tip(format!("{all} · clic para copiar")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(ip.clone()));
+                        this.connect_status = format!("IP copiada: {ip}");
+                        cx.notify();
+                    })),
+            )
+        });
         div()
             .id(SharedString::from(format!("tree-pve-g{place}-{id}-{vmid}")))
             .group(rowg.clone())
@@ -918,6 +985,7 @@ impl Client {
                     .when_some(g.lock.clone(), |d, l| d.child(tag(format!("🔒 {l}"), p)))
                     .children(g.tags.iter().take(3).map(|t| tag(t.clone(), p))),
             )
+            .child(ip_cell)
             .child(div().w(px(46.)).flex_none().text_xs().text_color(rgb(p.faint)).child(kind.label()))
             .child(
                 div()
@@ -1086,19 +1154,19 @@ impl Client {
                             ));
                             rows += 1;
                         }
-                        list = list.child(
-                            item(
-                                "pve-m-term".into(),
-                                IconName::SquareTerminal,
-                                if g.kind == GuestKind::Lxc { "Terminal (pct enter)".into() } else { "Consola serie (qm terminal)".into() },
-                                false,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pve.menu = None;
-                                this.open_pve_terminal(id, vmid, cx);
-                            })),
-                        );
-                        rows += 1;
+                        // La consola serie de las VMs (`qm terminal`) casi nunca está
+                        // configurada: solo los contenedores tienen terminal.
+                        if g.kind == GuestKind::Lxc {
+                            list = list.child(
+                                item("pve-m-term".into(), IconName::SquareTerminal, "Terminal (pct enter)".into(), false).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.pve.menu = None;
+                                        this.open_pve_terminal(id, vmid, cx);
+                                    }),
+                                ),
+                            );
+                            rows += 1;
+                        }
                     }
                     let actions: &[PowerAction] = match g.status.as_str() {
                         "running" => &[PowerAction::Shutdown, PowerAction::Reboot, PowerAction::Suspend, PowerAction::Stop],
