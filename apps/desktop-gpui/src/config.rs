@@ -31,6 +31,8 @@ pub enum RecentTarget {
     Ssh { id: uuid::Uuid },
     /// Conexión RDP guardada en esta PC.
     Rdp { id: uuid::Uuid },
+    /// VM o contenedor de un Proxmox registrado en esta PC.
+    Pve { entry: uuid::Uuid, vmid: u32 },
 }
 
 /// Una conexión de «Recientes».

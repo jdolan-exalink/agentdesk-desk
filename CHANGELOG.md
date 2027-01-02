@@ -4,6 +4,13 @@ Cada sección `## X.Y.Z — fecha` con viñetas `- ...` es lo que el cliente mue
 al ofrecer una actualización (lo firma `agentdesk-release-sign`). Escribí las
 viñetas pensando en el técnico que las va a leer, no en el código.
 
+## 0.4.34 — 2027-01-02
+
+- Proxmox: la lista muestra la IP de cada VM y contenedor encendido, al lado del nombre. Con varias IPs se ve la primera y «+N»; al pasar el mouse aparecen todas y un clic la copia.
+- Proxmox: las VMs y contenedores que abrís ahora aparecen en Recientes (Inicio y la lista). Un clic los vuelve a abrir; en los contenedores también está el botón de Archivos.
+- Proxmox: se quitó «Consola serie (qm terminal)» del menú de las VMs, porque no funcionaba. Para entrar a una VM usá la consola (pantalla), o SSH/RDP a su IP.
+- Misma versión para todo: escritorio (Windows, Mac y Linux), celular, web y servidor vuelven a tener el mismo número.
+
 ## 0.4.33 — 2027-01-01
 
 - Web: la lista de Dispositivos ocupa toda la ventana, sin el recuadro ni los márgenes, en la compu, el iPad y el celular. Al desplazar se mueve solo la lista.

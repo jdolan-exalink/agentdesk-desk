@@ -1461,6 +1461,7 @@ impl Client {
                     (_, Some(d)) => crate::os_icons::device_os_icon(&d.icon_kind, &d.os_name, &d.kind),
                     (RecentTarget::Ssh { .. }, _) => Icon::new(IconName::SquareTerminal),
                     (RecentTarget::Rdp { .. }, _) => crate::os_icons::os_logo("windows"),
+                    (RecentTarget::Pve { .. }, _) => Icon::new(if v.detail.starts_with("LXC") { IconName::Box } else { IconName::Monitor }).text_color(rgb(crate::proxmox::PVE_COLOR)),
                     _ => crate::os_icons::device_os_icon("", "windows", "desktop"),
                 };
                 let dot_col = match v.online {
@@ -1472,7 +1473,11 @@ impl Client {
                 let linux_server =
                     v.device.as_ref().is_some_and(|d| d.kind == "server" && !d.os_name.to_ascii_lowercase().starts_with("windows"));
                 let can_view = !linux_server && matches!(r.target, RecentTarget::Device { .. } | RecentTarget::Code { .. });
-                let can_files = !matches!(r.target, RecentTarget::Rdp { .. });
+                let can_files = match r.target {
+                    RecentTarget::Rdp { .. } => false,
+                    RecentTarget::Pve { .. } => v.detail.starts_with("LXC"),
+                    _ => true,
+                };
                 let (t_open, t_ctl, t_view, t_files) = (r.target.clone(), r.target.clone(), r.target.clone(), r.target);
                 let (l_open, l_ctl, l_view, l_files) = (v.label.clone(), v.label.clone(), v.label.clone(), v.label.clone());
                 let gname = SharedString::from(format!("tile-{idx}"));
@@ -3884,6 +3889,9 @@ impl Client {
                 .text_color(rgb(hex_color(&d.accent_color).unwrap_or(p.muted))),
             (RecentTarget::Ssh { .. }, _) => Icon::new(IconName::SquareTerminal).size(px(16.)).text_color(rgb(p.accent)),
             (RecentTarget::Rdp { .. }, _) => crate::os_icons::os_logo("windows").size(px(16.)).text_color(rgb(crate::direct_rdp::RDP_COLOR)),
+            (RecentTarget::Pve { .. }, _) => Icon::new(if v.detail.starts_with("LXC") { IconName::Box } else { IconName::Monitor })
+                .size(px(16.))
+                .text_color(rgb(crate::proxmox::PVE_COLOR)),
             _ => Icon::new(IconName::Monitor).size(px(16.)).text_color(rgb(p.muted)),
         };
         let dot_col = match v.online {
