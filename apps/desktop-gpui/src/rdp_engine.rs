@@ -264,6 +264,8 @@ async fn run(
     mut cmds: mpsc::UnboundedReceiver<RdpCmd>,
     self_tx: mpsc::UnboundedSender<RdpCmd>,
 ) -> Result<(), String> {
+    // Esta PC no se suspende mientras la pestaña esté conectada (la pantalla sí se apaga).
+    let _local_awake = agentdesk_capture::KeepAwake::system_only("Conectado a un equipo con AgentDesk");
     // El portapapeles del sistema vive lo que dura la sesión (`_clip`).
     let (cliprdr, _clip) = if p.clipboard {
         crate::rdp_channels::start_clipboard(crate::rdp_channels::Proxy(self_tx))

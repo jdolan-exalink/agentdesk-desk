@@ -2541,7 +2541,9 @@ async fn run_ssh(
     // suspensión por inactividad: GNOME no cuenta las sesiones SSH como actividad).
     // El canal se guarda acá (no en una tarea aparte): comparte el emisor de la conexión y la
     // mantendría viva después de cerrar la pestaña.
-    let _keep_awake = if l.command.is_none() { keep_remote_awake(&session).await } else { None };
+    let _remote_awake = if l.command.is_none() { keep_remote_awake(&session).await } else { None };
+    // Y esta PC tampoco se suspende mientras la consola esté conectada (la pantalla sí se apaga).
+    let _local_awake = agentdesk_capture::KeepAwake::system_only("Conectado a un equipo con AgentDesk");
     // 3) Una consola (canal con pty y tmux) por subpestaña, todas en esta conexión.
     let mut panes = panes;
     if l.persist.adopt {
